@@ -8,10 +8,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from melonclaw.core.tenants import DEFAULT_TENANT_ID, DEFAULT_TENANT_NAME
 from melonclaw.repository.constants import SYSTEM_TENANT_ID
 
 TENANT_SEEDS: tuple[dict[str, str], ...] = (
     {"tenant_id": SYSTEM_TENANT_ID, "tenant_name_zh": "系统"},
+    {"tenant_id": DEFAULT_TENANT_ID, "tenant_name_zh": DEFAULT_TENANT_NAME},
     {"tenant_id": "dep-a", "tenant_name_zh": "部门A"},
     {"tenant_id": "dep-b", "tenant_name_zh": "部门B"},
 )

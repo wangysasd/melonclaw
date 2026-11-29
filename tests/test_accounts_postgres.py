@@ -17,6 +17,7 @@ from melonclaw.database.schema import (
     chat_messages,
     metadata,
     projects,
+    user_phones,
     users,
 )
 from melonclaw.memory.service import namespace_for_context
@@ -105,12 +106,23 @@ def test_real_account_lifecycle(monkeypatch):
                 assert response.status_code == 409, response.text
                 async with engine.begin() as conn:
                     await conn.execute(text("UPDATE chat_messages SET status='completed' WHERE id=:id"), {"id": mid})
+                    phone_bound_at = _now()
+                    await conn.execute(insert(user_phones).values(
+                        user_id="alice", phone_hmac="a" * 64, phone_tail="1234",
+                        verification_id="b" * 32, created_at=phone_bound_at, updated_at=phone_bound_at,
+                    ))
                 assert (await client.delete("/api/admin/users/alice")).status_code == 200
                 assert await service.session(token) is None
                 assert (await service.session(switched)).user_id == "admin"
                 assert await repo.get_user_context("alice") is None
                 async with engine.connect() as conn:
                     assert (await conn.execute(select(users.c.tenant_status).where(users.c.user_id == "alice"))).scalar() == "deleted"
+                    row = (await conn.execute(select(
+                        users.c.deleted_phone_tail, users.c.deleted_phone_bound_at,
+                        users.c.deleted_phone_verification_id,
+                    ).where(users.c.user_id == "alice"))).one()
+                    assert row == ("1234", phone_bound_at, "b" * 32)
+                    assert await conn.scalar(select(user_phones.c.user_id).where(user_phones.c.user_id == "alice")) is None
                     assert (await conn.execute(select(projects.c.id).where(projects.c.id == pid))).scalar() == pid
                 await seed_demo_data(database)
                 assert await repo.get_user_context("alice") is None

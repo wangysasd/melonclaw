@@ -1,5 +1,7 @@
 import { Alert, Button, Drawer, Form, Input, Select, Table, Tag } from "antd";
 import { useEffect, useState } from "react";
+import { tablePagination } from "./tablePresentation";
+import { Icon } from "./Icon";
 import "../styles/reports.css";
 import {
   acceptReport,
@@ -84,13 +86,15 @@ export function AdminReports() {
   const target = detail?.target;
   return <div className="report-page">
     {error && !detail ? <Alert type="error" title={error} showIcon style={{ marginBottom: 12 }} /> : null}
-    <div className="account-toolbar">
-      <Input.Search aria-label="按工单编号查询" placeholder="按工单编号查询" value={code} maxLength={32} onChange={(event) => setCode(event.target.value)} onSearch={(value) => void refresh(status, value)} enterButton="查询" style={{ maxWidth: 320 }} />
-      <Select aria-label="按状态筛选" virtual={false} value={status} style={{ width: 140 }} onChange={(value) => { setStatus(value); void refresh(value, code); }}
-        options={[{ value: "", label: "全部状态" }, { value: "pending", label: "待受理" }, { value: "processing", label: "处理中" }, { value: "resolved", label: "已办结" }]} />
-      <Button className="action-secondary" aria-label="刷新投诉列表" onClick={() => void refresh()} loading={loading}>刷新</Button>
+    <div className="account-toolbar resource-actions skill-resource-actions">
+      <Input className="skill-search" prefix={<Icon name="search" size={14} />} allowClear aria-label="按工单编号查询" placeholder="搜索工单编号，回车查询" value={code} maxLength={32} onChange={(event) => setCode(event.target.value)} onPressEnter={() => void refresh(status, code)} />
+      <div className="skill-actions-trailing">
+        <Select aria-label="按状态筛选" virtual={false} value={status} style={{ width: 112 }} onChange={(value) => { setStatus(value); void refresh(value, code); }}
+          options={[{ value: "", label: "全部状态" }, { value: "pending", label: "待受理" }, { value: "processing", label: "处理中" }, { value: "resolved", label: "已办结" }]} />
+        <Button className="action-secondary" aria-label="刷新投诉列表" icon={<Icon name="refresh-cw" size={16} />} onClick={() => void refresh()} loading={loading} />
+      </div>
     </div>
-    <Table<AdminReportSummary> rowKey="id" loading={loading} dataSource={items} scroll={{ x: 860 }} pagination={{ pageSize: 10, showSizeChanger: false }}
+    <Table<AdminReportSummary> rowKey="id" loading={loading} dataSource={items} scroll={{ x: 860 }} pagination={{ ...tablePagination, pageSize: 10 }}
       columns={[
         { title: "工单编号", dataIndex: "public_code" },
         { title: "状态", dataIndex: "status", render: (value: ReportStatus) => <Tag color={statusColor[value]}>{reportStatusNames[value]}</Tag> },

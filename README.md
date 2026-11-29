@@ -113,15 +113,16 @@ scripts/restart.sh    # 重启
 | 知识库 | 页面创建。系统管理员可停用、恢复或删除整库，并查看某个库的操作记录。导入、权限和检索见[知识库设计](docs/design-docs/knowledge-base.md)。已有库执行 `uv run melonclaw-db-update` |
 | 开始聊天 | 打开空会话，在居中的输入框直接输入消息。输入 `/` 可选择技能 |
 | 聊天附件 | 见[附件处理](docs/design-docs/chat-attachment-processing.md) |
+| 修改昵称或密码 | 点击左下角头像菜单中的「账号设置」，在弹窗内查看账号、手机号绑定与租户信息，并分别保存昵称或密码 |
 | 调用监控 | 见 [Langfuse 配置](docs/configuration.md#langfuse-追踪) |
-| 短信注册、登录与找回密码 | 默认关闭。开启后支持自助注册、短信登录、首次绑号和手机验证码忘记密码重置；启用方式、变量和真实短信联调见[短信注册与登录](docs/design-docs/sms-registration-login.md) |
-| 注册核验记录 | 「系统管理 → 用户管理」按用户 ID 或验证编号搜索，点击「手机号已验证」查看注册时间、核验成功时间、方式和手机尾号。查找已删除账号时勾选「含已删除的注册账号」 |
+| 短信注册、登录与找回密码 | 默认关闭。开启后支持自助注册、短信登录、首次绑号和手机验证码忘记密码重置；新注册用户加入固定的普通用户租户，并沿用同租户知识库和租户记忆共享规则；启用方式、变量和真实短信联调见[短信注册与登录](docs/design-docs/sms-registration-login.md) |
+| 注册核验记录 | 「系统管理 → 用户管理」按用户 ID 或验证编号搜索，点击「手机号」中的脱敏尾号查看绑定信息及已有注册核验记录；查找已删除账号时勾选「含已删除用户」；升级后删除的账号保留脱敏尾号，升级前已删除账号的缺失尾号无法自动恢复 |
 
 ## 更新项目
 
 先等活动任务结束，停止服务，备份数据库、数据目录、工作区和 `.env`。升级前按 [pgvector 升级说明](ops/PGVECTOR.md#3-已有部署升级生产) 在目标库启用扩展。`melonclaw-db-update` 会创建尚不存在的知识库表。
 
-已有库通过同一命令应用 `20261126_registration_verification`、`20261128_sms_reset_password` 等增量升级。升级保留已有账户和手机号绑定，留痕从升级后的自助注册开始。
+已有库通过同一命令应用 `20261126_registration_verification`、`20261128_sms_reset_password`、`20261129_default_tenant` 等增量升级。升级保留已有账户和手机号绑定，留痕从升级后的自助注册开始。
 
 ```bash
 scripts/shutdown.sh
@@ -134,7 +135,6 @@ scripts/start.sh
 
 不要用 `melonclaw-db-init` 代替升级。服务器部署见 [Linux 部署说明](docs/deployment.md)。
 
-正式运营前如需物理删除存量用户和租户、仅保留 `system/admin`，可用 `uv run python ops/purge_legacy_accounts.py` 预览清理范围。正式执行前按 [一次性账户清理](docs/deployment.md#一次性账户清理) 停服并备份。
 
 登录页底部显示工信部备案号“京ICP备2026082777号-1”，点击可打开工信部备案系统；登录后的工作区不展示。
 
@@ -178,7 +178,9 @@ scripts/start.sh
 
 ## 常见问题
 
+- **修改密码**：账号设置中需要输入原密码；忘记密码时可使用已启用的短信找回功能或联系管理员重置。
 - **忘记管理员密码**：`uv run melonclaw-admin-password`
+- **页面显示「服务暂不可用」**：稍后点击「重新连接」。若持续出现，请确认 Web 服务已启动且反向代理能访问后端。
 - **数据库连接失败**：确认 PostgreSQL 已启动，并检查 `DATABASE_URL`、库是否存在、账号权限。见[准备指南](docs/postgresql-setup.md)。
 - **初始化报 vector / pgvector**：先在目标库启用扩展，再执行初始化。见 [pgvector 指南](ops/PGVECTOR.md)。
 - **没有可用模型**：在「拓展 → 模型」检查供应商和模型是否启用，以及地址、API Key。

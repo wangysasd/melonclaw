@@ -45,12 +45,18 @@ class MemoryAccounts:
             raise ValueError("用户不存在。")
         self.encoded = encoded
 
+    async def replace_account_password(self, user_id, old_hash, new_hash):
+        if user_id not in self.users or self.encoded != old_hash:
+            return False
+        self.encoded = new_hash
+        return True
+
     async def set_account_name(self, user_id, user_name_zh):
         if user_id not in self.users:
             raise ValueError("用户不存在。")
         self.users[user_id] = replace(self.users[user_id], user_name_zh=user_name_zh)
 
-    async def account_users(self, *, include_deleted_registrations=False):
+    async def account_users(self, *, include_deleted=False):
         return []
 
 
@@ -128,7 +134,7 @@ def test_self_password_confirmation_scope_and_session_revocation(monkeypatch):
         storage = MemoryAccounts()
         app.state.chat = SimpleNamespace(storage=storage)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
-            body = {"password": "new-password", "confirm_password": "new-password"}
+            body = {"current_password": "password-123", "password": "new-password", "confirm_password": "new-password"}
             assert (await client.post("/api/auth/password", json=body)).status_code == 401
             logged = await client.post("/api/auth/login", json={"user_id": "alice", "password": "password-123"})
             use_access_token(client, logged)
@@ -138,7 +144,10 @@ def test_self_password_confirmation_scope_and_session_revocation(monkeypatch):
             assert "new-password" not in response.text
             assert storage.encoded == original
             assert (await client.post("/api/auth/password", json={**body, "user_id": "admin"})).status_code == 422
-            assert (await client.post("/api/admin/users/admin/password", json=body)).status_code == 403
+            assert (await client.post("/api/admin/users/admin/password", json={"password": "new-password", "confirm_password": "new-password"})).status_code == 403
+            assert (await client.post("/api/auth/password", json={**body, "current_password": "wrong-password"})).status_code == 422
+            assert (await client.post("/api/auth/password", json={**body, "password": "password-123", "confirm_password": "password-123"})).status_code == 422
+            assert storage.encoded == original
             assert (await client.post("/api/auth/password", json=body)).status_code == 200
             assert (await client.get("/api/auth/session")).json()["user_id"] == "alice"
             assert (await client.post("/api/auth/login", json={"user_id": "alice", "password": "password-123"})).status_code == 401

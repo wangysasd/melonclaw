@@ -1,8 +1,11 @@
 import { Form, Input } from "antd";
 
-export function PasswordFields({ label = "新密码" }: { label?: string }) {
+export function PasswordFields({ label = "新密码", rejectCurrentPassword = false }: { label?: string; rejectCurrentPassword?: boolean }) {
   return <>
-    <Form.Item name="password" label={label} rules={[{ required: true, min: 5, max: 128, message: "密码需要 5～128 个字符" }]}>
+    <Form.Item name="password" label={label} rules={[
+      { required: true, min: 5, max: 128, message: "密码需要 5～128 个字符" },
+      ({ getFieldValue }) => ({ validator: (_, value) => !rejectCurrentPassword || !value || value !== getFieldValue("current_password") ? Promise.resolve() : Promise.reject(new Error("新密码不能与原密码相同")) }),
+    ]}>
       <Input.Password autoComplete="new-password" maxLength={128} />
     </Form.Item>
     <Form.Item name="confirm_password" label="再次输入密码" dependencies={["password"]} rules={[

@@ -89,7 +89,8 @@ def test_register_then_both_login_paths_share_one_user():
         )
         assert _claims(token)["sub"] == "alice"
         assert set(_claims(token)) == {"sub", "exp"}
-        assert len(store.tenants) == 1
+        assert len(store.tenants) == 0
+        assert store.users["alice"].tenant_id == "default"
         assert store.phones["alice"][1] == "8000"
         assert sms.sent[0].return_verify_code is False
         assert sms.sent[0].scheme_name == "prod-register"
@@ -241,7 +242,8 @@ def test_concurrent_submit_creates_one_account_and_duplicate_phone_cannot_bind()
         assert sorted(item[0] for item in results) == ["err", "ok"]
         assert list(store.users) == ["alice"]
         assert list(store.verifications) == ["alice"]
-        assert len(store.tenants) == 1
+        assert len(store.tenants) == 0
+        assert store.users["alice"].tenant_id == "default"
         assert len(sms.checks) == 1
 
         store.users["bob"] = UserContext("bob", "bob", "team", "团队")

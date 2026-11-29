@@ -70,12 +70,17 @@ it("uses the shared deletion layout and only deletes after explicit confirmation
   await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/api/admin/users/alice", { method: "DELETE" }));
 });
 
-it("displays masked registration evidence and finds it by verification number after deletion", async () => {
+it("displays unified phone verification details across registration, later binding, and deletion", async () => {
   const verificationId = "b4f63cfe30db4bb492ca04a4e875f396";
+  const deletedBindId = "9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a";
   const verified = {
     ...user,
     tenant_status: "active",
     phone_verified: true,
+    phone_bound: true,
+    bound_phone_tail: "8000",
+    phone_bound_at: "2026-10-06T00:00:00Z",
+    bound_verification_id: verificationId,
     phone_tail: "8000",
     verification_method: "短信验证码",
     verified_at: "2026-10-05T23:59:59Z",
@@ -84,22 +89,26 @@ it("displays masked registration evidence and finds it by verification number af
   const admin = { ...user, user_id: "admin", user_name_zh: "管理员", phone_verified: false };
   vi.mocked(apiRequest).mockImplementation(async (path) => {
     if (path === "/api/admin/users") return { items: [admin, verified] };
-    if (path === "/api/admin/users?include_deleted_registrations=true") {
-      return { items: [admin, { ...verified, tenant_status: "deleted" }] };
+    if (path === "/api/admin/users?include_deleted=true") {
+      return { items: [admin, { ...verified, tenant_status: "deleted", phone_bound: false, bound_phone_tail: null, bound_verification_id: null, deleted_phone_tail: "8000", deleted_phone_bound_at: "2026-10-06T00:00:00Z", deleted_phone_verification_id: verificationId },
+        { ...user, user_id: "bob", user_name_zh: "无注册核验用户", tenant_status: "deleted", phone_verified: false, phone_bound: false,
+          deleted_phone_tail: "1234", deleted_phone_bound_at: "2026-11-29T02:00:00Z", deleted_phone_verification_id: deletedBindId }] };
     }
     return { items: [] };
   });
 
   render(<App><AccountManagement onClose={vi.fn()} /></App>);
-  const trigger = await screen.findByRole("button", { name: "alice 的手机号已验证" });
-  expect(screen.queryByRole("button", { name: "admin 的手机号已验证" })).toBeNull();
+  const trigger = await screen.findByRole("button", { name: "alice 的手机号核验详情" });
+  expect(screen.queryByRole("button", { name: "admin 的手机号核验详情" })).toBeNull();
   fireEvent.click(trigger);
   const dialog = await screen.findByRole("dialog");
-  expect(within(dialog).getByText("手机号已验证")).toBeTruthy();
-  for (const text of ["alice", "注册时间", "核验成功时间", "短信验证码", "8000", verificationId]) {
-    expect(within(dialog).getByText(text)).toBeTruthy();
+  expect(within(dialog).getByText("手机号核验详情")).toBeTruthy();
+  for (const text of ["用户 ID", "alice", "创建时间", "手机号尾号", "8000", "核验场景", "注册时核验", "核验方式", "短信验证码", "核验时间", "验证编号", verificationId]) {
+    expect(dialog.textContent).toContain(text);
   }
   expect(dialog.textContent).not.toContain("13800138000");
+  expect(dialog.textContent).not.toContain("当前绑定");
+  expect(dialog.textContent).not.toContain("注册核验");
   fireEvent.click(within(dialog).getByRole("button", { name: /关\s*闭/ }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
@@ -107,8 +116,43 @@ it("displays masked registration evidence and finds it by verification number af
     target: { value: verificationId },
   });
   expect(screen.queryByText("管理员")).toBeNull();
-  fireEvent.click(screen.getByRole("checkbox", { name: "含已删除的注册账号" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "含已删除用户" }));
   const row = (await screen.findByText("已删除")).closest("tr")!;
   expect(within(row).queryByRole("button", { name: "修改密码" })).toBeNull();
-  expect(within(row).getByRole("button", { name: "alice 的手机号已验证" })).toBeTruthy();
+  expect(within(row).getByRole("button", { name: "alice 的手机号核验详情" })).toBeTruthy();
+  expect(row.textContent).toContain("***8000");
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索用户 ID、名称或验证编号" }), { target: { value: deletedBindId } });
+  const unverifiedRow = (await screen.findByText("无注册核验用户")).closest("tr")!;
+  expect(within(unverifiedRow).getByText("已删除")).toBeTruthy();
+  const oldPhone = within(unverifiedRow).getByRole("button", { name: "bob 的手机号核验详情" });
+  expect(oldPhone.textContent).toBe("***1234");
+  fireEvent.click(oldPhone);
+  const oldDialog = await screen.findByRole("dialog");
+  for (const text of ["用户 ID", "bob", "创建时间", "手机号尾号", "1234", "核验场景", "登录后补绑", "核验方式", "短信验证码", "核验时间", "验证编号", deletedBindId]) {
+    expect(oldDialog.textContent).toContain(text);
+  }
+  expect(oldDialog.textContent).not.toContain("删除前绑定");
+  expect(oldDialog.textContent).not.toContain("未绑定");
+});
+
+it("distinguishes a verified current binding from registration evidence", async () => {
+  const bindVerificationId = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d";
+  const bound = {
+    ...user,
+    phone_verified: false,
+    phone_bound: true,
+    bound_phone_tail: "8000",
+    phone_bound_at: "2026-11-29T02:00:00Z",
+    bound_verification_id: bindVerificationId,
+  };
+  vi.mocked(apiRequest).mockImplementation(async (path) => path === "/api/admin/users" ? { items: [bound] } : { items: [] });
+  render(<App><AccountManagement onClose={vi.fn()} /></App>);
+  const binding = await screen.findByRole("button", { name: "alice 的手机号核验详情" });
+  expect(binding.textContent).toBe("***8000");
+  fireEvent.click(binding);
+  const dialog = await screen.findByRole("dialog");
+  for (const value of ["手机号核验详情", "用户 ID", "创建时间", "手机号尾号", "8000", "核验场景", "登录后补绑", "核验方式", "短信验证码", "核验时间", "验证编号", bindVerificationId]) {
+    expect(dialog.textContent).toContain(value);
+  }
+  expect(dialog.textContent).not.toContain("13800138000");
 });

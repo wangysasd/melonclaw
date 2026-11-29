@@ -92,11 +92,17 @@ def test_sms_upgrade_preserves_accounts_and_enforces_one_phone(monkeypatch):
                     "20261126_sms_auth",
                     "20261126_registration_verification",
                     "20261128_sms_reset_password",
+                    "20261129_default_tenant",
+                    "20261129_deleted_phone_tail",
+                    "20261129_phone_binding_verification_id",
                 }
             ))
             assert await apply_schema_updates(database) == (
                 "20261126_registration_verification",
                 "20261128_sms_reset_password",
+                "20261129_default_tenant",
+                "20261129_deleted_phone_tail",
+                "20261129_phone_binding_verification_id",
             )
             assert await apply_schema_updates(database) == ()
             repo = BusinessRepository(database)
@@ -254,7 +260,8 @@ def test_registration_verification_end_to_end(monkeypatch):
     monkeypatch.setenv("profile", "")
     monkeypatch.setattr(update_runner, "UPDATES", tuple(
         item for item in update_runner.UPDATES if item.update_id in {
-            "20261126_sms_auth", "20261126_registration_verification",
+            "20261126_sms_auth", "20261126_registration_verification", "20261129_default_tenant",
+            "20261129_deleted_phone_tail", "20261129_phone_binding_verification_id",
         }
     ))
 
@@ -372,10 +379,10 @@ def test_registration_verification_end_to_end(monkeypatch):
                 use_access_token(client, registered)
                 identity = (await client.get("/api/auth/session")).json()
                 assert identity["user_id"] == "registered"
-                assert identity["tenant_id"] not in {"team", "system"}
+                assert identity["tenant_id"] == "default"
                 assert identity["tenant_role"] == "member"
                 assert "verification_id" not in identity
-                for suffix in ("", "?include_deleted_registrations=true"):
+                for suffix in ("", "?include_deleted=true"):
                     denied = await client.get(f"/api/admin/users{suffix}")
                     assert denied.status_code == 403
                     assert challenge not in denied.text
@@ -390,12 +397,17 @@ def test_registration_verification_end_to_end(monkeypatch):
                 assert listed.headers["cache-control"] == "no-store"
                 items = {row["user_id"]: row for row in listed.json()["items"]}
                 assert items["alice"]["phone_verified"] is False
+                assert items["alice"]["phone_bound"] is False
                 assert items["admin"]["phone_verified"] is False
                 record = items["registered"]
                 assert record["phone_verified"] is True
                 assert record["verification_id"] == challenge
                 assert record["verification_method"] == "短信验证码"
                 assert record["phone_tail"] == "8000"
+                assert record["phone_bound"] is True
+                assert record["bound_phone_tail"] == "8000"
+                assert record["bound_verification_id"] == challenge
+                assert record["phone_bound_at"] == record["created_at"]
                 assert datetime.fromisoformat(record["created_at"]) >= datetime.fromisoformat(record["verified_at"])
                 assert datetime.fromisoformat(record["verified_at"]) == submitted_at + timedelta(seconds=4)
                 for private in (phone, password, "phone_hmac", "password_hash", "access_token"):
@@ -430,8 +442,9 @@ def test_registration_verification_end_to_end(monkeypatch):
                     """))
                 default_users = (await client.get("/api/admin/users")).json()["items"]
                 assert [row["user_id"] for row in default_users] == ["admin"]
-                archived = (await client.get("/api/admin/users?include_deleted_registrations=true")).json()["items"]
-                assert archived == [items["admin"], {**record, "tenant_status": "deleted"}]
+                archived = (await client.get("/api/admin/users?include_deleted=true")).json()["items"]
+                assert archived == [items["admin"], {**items["alice"], "tenant_status": "deleted"},
+                                    {**record, "tenant_status": "deleted"}]
         finally:
             await engine.dispose()
             async with control.begin() as connection:

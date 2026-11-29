@@ -24,7 +24,21 @@ type User = {
   verification_method: string | null;
   verified_at: string | null;
   verification_id: string | null;
+  phone_bound: boolean;
+  bound_phone_tail: string | null;
+  phone_bound_at: string | null;
+  bound_verification_id?: string | null;
+  deleted_phone_tail: string | null;
+  deleted_phone_bound_at: string | null;
+  deleted_phone_verification_id?: string | null;
 };
+
+const phoneVerificationId = (user: User) =>
+  user.verification_id ?? user.bound_verification_id ?? user.deleted_phone_verification_id ?? null;
+const phoneTail = (user: User) =>
+  user.bound_phone_tail ?? user.deleted_phone_tail ?? user.phone_tail ?? "—";
+const phoneVerifiedAt = (user: User) =>
+  user.verified_at ?? user.phone_bound_at ?? user.deleted_phone_bound_at ?? null;
 type Editor = { kind: "user"; row?: User } | { kind: "tenant"; row?: Tenant } | { kind: "password"; row: User };
 type Values = { user_id: string; user_name_zh: string; tenant_id: string; tenant_name_zh: string; enabled: boolean; password: string; confirm_password: string };
 
@@ -37,7 +51,7 @@ export function AccountManagement({ onClose }: { onClose: () => void }) {
   const [search, setSearch] = useState("");
   const [tenant, setTenant] = useState<string>();
   const [includeDeleted, setIncludeDeleted] = useState(false);
-  const [verification, setVerification] = useState<User | null>(null);
+  const [binding, setBinding] = useState<User | null>(null);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -48,7 +62,7 @@ export function AccountManagement({ onClose }: { onClose: () => void }) {
     setLoading(true);
     try {
       const [u, t] = await Promise.all([
-        apiRequest<{ items: User[] }>(showDeleted ? "/api/admin/users?include_deleted_registrations=true" : "/api/admin/users"),
+        apiRequest<{ items: User[] }>(showDeleted ? "/api/admin/users?include_deleted=true" : "/api/admin/users"),
         apiRequest<{ items: Tenant[] }>("/api/admin/tenants"),
       ]);
       if (sequence !== refreshSequence.current) return;
@@ -134,13 +148,13 @@ export function AccountManagement({ onClose }: { onClose: () => void }) {
         const checked = event.target.checked;
         setIncludeDeleted(checked);
         void refresh(checked);
-      }}>含已删除的注册账号</Checkbox> : null}
+      }}>含已删除用户</Checkbox> : null}
       <div className="skill-actions-trailing"><Button type="primary" icon={<Icon name="plus" size={14} />} onClick={() => open({ kind: tab === "users" ? "user" : "tenant" })}>{tab === "users" ? "创建用户" : "创建租户"}</Button>
       <Button className="action-secondary" icon={<Icon name="refresh-cw" size={14} />} aria-label={tab === "users" ? "刷新用户列表" : "刷新租户列表"} onClick={() => void refresh()} loading={loading} /></div>
     </div>
     {tab === "users" ? <Table<User> rowKey="user_id" loading={loading} scroll={{ x: 920 }} pagination={{ ...tablePagination, pageSize: 10, showSizeChanger: false }}
       dataSource={users.filter((u) =>
-        matches(u.user_id, u.user_name_zh, u.verification_id ?? "")
+        matches(u.user_id, u.user_name_zh, phoneVerificationId(u) ?? "")
         && (!tenant || tenant === u.tenant_id)
         && (includeDeleted || u.tenant_status !== "deleted")
       )}
@@ -149,10 +163,10 @@ export function AccountManagement({ onClose }: { onClose: () => void }) {
         { title: "用户名称", dataIndex: "user_name_zh" },
         { title: "所属租户", render: (_, u) => <>{u.tenant_name_zh}（{u.tenant_id}）{!u.tenant_enabled ? <Tag>已停用</Tag> : null}</> },
         { title: "创建时间", dataIndex: "created_at", render: (v: string) => new Date(v).toLocaleString() },
-        { title: "注册验证", width: 128, render: (_, u) => u.phone_verified
-          ? <Button type="link" aria-label={`${u.user_id} 的手机号已验证`} onClick={() => setVerification(u)}>手机号已验证</Button>
+        { title: "手机号", width: 150, render: (_, u) => u.phone_bound || u.deleted_phone_tail || u.phone_verified
+          ? <Button type="link" aria-label={`${u.user_id} 的手机号核验详情`} onClick={() => setBinding(u)}>{`***${phoneTail(u)}`}</Button>
           : "—" },
-        { title: "操作", className: "table-actions-cell", fixed: "right", width: 240, render: (_, u) => u.tenant_status === "deleted" ? "—" : <Space><Button type="link" onClick={() => open({ kind: "user", row: u })}>编辑</Button><Button type="link" onClick={() => open({ kind: "password", row: u })}>修改密码</Button><Button type="link" danger disabled={u.user_id === "admin"} onClick={() => remove(u)}>删除</Button></Space> },
+        { title: "操作", className: "table-actions-cell account-user-actions", fixed: "right", width: 200, render: (_, u) => u.tenant_status === "deleted" ? "—" : <Space size={0}><Button type="link" onClick={() => open({ kind: "user", row: u })}>编辑</Button><Button type="link" onClick={() => open({ kind: "password", row: u })}>修改密码</Button><Button type="link" danger disabled={u.user_id === "admin"} onClick={() => remove(u)}>删除</Button></Space> },
       ]} /> : <Table<Tenant> rowKey="tenant_id" loading={loading} scroll={{ x: 600 }} pagination={{ ...tablePagination, pageSize: 10, showSizeChanger: false }}
       dataSource={tenants.filter((t) => matches(t.tenant_id, t.tenant_name_zh))}
       columns={[
@@ -163,16 +177,21 @@ export function AccountManagement({ onClose }: { onClose: () => void }) {
       ]} />}
     </>}
     </div>
-    <Modal title="手机号已验证" open={verification !== null} onCancel={() => setVerification(null)}
-      footer={<Button onClick={() => setVerification(null)}>关闭</Button>}>
-      {verification && <Descriptions column={1} items={[
-        { key: "user", label: "用户 ID", children: verification.user_id },
-        { key: "registered", label: "注册时间", children: new Date(verification.created_at).toLocaleString() },
-        { key: "verified", label: "核验成功时间", children: verification.verified_at && new Date(verification.verified_at).toLocaleString() },
-        { key: "method", label: "核验方式", children: verification.verification_method },
-        { key: "tail", label: "手机号尾号", children: verification.phone_tail },
-        { key: "number", label: "验证编号", children: <Typography.Text copyable>{verification.verification_id}</Typography.Text> },
-      ]} />}
+    <Modal title="手机号核验详情" open={binding !== null} onCancel={() => setBinding(null)}
+      footer={<Button onClick={() => setBinding(null)}>关闭</Button>}>
+      {binding && (() => {
+        const verifiedAt = phoneVerifiedAt(binding);
+        const verificationCode = phoneVerificationId(binding);
+        return <div className="phone-verification-details"><Descriptions column={1} size="small" items={[
+          { key: "user", label: "用户 ID", children: binding.user_id },
+          { key: "created", label: "创建时间", children: new Date(binding.created_at).toLocaleString() },
+          { key: "tail", label: "手机号尾号", children: phoneTail(binding) },
+          { key: "scene", label: "核验场景", children: binding.phone_verified ? "注册时核验" : "登录后补绑" },
+          { key: "method", label: "核验方式", children: binding.verification_method ?? "短信验证码" },
+          { key: "verified", label: "核验时间", children: verifiedAt ? new Date(verifiedAt).toLocaleString() : "—" },
+          { key: "number", label: "验证编号", children: verificationCode ? <Typography.Text copyable>{verificationCode}</Typography.Text> : "—" },
+        ]} /></div>;
+      })()}
     </Modal>
     <Modal destroyOnHidden title={editor?.kind === "password" ? `修改密码 · ${editor.row.user_name_zh}` : `${editor?.row ? "编辑" : "创建"}${editor?.kind === "user" ? "用户" : "租户"}`} open={editor !== null} onCancel={() => { if (!saving) { setEditor(null); form.resetFields(); } }} onOk={() => form.submit()} confirmLoading={saving} okText="保存" cancelText="取消">
       <Form form={form} layout="vertical" onFinish={(values) => void save(values)} requiredMark={false}>
@@ -185,7 +204,7 @@ export function AccountManagement({ onClose }: { onClose: () => void }) {
         {editor?.kind === "tenant" ? <>
           <Form.Item name="tenant_id" label="租户 ID" rules={idRules}><Input disabled={!!editor.row} maxLength={64} /></Form.Item>
           <Form.Item name="tenant_name_zh" label="租户名称" rules={[{ required: true, whitespace: true }]}><Input maxLength={64} /></Form.Item>
-          <Form.Item name="enabled" label="启用" valuePropName="checked" extra="停用后，租户成员不能登录或发起业务操作，历史数据保留。"><Switch disabled={editor.row?.tenant_id === "system"} /></Form.Item>
+          <Form.Item name="enabled" label="启用" valuePropName="checked" extra="停用后，租户成员不能登录或发起业务操作，历史数据保留。"><Switch disabled={editor.row?.tenant_id === "system" || editor.row?.tenant_id === "default"} /></Form.Item>
         </> : null}
       </Form>
     </Modal>

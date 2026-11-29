@@ -49,6 +49,10 @@ class Password(Input):
         return password
 
 
+class OwnPassword(Password):
+    current_password: SecretStr = Field(min_length=1, max_length=128)
+
+
 class UserCreate(UserEdit, Password):
     user_id: Identifier
 
@@ -256,8 +260,10 @@ async def own_profile(request: Request, body: ProfileEdit):
 
 
 @router.post("/api/auth/password")
-async def own_password(request: Request, body: Password):
-    await accounts(request).reset_password(request.state.user.user_id, body.confirmed_password())
+async def own_password(request: Request, body: OwnPassword):
+    await accounts(request).change_password(
+        request.state.user.user_id, body.current_password.get_secret_value(), body.confirmed_password(),
+    )
     return {"ok": True}
 
 
@@ -267,10 +273,10 @@ async def logout():
 
 
 @router.get("/api/admin/users")
-async def users(request: Request, response: Response, include_deleted_registrations: bool = False):
+async def users(request: Request, response: Response, include_deleted: bool = False):
     response.headers["Cache-Control"] = "no-store"
     return {"items": await accounts(request).storage.account_users(
-        include_deleted_registrations=include_deleted_registrations,
+        include_deleted=include_deleted,
     )}
 
 

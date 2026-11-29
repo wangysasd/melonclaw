@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import hmac
 import math
-import secrets
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import delete, select, text, update
 from sqlalchemy.exc import IntegrityError
 
+from melonclaw.core.tenants import DEFAULT_TENANT_ID
 from melonclaw.database.schema import (
     registration_verifications,
     sms_challenges,
-    tenants,
     user_phones,
     users,
 )
@@ -248,24 +247,14 @@ class SmsAuthRepositoryMixin:
                     select(user_phones.c.user_id).where(user_phones.c.phone_hmac == phone_hmac)
                 ):
                     raise SmsIdentityConflict("该手机号已绑定其他账号。", retryable=False)
-                tenant_id = "u" + secrets.token_hex(8)
-                tenant_name = f"用户{user_id}"
-                if len(tenant_name) > 64 or await conn.scalar(
-                    select(tenants.c.tenant_id).where(tenants.c.tenant_name_zh == tenant_name)
-                ):
-                    tenant_name = "用户" + secrets.token_hex(8)
-                await conn.execute(tenants.insert().values(
-                    tenant_id=tenant_id, tenant_name_zh=tenant_name, enabled=True,
-                    created_at=now, updated_at=now,
-                ))
                 await conn.execute(users.insert().values(
-                    user_id=user_id, tenant_id=tenant_id, user_name_zh=display_name,
+                    user_id=user_id, tenant_id=DEFAULT_TENANT_ID, user_name_zh=display_name,
                     tenant_role="member", tenant_status="active", password_hash=password_hash,
                     created_at=now, updated_at=now,
                 ))
                 await conn.execute(user_phones.insert().values(
                     user_id=user_id, phone_hmac=phone_hmac, phone_tail=phone_tail,
-                    created_at=now, updated_at=now,
+                    verification_id=challenge_id, created_at=now, updated_at=now,
                 ))
                 await conn.execute(registration_verifications.insert().values(
                     user_id=user_id, verification_id=challenge_id, method="sms_code",
@@ -326,7 +315,7 @@ class SmsAuthRepositoryMixin:
                 )
                 await conn.execute(user_phones.insert().values(
                     user_id=user_id, phone_hmac=phone_hmac, phone_tail=phone_tail,
-                    created_at=now, updated_at=now,
+                    verification_id=challenge_id, created_at=now, updated_at=now,
                 ))
         except IntegrityError as exc:
             raise SmsIdentityConflict("该手机号已绑定其他账号。", retryable=False) from exc

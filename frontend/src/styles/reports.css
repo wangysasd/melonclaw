@@ -1,5 +1,6 @@
 .login-content-scroll .login-form-body { align-items: flex-start; }
 .report-portal, .report-page { font-size: var(--text-md); }
+.report-page .account-toolbar { margin: var(--space-4) 0; }
 .report-portal { width: 100%; text-align: left; }
 .report-portal h2, .report-section-title {
   margin: 0 0 var(--space-3);

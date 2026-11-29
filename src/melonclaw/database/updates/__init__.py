@@ -8,11 +8,16 @@ from typing import Awaitable, Callable
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from melonclaw.database.updates.account_management import upgrade as account_management
+from melonclaw.database.updates.default_tenant import upgrade as default_tenant
+from melonclaw.database.updates.deleted_phone_tail import upgrade as deleted_phone_tail
 from melonclaw.database.updates.environment import upgrade as environment
 from melonclaw.database.updates.knowledge import upgrade as knowledge
 from melonclaw.database.updates.knowledge_moderation import upgrade as knowledge_moderation
 from melonclaw.database.updates.model_purpose import upgrade as model_purpose
 from melonclaw.database.updates.parser_model import upgrade as parser_model
+from melonclaw.database.updates.phone_binding_verification_id import (
+    upgrade as phone_binding_verification_id,
+)
 from melonclaw.database.updates.registration_verification import (
     upgrade as registration_verification,
 )
@@ -58,5 +63,12 @@ UPDATES = (
         "20261128_sms_reset_password",
         "短信验证请求支持找回密码用途",
         sms_reset_password,
+    ),
+    SchemaUpdate("20261129_default_tenant", "新增自助注册默认租户", default_tenant),
+    SchemaUpdate("20261129_deleted_phone_tail", "保留已删除用户手机号尾号", deleted_phone_tail),
+    SchemaUpdate(
+        "20261129_phone_binding_verification_id",
+        "保留手机号绑定验证编号",
+        phone_binding_verification_id,
     ),
 )

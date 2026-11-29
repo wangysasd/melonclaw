@@ -12,7 +12,7 @@ import {
 import { AccountManagement } from "../src/components/AccountManagement";
 import { useAssistantName } from "../src/state/assistantName";
 import { AuthGate } from "../src/components/AuthGate";
-import { ChangePasswordDialog } from "../src/components/ChangePasswordDialog";
+import { AccountSettingsDialog } from "../src/components/AccountSettingsDialog";
 
 const { refreshUsers } = vi.hoisted(() => ({ refreshUsers: vi.fn().mockResolvedValue(undefined) }));
 
@@ -154,14 +154,18 @@ it("keeps the workspace after a password change because the token stays valid", 
 
   const closed = vi.fn();
   render(<App>
-    <AuthGate>{() => <section><div>受保护的聊天</div><ChangePasswordDialog onClose={closed} /></section>}</AuthGate>
+    <AuthGate>{() => <section><div>受保护的聊天</div><AccountSettingsDialog open userId="alice" currentName="Alice" onSaved={() => {}} onClose={closed} /></section>}</AuthGate>
   </App>);
   expect(await screen.findByText("受保护的聊天")).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "账号安全" }));
+  fireEvent.change(screen.getByLabelText("原密码"), { target: { value: "old-password" } });
   fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "new-password" } });
   fireEvent.change(screen.getByLabelText("再次输入密码"), { target: { value: "new-password" } });
-  fireEvent.click(screen.getByRole("button", { name: /保\s*存/ }));
+  await waitFor(() => expect((screen.getByRole("button", { name: "保存密码" }) as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(screen.getByRole("button", { name: "保存密码" }));
 
-  await waitFor(() => expect(closed).toHaveBeenCalledOnce());
+  expect(await screen.findByText("密码已修改")).toBeTruthy();
+  expect(closed).not.toHaveBeenCalled();
   expect(screen.getByText("受保护的聊天")).toBeTruthy();
   expect(screen.queryByLabelText("用户 ID")).toBeNull();
 });

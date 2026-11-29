@@ -6,6 +6,7 @@ import asyncio
 from melonclaw.core.auth_token import issue_token, token_subject
 from melonclaw.core.config import load_settings
 from melonclaw.core.passwords import hash_password, verify_password
+from melonclaw.core.tenants import DEFAULT_TENANT_ID
 
 
 class AccountService:
@@ -59,6 +60,16 @@ class AccountService:
     async def reset_password(self, user_id, password):
         encoded = await asyncio.to_thread(hash_password, password)
         await self.storage.set_account_password(user_id, encoded)
+
+    async def change_password(self, user_id, current_password, password):
+        if current_password == password:
+            raise ValueError("新密码不能与原密码相同。")
+        old_hash = await self.storage.account_password(user_id)
+        if not await asyncio.to_thread(verify_password, current_password, old_hash):
+            raise ValueError("原密码错误。")
+        new_hash = await asyncio.to_thread(hash_password, password)
+        if not await self.storage.replace_account_password(user_id, old_hash, new_hash):
+            raise ValueError("密码已发生变化，请重新输入原密码。")
 
     async def update_name(self, user_id, name):
         cleaned = str(name or "").strip()
@@ -135,8 +146,8 @@ class AccountService:
         )
 
     async def save_tenant(self, tenant_id, name, enabled, *, create=False):
-        if tenant_id == "system" and not enabled:
-            raise ValueError("内置 system 租户不能停用。")
+        if tenant_id in {"system", DEFAULT_TENANT_ID} and not enabled:
+            raise ValueError("内置租户不能停用。")
         await self.storage.save_account_tenant(tenant_id, {
             "tenant_name_zh": name, "enabled": enabled,
         }, create=create)

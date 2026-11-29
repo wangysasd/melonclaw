@@ -564,7 +564,7 @@
 .global-nav-button.is-active { background: var(--glass-highlight); color: var(--brand-primary); box-shadow: var(--glass-action-shadow); }
 .global-nav-button:active, .icon-button:active:not(:disabled) { background: var(--fill-active); }
 .global-nav :is(button):focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 2px; }
-.global-nav-footer { margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.global-nav-footer { position: relative; margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .global-status-dot { position: absolute; right: 5px; bottom: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--status-warning); }
 .global-status-dot.is-ready { background: var(--status-success); }
 .user-picker.is-compact .user-trigger { width: 36px; height: 36px; padding: 3px; justify-content: center; border: 0; background: transparent; }
@@ -596,18 +596,23 @@
 }
 
 
-.current-user-menu .ant-dropdown-menu,
+.current-user-menu > .ant-dropdown-menu,
 .user-switch-menu .ant-dropdown-menu {
   width: 228px;
   max-width: calc(100vw - 64px);
 }
 
-.current-user-menu .ant-dropdown-menu {
+.current-user-menu ul.ant-dropdown-menu {
   padding: 4px;
   border: 1px solid var(--line);
   border-radius: 16px;
 }
-.current-user-menu .ant-dropdown-menu-item { min-height: 36px; border-radius: 10px; font-size: var(--text-md); }
+.current-user-menu .ant-dropdown-menu-item {
+  min-height: 36px;
+  align-items: center;
+  border-radius: 10px;
+  font-size: var(--text-md);
+}
 .current-user-menu a { color: inherit; font-size: var(--text-md); text-decoration: none; }
 .current-user-menu .current-user-menu-profile { min-height: 40px; background: var(--hover); padding: 6px 8px; }
 .current-user-profile { display: flex; align-items: center; gap: 8px; }

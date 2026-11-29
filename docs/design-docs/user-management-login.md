@@ -10,7 +10,7 @@
 
 - 复用 users 和 tenants，一个用户通过非空 users.tenant_id 属于一个租户；不创建关系表。名称上限 64 字符，ID 为 1～64 位字母、数字、下划线或连字符，首字符必须为字母或数字。ID 创建后不可修改／复用。
 - users.password_hash 保存带随机盐的 scrypt 哈希；NULL 表示未设置密码，不能密码登录。tenant_status 为 active/deleted，删除更新状态并释放手机号绑定。created_at/updated_at 记录时间。
-- tenants.enabled 控制启停，不提供删除。名称保持唯一。system 不可停用，admin 不可删除或移出租户。
+- tenants.enabled 控制启停，不提供删除。名称保持唯一。system 和默认普通用户租户 default 不可停用，admin 不可删除或移出租户。
 - 登录凭证是无状态 JWT，规则见 [JWT 登录](jwt-login.md)。`auth_sessions` 不再读写，表仍保留。
 - 当前身份来自令牌的 `sub`。修改密码和停用租户不提前作废已签发令牌。删除用户后，该用户的令牌在下一次请求失效。租户停用后业务接口返回 403，会话查询仍可识别用户。
 - 系统管理仅当前身份为 system/admin 时开放。仅 profile=dev 时所有用户可以调用显式切换接口进入有效用户，包括 admin；切走后无残留管理员权限。
@@ -37,9 +37,9 @@ Agent 缓存键包含当前租户，换租户后不会命中旧租户实例；Me
 
 全局导航底部：当前用户为 admin 时显示“系统管理”，包含用户管理、租户管理和投诉举报。投诉举报的受理与反馈见[投诉举报与反馈](reports.md)。用户创建需 ID、名称、租户、初始密码及再次输入密码确认；编辑不带密码，修改密码单独操作。租户下拉显示名称（ID）。支持搜索、租户筛选、基础分页。租户可修改名称及启用状态，无删除功能。
 
-管理员在用户管理按用户 ID 或验证编号搜索，点击「手机号已验证」可查看自助注册核验详情。已删除账号的原记录可通过「含已删除的注册账号」查阅。留痕和权限见[短信注册与登录](sms-registration-login.md#管理员查阅)。
+管理员在用户管理按用户 ID 或验证编号搜索，点击「手机号」中的脱敏尾号可查看绑定时间和已有的自助注册核验详情。已删除账号的原记录可通过「含已删除用户」查阅。留痕和权限见[短信注册与登录](sms-registration-login.md#管理员查阅)。
 
-仅 profile=dev 时所有用户显示用户切换器；有未发送内容时确认。切换失败保留当前页面。头像菜单、聊天界面与开发态用户列表均只显示用户昵称（`user_name_zh`），不拼接租户名称。头像菜单提供「修改昵称」（修改当前账号 `user_name_zh`，1～64 字符，即时刷新工作台展示）和「修改密码」；「意见反馈」在列表下方提供「个人信息申请」，打开公开页面 `/privacy#requests`；「登出」删除本地令牌，卸载个人数据并返回登录页。已发出的令牌在过期前仍然有效。失效身份不会自动回退 admin。跨标签页通过 storage 通知刷新，旧请求身份不匹配返回 409。
+仅 profile=dev 时所有用户显示用户切换器；有未发送内容时确认。切换失败保留当前页面。头像菜单、聊天界面与开发态用户列表均只显示用户昵称（`user_name_zh`），不拼接租户名称。点击头像菜单的「账号设置」打开弹窗，顶部展示头像、昵称、账号状态、用户 ID 和租户名称，下方分「基本信息」（修改当前账号 `user_name_zh` 昵称，前端限制去除首尾空格后 1～20 字，变化且有效时可保存，即时刷新工作台展示）和「账号安全」（手机号绑定状态、尾号及符合条件时的绑定入口，和独立的「修改密码」表单（须验证原密码，新密码不能与原密码相同）），以及「协议与政策」（在新标签页打开用户协议和隐私政策）；「意见反馈」在列表下方提供「个人信息申请」，打开公开页面 `/privacy#requests`；「登出」删除本地令牌，卸载个人数据并返回登录页。已发出的令牌在过期前仍然有效。失效身份不会自动回退 admin。跨标签页通过 storage 通知刷新，旧请求身份不匹配返回 409。
 
 | API | 用途 |
 |---|---|
@@ -56,7 +56,7 @@ Agent 缓存键包含当前租户，换租户后不会命中旧租户实例；Me
 | PATCH /api/admin/users/{user_id}、DELETE /api/admin/users/{user_id} | 编辑／软删除用户 |
 | POST /api/admin/users/{user_id}/password | 管理员修改指定用户密码 |
 | PATCH /api/auth/profile | 已登录用户修改当前身份昵称（`user_name_zh`，1～64 字符） |
-| POST /api/auth/password | 已登录用户修改当前身份密码 |
+| POST /api/auth/password | 已登录用户提供原密码、不同的新密码及确认值；服务端验证后以原密码哈希条件更新 |
 | GET /api/admin/tenants、POST /api/admin/tenants | 列表／创建租户 |
 | PATCH /api/admin/tenants/{tenant_id} | 修改名称、启停 |
 
@@ -95,7 +95,7 @@ scripts/start.sh
 
 ### 密码确认与开发入口补充
 
-创建用户、本人修改密码和管理员修改密码均提交 password 与 confirm_password，前后端校验一致；无需旧密码。本人入口位于头像菜单，服务端仅使用令牌当前用户，不接受目标用户 ID。修改成功后当前令牌仍然有效，页面保持登录。开发切换与免密登录共用 profile=dev 条件，非 dev 接口返回 403。数据库升级脚本为 `20261006_account_management`，由 db-update 事务应用并记入 `melonclaw_schema_updates`。旧库执行 `uv run melonclaw-db-update` 后可保留现有用户、租户和业务数据；新库执行 db-init。JWT 改造不新增升级步骤。
+创建用户、本人修改密码和管理员修改密码均提交 password 与 confirm_password，前后端校验一致；无需旧密码。本人入口位于头像菜单的「账号设置」下，服务端仅使用令牌当前用户，不接受目标用户 ID。修改成功后当前令牌仍然有效，页面保持登录。开发切换与免密登录共用 profile=dev 条件，非 dev 接口返回 403。数据库升级脚本为 `20261006_account_management`，由 db-update 事务应用并记入 `melonclaw_schema_updates`。旧库执行 `uv run melonclaw-db-update` 后可保留现有用户、租户和业务数据；新库执行 db-init。JWT 改造不新增升级步骤。
 
 验证结果：`scripts/check.sh` 全部通过（后端测试与 lint、前端 lint／类型检查／测试、文档链接与空白检查）；真实 PostgreSQL 独立临时 schema 生命周期测试通过（1 passed），未修改现有业务数据。
 

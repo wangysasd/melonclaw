@@ -76,28 +76,6 @@ uv run melonclaw-resources --service-stopped migrate --source <旧工作区根> 
 
 回滚代码前确认数据库结构与旧版本兼容；切回已记录的旧 Git 提交后，重新同步依赖和构建前端，再启动服务。代码回滚不会自动回滚数据库 schema。异机备份需要包含 PostgreSQL、整个 data/workspaces 和受控保存的配置，定期演练恢复；数据库与磁盘应在同一停写窗口或一致快照中备份。
 
-## 一次性账户清理
-
-正式运营前可通过 [账户清理脚本](../ops/purge_legacy_accounts.py) 保留 `system/admin`，物理删除其他用户（含后台已软删除用户）和其他租户（含空租户、停用租户）。脚本使用部署环境中的 `DATABASE_URL`，要求目标库已应用当前版本的增量升级。
-
-清理范围包括待删除用户的项目、会话、任务、知识库、私有配置、手机号验证记录、其提交的工单，以及可按已知用户、租户、会话或任务关联的 Memory 和 Checkpoint。属于待删除租户的任务也会移除。保留管理员正常使用的数据、全局配置、匿名工单和管理员提交的工单。保留资源中必须有用户引用的创建人或授权人字段会改为 `admin`，仍保留的知识库事件会清空已删除的操作人引用。磁盘上的工作区、附件、Skill、知识库原件、审计日志和已有备份继续保留。
-
-1. 结束活动任务及知识库处理，执行 `sudo systemctl stop melonclaw`，并确认其他数据库写入已停。按上节备份数据库、数据目录、工作区及部署配置。
-2. 在部署目录中，以运行 Web 的服务账号执行预览。若使用非标准环境文件，给以下两次命令设置相同的 `MELONCLAW_ENV_FILE`。
-
-   ```bash
-   uv run --locked python ops/purge_legacy_accounts.py
-   ```
-
-3. 核对数据库名以及各表影响行数，把下面的 `DATABASE_NAME` 替换为预览显示的库名。命令会检查 `system/admin`、尝试取得停服互斥锁，并在同一事务内清理和验证。事务出错时回滚，保持停服并重新预览。
-
-   ```bash
-   uv run --locked python ops/purge_legacy_accounts.py --apply --expect-database DATABASE_NAME
-   uv run --locked python ops/purge_legacy_accounts.py
-   ```
-
-4. 确认第二次预览中 `users` 和 `tenants` 均为 0 行待删除。正式开放注册前，在部署配置中更换 `MELONCLAW_JWT_SECRET`，使旧令牌失效。旧令牌仅按用户名识别账户，用户名重新注册后仍可能匹配。对准备复用的用户名，将数据根下对应的 `skills/users/<用户 ID>/` 目录移出运行数据根，避免以后重建 Skill 索引时把旧文件关联给新账户。执行 `sudo systemctl start melonclaw`，检查 `/api/ready`，重新以管理员登录并检查用户管理列表。
-
 ## 短信验证
 
 已有库停 Web 并备份后执行 `uv run melonclaw-db-update`。`20261126_sms_auth` 创建手机号绑定、验证请求和发送配额，`20261126_registration_verification` 创建注册核验记录表。升级保留已有用户、密码、租户和业务数据。注册核验留痕从升级后的自助注册开始。新空库仍用 `uv run melonclaw-db-init`。服务启动不建表。

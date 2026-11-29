@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import secrets
 from contextlib import asynccontextmanager
 from datetime import timedelta
 from types import SimpleNamespace
@@ -210,10 +209,8 @@ class MemoryPhoneStore:
             if phone_hmac in self.hmac_owner:
                 raise SmsIdentityConflict("该手机号已绑定其他账号。", retryable=False)
             self._consume(challenge_id, generation, now)
-            tenant_id = "u" + secrets.token_hex(4)
-            self.tenants.append(tenant_id)
             self.users[user_id] = UserContext(
-                user_id, display_name, tenant_id, f"用户{user_id}", "member", "active", True,
+                user_id, display_name, "default", "普通用户", "member", "active", True,
             )
             self.passwords[user_id] = password_hash
             self.phones[user_id] = (phone_hmac, phone_tail)
@@ -225,11 +222,11 @@ class MemoryPhoneStore:
                 "created_at": now,
             }
 
-    async def account_users(self, *, include_deleted_registrations=False):
+    async def account_users(self, *, include_deleted=False):
         items = []
         for user in self.users.values():
             record = self.verifications.get(user.user_id)
-            if user.tenant_status != "active" and not (include_deleted_registrations and record):
+            if user.tenant_status != "active" and not (include_deleted and user.tenant_status == "deleted"):
                 continue
             items.append({
                 "user_id": user.user_id,

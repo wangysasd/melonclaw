@@ -37,7 +37,7 @@ def test_account_service_protects_admin_and_hashes_new_password():
     async def run():
         storage = SimpleNamespace(save_account_user=AsyncMock(), delete_account_user=AsyncMock(), save_account_tenant=AsyncMock())
         service = AccountService(storage)
-        for action in [service.delete_user("admin"), service.save_user("admin", "管理员", "another"), service.save_tenant("system", "系统", False)]:
+        for action in [service.delete_user("admin"), service.save_user("admin", "管理员", "another"), service.save_tenant("system", "系统", False), service.save_tenant("default", "普通用户", False)]:
             with pytest.raises(ValueError):
                 await action
         await service.save_user("alice", "用户长名称", "team", "new-password")

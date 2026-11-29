@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 
-from sqlalchemy import and_, delete, insert, or_, select, text, update
+from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from melonclaw.database.schema import (
@@ -41,6 +41,13 @@ def _public_account_user(row) -> dict:
         "verification_method": "短信验证码" if verified else None,
         "verified_at": row["verified_at"] if verified else None,
         "verification_id": row["verification_id"] if verified else None,
+        "phone_bound": row["bound_at"] is not None,
+        "bound_phone_tail": row["bound_phone_tail"],
+        "phone_bound_at": row["bound_at"],
+        "bound_verification_id": row["bound_verification_id"],
+        "deleted_phone_tail": row["deleted_phone_tail"],
+        "deleted_phone_bound_at": row["deleted_phone_bound_at"],
+        "deleted_phone_verification_id": row["deleted_phone_verification_id"],
     }
 
 
@@ -59,24 +66,27 @@ class AccountRepositoryMixin:
                 await conn.execute(text("SELECT pg_advisory_xact_lock_shared(hashtext(current_schema()), 741923)"))
             yield conn
 
-    async def account_users(self, *, include_deleted_registrations: bool = False):
+    async def account_users(self, *, include_deleted: bool = False):
         visible = users.c.tenant_status == "active"
-        if include_deleted_registrations:
-            visible = or_(visible, and_(
-                users.c.tenant_status == "deleted",
-                registration_verifications.c.user_id.is_not(None),
-            ))
+        if include_deleted:
+            visible = users.c.tenant_status.in_(("active", "deleted"))
         query = select(
             users.c.user_id, users.c.user_name_zh, users.c.tenant_id,
             users.c.tenant_role, users.c.tenant_status, users.c.created_at,
             tenants.c.tenant_name_zh, tenants.c.enabled.label("tenant_enabled"),
+            users.c.deleted_phone_tail, users.c.deleted_phone_bound_at,
+            users.c.deleted_phone_verification_id,
             registration_verifications.c.verification_id,
             registration_verifications.c.method,
             registration_verifications.c.phone_tail,
             registration_verifications.c.verified_at,
+            user_phones.c.phone_tail.label("bound_phone_tail"),
+            user_phones.c.created_at.label("bound_at"),
+            user_phones.c.verification_id.label("bound_verification_id"),
         ).join(tenants).outerjoin(
             registration_verifications,
             registration_verifications.c.user_id == users.c.user_id,
+        ).outerjoin(user_phones, user_phones.c.user_id == users.c.user_id
         ).where(visible).order_by(users.c.user_id)
         async with self.engine.connect() as conn:
             return [_public_account_user(row) for row in (await conn.execute(query)).mappings()]
@@ -144,9 +154,15 @@ class AccountRepositoryMixin:
             await self._account_idle(conn, [user_id])
             await self.knowledge_account_change(conn, user_id, deleting=True)
             await self._pause_account_tasks(conn, [user_id], "user_deleted")
+            phone = (await conn.execute(select(
+                user_phones.c.phone_tail, user_phones.c.created_at, user_phones.c.verification_id,
+            ).where(user_phones.c.user_id == user_id))).first()
             result = await conn.execute(update(users).where(
                 users.c.user_id == user_id, users.c.tenant_status == "active",
-            ).values(tenant_status="deleted", updated_at=_now()))
+            ).values(tenant_status="deleted", updated_at=_now(),
+                     deleted_phone_tail=phone.phone_tail if phone else None,
+                     deleted_phone_bound_at=phone.created_at if phone else None,
+                     deleted_phone_verification_id=phone.verification_id if phone else None))
             if not result.rowcount:
                 raise ValueError("用户不存在。")
             await conn.execute(delete(user_phones).where(user_phones.c.user_id == user_id))
@@ -158,6 +174,14 @@ class AccountRepositoryMixin:
             ).values(password_hash=password_hash, updated_at=_now()))
             if not result.rowcount:
                 raise ValueError("用户不存在。")
+
+    async def replace_account_password(self, user_id, old_hash, new_hash):
+        async with self.account_guard(exclusive=True) as conn:
+            result = await conn.execute(update(users).where(
+                users.c.user_id == user_id, users.c.tenant_status == "active",
+                users.c.password_hash == old_hash,
+            ).values(password_hash=new_hash, updated_at=_now()))
+            return bool(result.rowcount)
 
     async def set_account_name(self, user_id, user_name_zh):
         async with self.account_guard(exclusive=True) as conn:

@@ -5,7 +5,7 @@ import { BindPhoneDialog } from "../src/components/BindPhoneDialog";
 import { GlobalNav } from "../src/components/GlobalNav";
 import { MyReports } from "../src/components/MyReports";
 import { PrivacyPage } from "../src/components/PrivacyPage";
-import { getAuthConfig, sendBindChallenge } from "../src/api/auth";
+import { getAuthConfig, getAuthSession, sendBindChallenge } from "../src/api/auth";
 import { getMyReport, listMyReports, type ReportSummary } from "../src/api/reports";
 import { publicOperatorEmail } from "../src/lib/privacyMail";
 
@@ -43,6 +43,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   sessionStorage.clear();
   vi.mocked(getAuthConfig).mockResolvedValue(contact);
+  vi.mocked(getAuthSession).mockResolvedValue({ user_id: "alice", user_name_zh: "Alice", tenant_id: "alice", tenant_name_zh: "Alice", phone_tail: "" });
   Object.defineProperty(window, "matchMedia", {
     writable: true,
     value: vi.fn().mockImplementation(() => ({

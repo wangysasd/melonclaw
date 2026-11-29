@@ -120,6 +120,28 @@ it("saves password form draft when opening the footer privacy link", async () =>
   expect(await screen.findByDisplayValue("bob")).toBeTruthy();
 });
 
+it("keeps the service notice during a retry and opens login after recovery", async () => {
+  let completeRetry!: (config: auth.AuthConfig) => void;
+  vi.mocked(auth.getAuthConfig)
+    .mockRejectedValueOnce(new ApiError(502, "请求失败（502）。"))
+    .mockReturnValueOnce(new Promise((resolve) => { completeRetry = resolve; }));
+  vi.mocked(auth.getAuthSession).mockRejectedValue(new ApiError(401, "请先登录"));
+  render(<AuthGate>{() => <div>受保护的内容</div>}</AuthGate>);
+
+  const heading = await screen.findByRole("heading", { name: "服务暂不可用" });
+  expect(screen.queryByText(/502/)).toBeNull();
+  expect(screen.queryByText("受保护的内容")).toBeNull();
+
+  const reconnect = screen.getByRole("button", { name: "重新连接" });
+  fireEvent.click(reconnect);
+  expect(screen.getByRole("heading", { name: "服务暂不可用" })).toBe(heading);
+  expect(reconnect.getAttribute("aria-busy")).toBe("true");
+  completeRetry({ passwordless: false, assistant_name: "Melon" });
+
+  expect(await screen.findByLabelText("用户 ID")).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "服务暂不可用" })).toBeNull();
+});
+
 it("clears protected content on expiry and uses the server identity after a tab switch", async () => {
   vi.mocked(auth.getAuthSession).mockResolvedValue({ user_id: "admin", user_name_zh: "管理员", tenant_id: "system", tenant_name_zh: "系统" });
   render(<AuthGate>{(user) => <div>当前:{user.user_id}</div>}</AuthGate>);
