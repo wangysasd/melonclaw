@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App as AntdApp, Button, Checkbox, Dropdown, Input, Modal, Select, Switch } from "antd";
 
 import {
@@ -715,6 +715,9 @@ function ModelManageModal({
   const allModels = models.filter((item) => item.provider_key === providerKey);
   const [remote, setRemote] = useState<{ id: string; display_name: string }[]>([]);
   const [remoteLoading, setRemoteLoading] = useState(false);
+  const [probeLoading, setProbeLoading] = useState(false);
+  const [probeResult, setProbeResult] = useState<{ ok: boolean; text: string }>();
+  const probeSequence = useRef(0);
   const [remoteSearch, setRemoteSearch] = useState("");
   const [showManual, setShowManual] = useState(false);
   const [manual, setManual] = useState({ displayName: "", modelName: "", supportsImageInput: true, contextWindow: DEFAULT_CONTEXT_WINDOW as number | null });
@@ -733,6 +736,9 @@ function ModelManageModal({
     setRemote([]);
     setRemoteSearch("");
     setShowManual(false);
+    probeSequence.current += 1;
+    setProbeLoading(false);
+    setProbeResult(undefined);
   }, [providerKey]);
 
   if (providerKey === null) return null;
@@ -784,6 +790,23 @@ function ModelManageModal({
     }
   };
 
+  const testManualModel = async () => {
+    if (!provider || !manual.modelName.trim() || probeLoading) return;
+    const sequence = ++probeSequence.current;
+    setProbeLoading(true);
+    setProbeResult(undefined);
+    try {
+      await apiRequest<{ ok: boolean }>("/api/models/probe", {
+        method: "POST", body: { provider_key: provider.provider_key, scope: modelScope, model_name: manual.modelName.trim() },
+      });
+      if (sequence === probeSequence.current) setProbeResult({ ok: true, text: "连接成功，模型已返回文本。" });
+    } catch (error) {
+      if (sequence === probeSequence.current) setProbeResult({ ok: false, text: error instanceof Error ? error.message : "连接失败，请检查供应商配置。" });
+    } finally {
+      if (sequence === probeSequence.current) setProbeLoading(false);
+    }
+  };
+
   const submitManual = () => {
     const contextWindow = manual.contextWindow;
     if (!provider || (purpose !== "document_parser" && (!contextWindow || contextWindow <= 0))) return;
@@ -799,6 +822,9 @@ function ModelManageModal({
         supportsImageInput: purpose === "chat" ? manual.supportsImageInput : undefined,
       });
       setShowManual(false);
+      probeSequence.current += 1;
+      setProbeLoading(false);
+      setProbeResult(undefined);
       setManual({ displayName: "", modelName: "", supportsImageInput: true, contextWindow: DEFAULT_CONTEXT_WINDOW as number | null });
     }, "已创建模型");
   };
@@ -952,7 +978,7 @@ function ModelManageModal({
               <Input
                 placeholder="供应商 API 请求中 model 的值，如 deepseek-flash"
                 value={manual.modelName}
-                onChange={(event) => setManual((c) => ({ ...c, modelName: event.target.value }))}
+                onChange={(event) => { probeSequence.current += 1; setProbeLoading(false); setProbeResult(undefined); setManual((c) => ({ ...c, modelName: event.target.value })); }}
               />
             </label>
             {purpose === "chat" ? (
@@ -965,11 +991,12 @@ function ModelManageModal({
                     const supportsImageInput = event.target.checked;
                     setManual((current) => ({ ...current, supportsImageInput }));
                   }}>支持图片输入</Checkbox>
-                  {createManualButton}
+                  <span className="manual-model-buttons"><Button onClick={() => void testManualModel()} disabled={!manual.modelName.trim()} loading={probeLoading}>尝试连接</Button>{createManualButton}</span>
                 </div>
               </>
             ) : null}
           </div>
+          {purpose === "chat" ? <p className="resource-hint" role="status">{probeResult ? <span className={probeResult.ok ? "model-probe-success" : "model-probe-error"}>{probeResult.text} </span> : null}将发送一次简短文本请求，可能产生少量费用。</p> : null}
           {purpose === "document_parser" ? (
             <>
               <p className="resource-hint">使用 OpenAI 兼容图片识别接口；不设置聊天上下文窗口</p>

@@ -68,7 +68,7 @@ it("shows why no future run is scheduled and preserves archived action restricti
   vi.mocked(taskApi.list).mockResolvedValue({ items: tasks, total: tasks.length });
   render(<App><TaskCenter onClose={vi.fn()} /></App>);
   await screen.findByText("暂停日报");
-  for (const [index, next] of ["已暂停", "已归档", "计划已结束", "手动运行"].entries()) {
+  for (const [index, next] of ["已暂停", "已结束", "计划已结束", "手动运行"].entries()) {
     const row = screen.getByText(tasks[index].name).closest("tr")!;
     const cells = row.querySelectorAll("td");
     expect(cells[4].textContent).toBe("尚未运行");
@@ -78,7 +78,7 @@ it("shows why no future run is scheduled and preserves archived action restricti
     if (tasks[index].status === "archived") {
       expect(buttons[0].disabled).toBe(true);
       fireEvent.click(buttons[1]);
-      for (const name of ["编辑", "恢复", "归档"]) expect((await screen.findByRole("menuitem", { name })).getAttribute("aria-disabled")).toBe("true");
+      for (const name of ["编辑", "恢复", "结束任务"]) expect((await screen.findByRole("menuitem", { name })).getAttribute("aria-disabled")).toBe("true");
       fireEvent.click(await screen.findByRole("menuitem", { name: "查看会话" }));
     }
   }
@@ -107,10 +107,10 @@ it("focuses cancel in the archive dialog and archives the selected task only aft
   render(<App><TaskCenter onClose={vi.fn()} /></App>);
   const row = (await screen.findByText("A")).closest("tr")!;
   fireEvent.click(within(row).getByRole("button", { name: /更多操作/ }));
-  expect(screen.queryByRole("menuitem", { name: "删除" })).toBeNull();
-  fireEvent.click(await screen.findByRole("menuitem", { name: "归档" }));
+  expect(screen.queryByRole("menuitem", { name: "删除任务" })).toBeNull();
+  fireEvent.click(await screen.findByRole("menuitem", { name: "结束任务" }));
   let dialog = await screen.findByRole("dialog");
-  expect(dialog.textContent).toContain("归档任务？");
+  expect(dialog.textContent).toContain("结束任务？");
   expect(within(dialog).getByText("A")).toBeTruthy();
   const cancel = within(dialog).getByRole("button", { name: /^取\s*消$/ });
   await waitFor(() => expect(document.activeElement).toBe(cancel));
@@ -119,9 +119,9 @@ it("focuses cancel in the archive dialog and archives the selected task only aft
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(taskApi.action).not.toHaveBeenCalled();
   fireEvent.click(within(row).getByRole("button", { name: /更多操作/ }));
-  fireEvent.click(await screen.findByRole("menuitem", { name: "归档" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "结束任务" }));
   dialog = await screen.findByRole("dialog");
-  fireEvent.click(within(dialog).getByRole("button", { name: "确认归档" }));
+  fireEvent.click(within(dialog).getByRole("button", { name: "确认结束任务" }));
   await waitFor(() => expect(taskApi.action).toHaveBeenCalledOnce());
   expect(taskApi.action).toHaveBeenCalledWith(expect.objectContaining({ id: "A", version: 2 }), "archive", expect.any(String));
 });
@@ -197,8 +197,8 @@ it("lets system admin archive or delete any task and keeps other actions with th
   for (const name of ["查看会话", "编辑", "暂停"]) {
     expect((await screen.findByRole("menuitem", { name })).getAttribute("aria-disabled")).toBe("true");
   }
-  expect((await screen.findByRole("menuitem", { name: "归档" })).getAttribute("aria-disabled")).not.toBe("true");
-  fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+  expect((await screen.findByRole("menuitem", { name: "结束任务" })).getAttribute("aria-disabled")).not.toBe("true");
+  fireEvent.click(await screen.findByRole("menuitem", { name: "删除任务" }));
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).toContain("删除任务？");
   expect(within(dialog).getByText("他人日报")).toBeTruthy();
@@ -213,6 +213,6 @@ it("lets system admin archive or delete any task and keeps other actions with th
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   const archivedRow = screen.getByText("已归档他人任务").closest("tr")!;
   fireEvent.click(within(archivedRow).getByRole("button", { name: /更多操作/ }));
-  expect((await screen.findByRole("menuitem", { name: "归档" })).getAttribute("aria-disabled")).toBe("true");
-  expect((await screen.findByRole("menuitem", { name: "删除" })).getAttribute("aria-disabled")).not.toBe("true");
+  expect((await screen.findByRole("menuitem", { name: "结束任务" })).getAttribute("aria-disabled")).toBe("true");
+  expect((await screen.findByRole("menuitem", { name: "删除任务" })).getAttribute("aria-disabled")).not.toBe("true");
 });

@@ -2,9 +2,10 @@ import { App as AntdApp } from "antd";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ModelSection } from "../src/components/ModelProviders";
-import { listManageableModels, listManageableProviders, testProviderConnection, updateProvider } from "../src/api/client";
+import { apiRequest, listManageableModels, listManageableProviders, testProviderConnection, updateProvider } from "../src/api/client";
 
 vi.mock("../src/api/client", () => ({
+  apiRequest: vi.fn(),
   updateProvider: vi.fn(),
   testProviderConnection: vi.fn(),
   listManageableModels: vi.fn(),
@@ -151,4 +152,24 @@ it("discards an admin API key draft when the provider dialog closes", async () =
   fireEvent.click(screen.getByRole("button", { name: /取\s*消/ }));
   open();
   expect((screen.getByLabelText("API Key") as HTMLInputElement).value).toBe("");
+});
+
+
+it("tests the entered unsaved model and clears the result when the ID changes", async () => {
+  await show(true, false);
+  vi.mocked(apiRequest).mockResolvedValueOnce({ ok: true });
+  fireEvent.click(screen.getByRole("button", { name: /管理模型/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "手动添加" }));
+  const modelId = screen.getByLabelText("模型 ID");
+  const button = screen.getByRole("button", { name: "尝试连接" });
+  expect(button.hasAttribute("disabled")).toBe(true);
+  fireEvent.change(modelId, { target: { value: "test-model" } });
+  fireEvent.click(button);
+  await waitFor(() => expect(apiRequest).toHaveBeenCalledWith("/api/models/probe", expect.objectContaining({
+    method: "POST", body: { provider_key: "deepseek", scope: "global", model_name: "test-model" },
+  })));
+  expect(await screen.findByText(/连接成功，模型已返回文本/)).toBeTruthy();
+  fireEvent.change(modelId, { target: { value: "other-model" } });
+  expect(screen.queryByText(/连接成功，模型已返回文本/)).toBeNull();
+  expect(screen.getByText(/可能产生少量费用/)).toBeTruthy();
 });

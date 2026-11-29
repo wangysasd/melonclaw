@@ -53,7 +53,7 @@ export default function TaskCenter({ onClose, onOpenConversation }: { onClose: (
         setHistoryTaskId(current => current === task.id ? undefined : current);
         setEditor(current => current !== "new" && current?.id === task.id ? undefined : current);
       }
-      void message.success(action === "runs" ? "已加入运行队列" : action === "archive" ? "任务已归档" : action === "delete" ? "任务已删除" : "任务启用状态已更新");
+      void message.success(action === "runs" ? "已加入运行队列" : action === "archive" ? "任务已结束" : action === "delete" ? "任务已删除" : "任务启用状态已更新");
     } catch (err) {
       void message.error(err instanceof Error ? err.message : "操作失败");
       if (err instanceof ApiError && err.status > 0 && err.status < 500) keys.current.delete(identity);
@@ -66,7 +66,7 @@ export default function TaskCenter({ onClose, onOpenConversation }: { onClose: (
   const archive = (task: Task) => modal.confirm({
     rootClassName: "task-archive-confirm", centered: true, width: 440, icon: null,
     styles: { container: { padding: tokens["space-6"] }, body: { padding: 0 } },
-    title: "归档任务？",
+    title: "结束任务？",
     content: <div className="task-archive-content">
       <div className="task-archive-target">
         <span>任务名称</span><strong>{task.name}</strong>
@@ -75,10 +75,10 @@ export default function TaskCenter({ onClose, onOpenConversation }: { onClose: (
       <ul className="task-archive-impact">
         <li>保留历史结果和任务会话。</li>
         <li>取消排队中的运行，已开始的运行会继续完成。</li>
-        <li>停止后续计划，归档后无法编辑或再次运行。</li>
+        <li>停止后续计划；结束后无法恢复、编辑或再次运行。</li>
       </ul>
     </div>,
-    okText: "确认归档", okButtonProps: { danger: true }, cancelText: "取消", focusable: { autoFocusButton: "cancel" },
+    okText: "确认结束任务", okButtonProps: { danger: true }, cancelText: "取消", focusable: { autoFocusButton: "cancel" },
     onOk: () => act(task, "archive"),
   });
   const remove = (task: Task) => modal.confirm({
@@ -87,7 +87,7 @@ export default function TaskCenter({ onClose, onOpenConversation }: { onClose: (
       name: task.name,
       metadata: owns(task) ? "定时任务" : `所属用户 ${task.owner_user_id}`,
       icon: <Icon name="alarm-clock" size={20} />,
-      description: "删除后该任务不再调度，运行记录会从任务列表移除。固定会话和已经写入的聊天记录仍保留给原用户。如果任务正在执行，会先取消本次运行，需要等它结束后再次删除。",
+      description: "删除后该任务不再调度，任务和运行记录将被删除。固定会话和已经写入的聊天记录仍保留给原用户。如果任务正在执行，会先取消本次运行，需要等它结束后再次删除。",
     }),
     onOk: () => act(task, "delete"),
   });
@@ -98,7 +98,7 @@ export default function TaskCenter({ onClose, onOpenConversation }: { onClose: (
       {data && !data.health.executor.ready && <Alert type="warning" showIcon title="任务调度尚未就绪" description={data.health.executor.error || "任务调度随 Web 自动启动，请稍候或检查服务状态。"} />}
       <div className="task-toolbar skill-resource-actions">
           <Input aria-label="搜索任务" placeholder="搜索任务名称" prefix={<Icon name="search" size={14} />} allowClear value={name} onChange={event => { setName(event.target.value); setPage(1); }} className="skill-search" />
-          <Select aria-label="任务状态" placeholder="全部状态" allowClear value={status} onChange={v => { setStatus(v); setPage(1); }} style={{ width: 140 }} options={[{ value: "enabled", label: "已启用" }, { value: "paused", label: "已暂停" }, { value: "archived", label: "已归档" }]} />
+          <Select aria-label="任务状态" placeholder="全部状态" allowClear value={status} onChange={v => { setStatus(v); setPage(1); }} style={{ width: 140 }} options={[{ value: "enabled", label: "已启用" }, { value: "paused", label: "已暂停" }, { value: "archived", label: "已结束" }]} />
         <div className="skill-actions-trailing"><Button type="primary" className="task-create-action" icon={<Icon name="plus" size={16} />} onClick={() => setEditor("new")}>新建任务</Button>
           <Button className="action-secondary" icon={<Icon name="refresh-cw" size={14} />} aria-label="刷新任务列表" onClick={() => setRevision(n => n + 1)} />
         </div>
@@ -122,7 +122,7 @@ export default function TaskCenter({ onClose, onOpenConversation }: { onClose: (
               ? <Button type="link" className="task-run-link" aria-label={`查看${task.name}的运行记录，最近一次${statusNames[task.latest_run.status]}，${zonedLocal(task.latest_run.started_at ?? task.latest_run.created_at).replace("T", " ")}`} onClick={() => setHistoryTaskId(task.id)}>{content}</Button>
               : <span className="task-run-static">{content}</span>;
           } },
-          { title: "下一次运行", className: "task-cell-muted", width: 170, render: (_, task) => task.status === "paused" ? "已暂停" : task.status === "archived" ? "已归档" : task.next_run_at ? <TaskTime value={task.next_run_at} /> : task.definition.schedule.kind === "once" ? "计划已结束" : task.definition.schedule.kind === "manual" ? "手动运行" : "—" },
+          { title: "下一次运行", className: "task-cell-muted", width: 170, render: (_, task) => task.status === "paused" ? "已暂停" : task.status === "archived" ? "已结束" : task.next_run_at ? <TaskTime value={task.next_run_at} /> : task.definition.schedule.kind === "once" ? "计划已结束" : task.definition.schedule.kind === "manual" ? "手动运行" : "—" },
           { title: "操作", className: "table-actions-cell", fixed: "right", width: 128, render: (_, task) => <Space size={8} className="task-actions">
             <Button type="link" className="task-action-run" disabled={!owns(task) || task.status === "archived" || Boolean(busy[task.id]) || task.has_active_run} loading={busy[task.id] === "runs"} onClick={() => void act(task, "runs")}>运行</Button>
             <Dropdown trigger={["click"]} menu={{ items: [
@@ -130,8 +130,8 @@ export default function TaskCenter({ onClose, onOpenConversation }: { onClose: (
               { key: "edit", label: "编辑", disabled: !owns(task) || task.status === "archived" || Boolean(busy[task.id]), onClick: () => setEditor(task) },
               { key: "enabled", label: task.status === "enabled" ? "暂停" : "恢复", disabled: !owns(task) || task.status === "archived" || Boolean(busy[task.id]), onClick: () => enable(task) },
               { type: "divider" },
-              { key: "archive", label: "归档", danger: true, disabled: task.status === "archived" || Boolean(busy[task.id]) || (!owns(task) && !systemAdmin), onClick: () => archive(task) },
-              ...(systemAdmin ? [{ key: "delete", label: "删除", danger: true, disabled: Boolean(busy[task.id]), onClick: () => remove(task) }] : []),
+              { key: "archive", label: "结束任务", danger: true, disabled: task.status === "archived" || Boolean(busy[task.id]) || (!owns(task) && !systemAdmin), onClick: () => archive(task) },
+              ...(systemAdmin ? [{ key: "delete", label: "删除任务", danger: true, disabled: Boolean(busy[task.id]), onClick: () => remove(task) }] : []),
             ] }}><Button type="link" aria-label={`${task.name}更多操作`}>···</Button></Dropdown>
           </Space> },
         ]} />

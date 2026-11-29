@@ -262,10 +262,15 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   align-self: end;
   gap: var(--space-2);
   min-height: var(--control-height-md);
 }
+
+.manual-model-buttons { display: inline-flex; align-items: center; gap: var(--space-2); flex-shrink: 0; }
+.model-probe-error { color: var(--ant-color-error); }
+.model-probe-success { color: var(--ant-color-success); }
 
 .manual-model-create {
   align-self: flex-start;

@@ -158,6 +158,12 @@ class UserProviderKeyRequest(BaseModel):
     api_key: str = Field(min_length=1, max_length=240)
 
 
+class ModelProbeRequest(BaseModel):
+    provider_key: str = Field(min_length=1, max_length=64)
+    scope: Literal["global", "user"]
+    model_name: str = Field(min_length=1, max_length=160)
+
+
 class ModelConfigCreateRequest(BaseModel):
     """新建模型；连接与凭据归属供应商，模型保存名称和上下文窗口。"""
 

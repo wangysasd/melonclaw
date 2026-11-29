@@ -12,11 +12,13 @@ from melonclaw.api.errors import error_response as business_error_response
 from melonclaw.api.schemas import (
     ModelConfigCreateRequest,
     ModelConfigUpdateRequest,
+    ModelProbeRequest,
     ModelProviderCreateRequest,
     ModelProviderTestRequest,
     ModelProviderUpdateRequest,
     UserProviderKeyRequest,
 )
+from melonclaw.services.model_probe import probe_unsaved_model
 from melonclaw.services.resource_service import ModelConfigPayload, ProviderConfigPayload
 
 router = APIRouter()
@@ -55,6 +57,20 @@ async def list_manageable_models(
     try:
         return JSONResponse(await manager.resources.list_models(user_id, purpose=purpose))
     except Exception as exc:  # noqa: BLE001 - 统一返回安全错误
+        return error_response(exc)
+
+
+@router.post("/api/models/probe")
+async def probe_model(request: Request, body: ModelProbeRequest) -> JSONResponse:
+    manager = get_chat_service(request)
+    if not manager.ready:
+        return JSONResponse(await manager.status(), status_code=503)
+    try:
+        await probe_unsaved_model(
+            manager.resources, request.state.user.user_id, body.provider_key, body.scope, body.model_name
+        )
+        return JSONResponse({"ok": True})
+    except Exception as exc:  # noqa: BLE001 - 不返回远端异常或凭据
         return error_response(exc)
 
 

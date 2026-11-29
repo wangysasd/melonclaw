@@ -52,7 +52,7 @@
 /* Keep task rows compact; long labels remain available through their title. */
 .task-list .ant-table-cell { white-space: nowrap; }
 .task-list .task-name-link { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.task-list .task-run-link { flex-direction: row; align-items: center; gap: var(--space-2); white-space: nowrap; }
+.task-list .task-run-link, .task-list .task-run-static, .task-list .task-run-link > span { display: inline-flex; flex-direction: row; align-items: center; gap: var(--space-2); white-space: nowrap; }
 .task-list .task-time { flex-direction: row; gap: var(--space-2); }
 
 .task-list .task-run-link .task-time { color: var(--muted); }
