@@ -53,7 +53,7 @@ def knowledge_ids(values):
 
 
 def knowledge_turn_notice(items):
-    """本轮系统消息：提供有界的库信息，并把 id 留给工具参数。"""
+    """本轮知识库补充说明：提供有界的库信息，并把 id 留给工具参数。"""
 
     if not items:
         return "本轮知识库选择（只适用于本轮；历史选择不授权本轮）：未选择。查询前请用户在输入区选择知识库，不要根据历史选择查询。"

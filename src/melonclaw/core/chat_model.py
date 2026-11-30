@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
 from langchain_anthropic import ChatAnthropic
-from langchain_core.exceptions import ContextOverflowError
+from langchain_core.exceptions import ContextOverflowError, ModelRefusalError
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk
 from langchain_openai import ChatOpenAI
@@ -145,10 +145,60 @@ class ProviderChatOpenAI(ChatOpenAI):
         return {**super().lc_secrets, "default_headers": "MELONCLAW_PROVIDER_HEADERS"}
 
 
+ANTHROPIC_MESSAGE_FORMAT_MARKERS = (
+    "Received multiple non-consecutive system messages",
+    "Anthropic message content must be",
+    "Dict content block must have a type key",
+    "Content blocks must be str or dict",
+)
+
+
+def is_anthropic_message_format_error(exc: BaseException | None) -> bool:
+    """识别 langchain-anthropic 组装 Messages 请求时的协议格式校验失败。"""
+
+    current: BaseException | None = exc
+    for _ in range(4):
+        if current is None:
+            return False
+        if isinstance(current, ValueError):
+            text = str(current)
+            if any(marker in text for marker in ANTHROPIC_MESSAGE_FORMAT_MARKERS):
+                return True
+        current = current.__cause__
+    return False
+
+
 class ProviderChatAnthropic(ChatAnthropic):
     """供应商请求头按凭据处理，禁止进入模型 repr 和 LangChain 序列化。"""
 
     default_headers: Mapping[str, str] | None = Field(default=None, repr=False)
+
+    async def _agenerate(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await super()._agenerate(*args, **kwargs)
+        except (ContextOverflowError, ModelRefusalError):
+            raise
+        except Exception as exc:
+            if is_anthropic_message_format_error(exc):
+                raise
+            raise ModelInvocationError("模型请求失败，请检查模型服务状态或配置。") from exc
+
+    async def _astream(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        partial_output = False
+        try:
+            async for chunk in super()._astream(*args, **kwargs):
+                partial_output |= bool(chunk.message.content or chunk.message.tool_call_chunks)
+                yield chunk
+        except (ContextOverflowError, ModelRefusalError) as exc:
+            if isinstance(exc, ContextOverflowError) and partial_output:
+                raise ModelInvocationError("模型输出中断，上下文超出限制。", partial_output=True) from exc
+            raise
+        except Exception as exc:
+            if is_anthropic_message_format_error(exc):
+                raise
+            raise ModelInvocationError(
+                "模型请求失败，请检查模型服务状态或配置。", partial_output=partial_output,
+            ) from exc
 
     @property
     def lc_secrets(self) -> dict[str, str]:

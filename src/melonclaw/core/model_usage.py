@@ -17,7 +17,8 @@ class ModelUsageCallback(AsyncCallbackHandler):
 
     async def on_chat_model_start(self, serialized, messages, *, run_id, metadata=None, **kwargs):
         meta = metadata or {}
-        kind = ("selection" if meta.get("tool_selector") else "summary" if meta.get("lc_source") == "summarization"
+        kind = ("selection" if meta.get("tool_selector") or meta.get("lc_source") == "tool_selection"
+                else "summary" if meta.get("lc_source") == "summarization"
                 else "subagent" if "|" in str(meta.get("langgraph_checkpoint_ns", "")) else "main")
         params = kwargs.get("invocation_params") or {}
         event = {"type": "model_usage", "call_id": str(run_id), "kind": kind,

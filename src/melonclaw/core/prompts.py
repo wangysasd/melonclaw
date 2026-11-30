@@ -141,7 +141,7 @@ Token、密码或只属于当前项目的临时事实写入个人 Memory。需�
 
 KNOWLEDGE_GUIDANCE = """
 知识库查询只读且无需逐次审批，不进入 Interpreter。
-本轮已选择知识库时，系统消息会列出名称、描述、类型和 id，list_knowledge_bases、search_knowledge、open_knowledge_document 已直接可用，直接调用，不要先 find_tools。
+本轮已选择知识库时，本轮知识库说明会列出名称、描述、类型和 id，list_knowledge_bases、search_knowledge、open_knowledge_document 已直接可用，直接调用，不要先 find_tools。
 用户选择的多个知识库都可能包含相关资料。请结合问题和各库描述判断需要查询的知识库；当问题要求综合、比较，或不能确定资料只在某一个库时，应分别检索相关的已选知识库。不要因为某一个库已有结果，就默认其他库没有相关内容。
 未选择时这些工具不在当前可见列表中，请用户在输入区选择，不能从历史推断授权，也不要用 find_tools 代替选择。
 只把本轮列出的 id 传给查询工具，名称只用于向用户说明。search_knowledge 始终使用关键词与向量混合检索，不传 mode，也不要自行选择单路模式。

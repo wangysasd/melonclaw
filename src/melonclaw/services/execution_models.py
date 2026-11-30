@@ -46,3 +46,35 @@ class PreparedExecution:
     task_context: dict[str, Any] = field(default_factory=dict)
     released: bool = False
 
+
+def resolve_selected_skills(
+    skill_id: str | None,
+    skill_references: list[dict[str, Any]],
+    *,
+    resuming: bool,
+) -> tuple[str, ...] | None:
+    """解析本轮显式技能名称；首轮缺失返回 None 由调用方报错，恢复路径缺失仍保留原名以过滤为空目录。"""
+
+    if not skill_id:
+        return None
+    pinned = next((item for item in skill_references if item["id"] == skill_id), None)
+    if pinned is not None:
+        return (str(pinned["name"]),)
+    if not resuming:
+        return ()
+    return (skill_id.split(":", 1)[1] if ":" in skill_id else skill_id,)
+
+
+def with_selected_skills(
+    config: dict[str, Any],
+    selected_skills: tuple[str, ...] | None,
+) -> dict[str, Any]:
+    """把本轮显式 Skill 写入请求副本的 configurable['skills']。"""
+
+    if selected_skills is None:
+        return config
+    return {
+        **config,
+        "configurable": {**config.get("configurable", {}), "skills": list(selected_skills)},
+    }
+
