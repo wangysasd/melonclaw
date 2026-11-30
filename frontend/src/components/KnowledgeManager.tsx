@@ -14,10 +14,9 @@ const roleColors: Record<KnowledgeBase["role"], string> = { viewer: "default", e
 const dispositionCopy: Record<ModerationAction, { title: string; okText: string; description: string }> = {
   suspend: { title: "停用知识库？", okText: "确认停用", description: "停用后，所有人都不能再检索、引用或下载该库。正在处理的导入会被取消。" },
   restore: { title: "恢复共享？", okText: "确认恢复", description: "恢复后按当前账户、租户、成员和共享范围重新开放。已取消的导入不会自动重跑。" },
-  delete: { title: "删除知识库？", okText: "确认删除", description: "删除后不能恢复。文档和历史版本不再提供访问，已有操作记录仍可按库标识查询。" },
+  delete: { title: "删除知识库？", okText: "确认删除", description: "删除后不能恢复。文档和历史版本不再提供访问，已有操作记录仍会保留。" },
 };
 const libraryStatusNames: Record<string, string> = { active: "使用中", suspended: "已停用", deleted: "已删除" };
-const knowledgeIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function confirmDisposition(modal: ReturnType<typeof App.useApp>["modal"], notify: { error: (text: string) => void }, action: ModerationAction, baseName: string) {
   let reason = "";
@@ -55,8 +54,7 @@ export function KnowledgeManager({ onClose }: { onClose: () => void }) {
   const [historyTotal, setHistoryTotal] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
-  const [historyQueryOpen, setHistoryQueryOpen] = useState(false);
-  const [historyId, setHistoryId] = useState("");
+  const [historyReturnDetail, setHistoryReturnDetail] = useState<KnowledgeBase | null>(null);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [search, setSearch] = useState("");
@@ -189,7 +187,6 @@ export function KnowledgeManager({ onClose }: { onClose: () => void }) {
           <Input className="skill-search" allowClear aria-label="搜索知识库" placeholder="搜索知识库" prefix={<Icon name="search" size={14} />} value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
           <Space>
             {systemAdmin ? <Select className="knowledge-status-filter" aria-label="知识库状态" value={listing} options={[{ value: "active", label: "使用中" }, { value: "suspended", label: "已停用" }]} onChange={(value: "active" | "suspended") => { setListing(value); setPage(1); setDetail(null); setMemberBase(null); }} /> : null}
-            {systemAdmin ? <Button onClick={() => { setHistoryId(""); setHistoryQueryOpen(true); }}>查询操作记录</Button> : null}
             <Button type="primary" onClick={() => void openEditor("new")}>创建知识库</Button>
             <Button aria-label="刷新知识库" icon={<Icon name="refresh-cw" size={16} />} onClick={refresh} />
           </Space>
@@ -253,7 +250,7 @@ export function KnowledgeManager({ onClose }: { onClose: () => void }) {
         <div className="knowledge-detail-summary">
           <span>共享状态 <Tag className="knowledge-meta-tag" color={scopeColors[detail.share_scope]}>{{ everyone: "所有人", tenant: "同租户", selected: "指定人员" }[detail.share_scope]}</Tag></span>
           <span>权限 <Tag className="knowledge-meta-tag" color={roleColors[detail.role]}>{roleNames[detail.role]}</Tag></span>
-          {systemAdmin ? <Button className="action-secondary" onClick={() => { const id = detail.id; setDetail(null); void openHistory(id).catch((e: unknown) => message.error(e instanceof Error ? e.message : "读取失败")); }}>操作记录</Button> : null}
+          {systemAdmin ? <Button className="action-secondary" onClick={() => { const id = detail.id; setHistoryReturnDetail(detail); setDetail(null); void openHistory(id).catch((e: unknown) => message.error(e instanceof Error ? e.message : "读取失败")); }}>操作记录</Button> : null}
         </div>
         <Tabs activeKey={detailTab} onChange={setDetailTab} key={detail.id} destroyOnHidden items={[
           { key: "documents", label: "文档", children: <KnowledgeDocuments base={detail} /> },
@@ -270,15 +267,7 @@ export function KnowledgeManager({ onClose }: { onClose: () => void }) {
       </> : null}
     </Drawer>
     {memberBase ? <KnowledgeMembers key={memberBase.id} base={memberBase} onScopeSaved={(updated) => { setDetail((current) => current?.id === updated.id ? updated : current); refresh(); }} onClose={() => setMemberBase(null)} onChanged={() => { setMemberBase(null); setDetail(null); refresh(); }} /> : null}
-    <Modal title="查询操作记录" open={historyQueryOpen} okText="查询" cancelText="取消" onCancel={() => setHistoryQueryOpen(false)} onOk={() => {
-      const id = historyId.trim();
-      if (!knowledgeIdPattern.test(id)) { message.error("请输入知识库标识"); return; }
-      setHistoryQueryOpen(false);
-      void openHistory(id).catch((e: unknown) => message.error(e instanceof Error ? e.message : "读取失败"));
-    }}>
-      <Input aria-label="知识库标识" placeholder="知识库标识" value={historyId} onChange={(event) => setHistoryId(event.target.value)} />
-    </Modal>
-    <Drawer title="操作记录" open={historyOpen} onClose={() => setHistoryOpen(false)} size="large">
+    <Drawer title="操作记录" open={historyOpen} onClose={() => { setHistoryOpen(false); setHistoryReturnDetail(null); }} size="large" extra={historyReturnDetail ? <Button onClick={() => { setHistoryOpen(false); setDetail(historyReturnDetail); setHistoryReturnDetail(null); }}>返回知识库</Button> : null}>
       {history ? <>
         <dl className="knowledge-detail-info">
           <dt>知识库</dt><dd>{history.name}</dd>

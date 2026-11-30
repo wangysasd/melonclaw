@@ -93,13 +93,12 @@ it("opens the feedback workspace from the account menu", async () => {
   await waitFor(() => expect(openFeedback).toHaveBeenCalledOnce());
 });
 
-it("links from my reports to the public request section", async () => {
+it("does not show a personal information request link in my reports", async () => {
   vi.mocked(listMyReports).mockResolvedValue({ items: [] });
   render(<App><MyReports onClose={vi.fn()} /></App>);
   await waitFor(() => expect(listMyReports).toHaveBeenCalled());
   expect(screen.getByRole("heading", { name: "意见反馈" })).toBeTruthy();
-  const link = screen.getByRole("link", { name: "个人信息申请" });
-  expect(link.getAttribute("href")).toBe("/privacy#requests");
+  expect(screen.queryByRole("link", { name: "个人信息申请" })).toBeNull();
 });
 
 it("filters recent reports as the user types and queries an older report on Enter", async () => {

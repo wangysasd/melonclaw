@@ -1,4 +1,4 @@
-import { Alert, Button, Form, Input } from "antd";
+import { Alert, Button, Form, Input, Tabs } from "antd";
 import { useEffect, useRef, useState } from "react";
 import {
   lookupReport,
@@ -76,41 +76,48 @@ export function ReportPortal({ onBack }: { onBack: () => void }) {
   }, []);
   return <div className="report-portal">
     <div className="report-heading">
-      <h2>意见反馈</h2>
       <Button className="action-secondary report-back" icon={<Icon name="arrow-up" size={16} rotate={-90} />} disabled={submitting} onClick={onBack}>返回登录</Button>
     </div>
-    <p>可提交问题、建议、投诉或举报。提交后请保存工单编号和查询码，管理员核查后会在工单中反馈结果。</p>
-    <ReportChannelsNotice channels={channels} />
-    {saved ? <SavedTicket result={saved} /> : <FeedbackForm block submitting={submitting} error={submitError} onSubmit={(values) => {
-      if (submitting) return;
-      setSubmitting(true);
-      setSubmitError("");
-      void submitAnonymousReport(values).then((result) => {
-        setSaved(result);
-        setFound(null);
-      }).catch((err: unknown) => {
-        setSubmitError(err instanceof Error ? err.message : "提交失败，请稍后重试。");
-      }).finally(() => setSubmitting(false));
-    }} />}
-    <h2 className="report-section-title" style={{ marginTop: 24 }}>查询进度</h2>
-    <Form layout="vertical" requiredMark={false} onFinish={(values) => {
-      if (lookingUp) return;
-      setLookingUp(true); setLookupError(""); setFound(null);
-      void lookupReport({ public_code: values.public_code, lookup_code: values.lookup_code }).then((detail) => {
-        setFound(detail);
-      }).catch((err: unknown) => {
-        setLookupError(err instanceof Error ? err.message : "查询失败，请稍后重试。");
-      }).finally(() => setLookingUp(false));
-    }}>
-      <Form.Item name="public_code" label="工单编号" rules={[{ required: true, whitespace: true, message: "请输入工单编号" }]}>
-        <Input aria-label="工单编号" maxLength={32} autoComplete="off" />
-      </Form.Item>
-      <Form.Item name="lookup_code" label="查询码" rules={[{ required: true, whitespace: true, message: "请输入查询码" }]}>
-        <Input.Password aria-label="查询码" maxLength={80} autoComplete="off" />
-      </Form.Item>
-      {lookupError ? <Alert type="error" title={lookupError} showIcon /> : null}
-      <Button className="action-secondary" htmlType="submit" loading={lookingUp} block>查询</Button>
-    </Form>
-    {found ? <LookupResult detail={found} /> : null}
+    <h2>意见反馈</h2>
+    <Tabs className="report-tabs" items={[{
+      key: "submit", label: "提交反馈", children: <>
+        <p>可提交问题、建议、投诉或举报。提交后请保存工单编号和查询码，管理员核查后会在工单中反馈结果。</p>
+        <ReportChannelsNotice channels={channels} />
+        {saved ? <SavedTicket result={saved} /> : <FeedbackForm block submitting={submitting} error={submitError} onSubmit={(values) => {
+          if (submitting) return;
+          setSubmitting(true);
+          setSubmitError("");
+          void submitAnonymousReport(values).then((result) => {
+            setSaved(result);
+            setFound(null);
+          }).catch((err: unknown) => {
+            setSubmitError(err instanceof Error ? err.message : "提交失败，请稍后重试。");
+          }).finally(() => setSubmitting(false));
+        }} />}
+    </>,
+    }, {
+      key: "lookup", label: "查询进度", children: <>
+        <p>输入提交反馈时获得的工单编号和查询码，查看处理进度。</p>
+        <Form layout="vertical" requiredMark={false} onFinish={(values) => {
+          if (lookingUp) return;
+          setLookingUp(true); setLookupError(""); setFound(null);
+          void lookupReport({ public_code: values.public_code, lookup_code: values.lookup_code }).then((detail) => {
+            setFound(detail);
+          }).catch((err: unknown) => {
+            setLookupError(err instanceof Error ? err.message : "查询失败，请稍后重试。");
+          }).finally(() => setLookingUp(false));
+        }}>
+          <Form.Item name="public_code" label="工单编号" rules={[{ required: true, whitespace: true, message: "请输入工单编号" }]}>
+            <Input aria-label="工单编号" maxLength={32} autoComplete="off" />
+          </Form.Item>
+          <Form.Item name="lookup_code" label="查询码" rules={[{ required: true, whitespace: true, message: "请输入查询码" }]}>
+            <Input.Password aria-label="查询码" maxLength={80} autoComplete="off" />
+          </Form.Item>
+          {lookupError ? <Alert type="error" title={lookupError} showIcon /> : null}
+          <Button type="primary" htmlType="submit" loading={lookingUp} block>查询</Button>
+        </Form>
+        {found ? <LookupResult detail={found} /> : null}
+    </>,
+    }]} />
   </div>;
 }

@@ -270,7 +270,7 @@ it("shows a share-scope change in the admin operation history", async () => {
   });
   show();
   await screen.findByText("投研资料");
-  expect(screen.getByRole("button", { name: "查询操作记录" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "查询操作记录" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "投研资料" }));
   fireEvent.click(await screen.findByRole("button", { name: /^操作记录$/ }));
   expect(await screen.findByText("同租户 → 所有用户")).toBeTruthy();
@@ -287,4 +287,14 @@ it("hides operation history from a regular user", async () => {
   await screen.findByRole("tab", { name: "文档" });
   expect(screen.queryByRole("button", { name: /^操作记录$/ })).toBeNull();
   expect(knowledgeApi.operations).not.toHaveBeenCalled();
+});
+
+it("returns from operation history to the original knowledge detail tab", async () => {
+  context.userId = "admin";
+  show();
+  fireEvent.click(await screen.findByText("投研资料"));
+  fireEvent.click(await screen.findByRole("tab", { name: "检索测试" }));
+  fireEvent.click(screen.getByRole("button", { name: /^操作记录$/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "返回知识库" }));
+  expect(await screen.findByRole("tab", { name: "检索测试", selected: true })).toBeTruthy();
 });

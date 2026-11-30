@@ -105,7 +105,7 @@ export function AdminReports() {
       ]}
     />
     <Drawer title={detail ? detail.public_code : "投诉详情"} open={detail !== null} onClose={() => { if (!busy) setDetail(null); }} width="min(100vw, 560px)" destroyOnHidden>
-      {detail && target ? <div className="report-detail">
+      {detail && target ? <div className="report-detail report-admin-detail">
         {error ? <Alert type="error" title={error} showIcon /> : null}
         <p>状态：{reportStatusNames[detail.status]} · 更新于 {new Date(detail.updated_at).toLocaleString()}</p>
         <p>提交人：{detail.submitter_user_id || "匿名"}{detail.contact ? ` · 联系方式 ${detail.contact}` : ""}</p>
@@ -135,22 +135,26 @@ export function AdminReports() {
             {event.measure ? ` · 措施：${event.measure}` : ""}
           </li>)}</ul>
         </section>
-        {detail.status !== "resolved" ? <Form form={form} layout="vertical" onFinish={(values) => void run(() => resolveReport(detail.id, values.feedback, values.measure))}>
+        {detail.status !== "resolved" ? <Form className="report-admin-form" form={form} layout="vertical" onFinish={(values) => void run(() => resolveReport(detail.id, values.feedback, values.measure))}>
           {detail.status === "pending" ? <Button type="primary" loading={busy} onClick={() => void run(() => acceptReport(detail.id))}>受理</Button> : <>
-            <Form.Item name="note" label="内部备注"><Input.TextArea aria-label="内部备注" maxLength={2000} rows={3} /></Form.Item>
-            <Button loading={busy} onClick={() => void run(async () => {
-              const next = await noteReport(detail.id, String(form.getFieldValue("note") || ""));
-              form.setFieldValue("note", "");
-              return next;
-            })}>保存内部备注</Button>
-            <Form.Item name="feedback" label="给用户的反馈" rules={[{ required: true, whitespace: true, message: "办结时需要填写给用户的反馈" }]}>
-              <Input.TextArea aria-label="给用户的反馈" maxLength={2000} rows={3} />
-            </Form.Item>
-            <Button loading={busy} onClick={() => void run(() => replyReport(detail.id, String(form.getFieldValue("feedback") || "")))}>发送反馈</Button>
+            <div className="report-admin-field">
+              <Form.Item name="note" label="内部备注"><Input.TextArea aria-label="内部备注" maxLength={2000} rows={3} /></Form.Item>
+              <div className="report-admin-field-actions"><Button className="action-secondary" loading={busy} onClick={() => void run(async () => {
+                const next = await noteReport(detail.id, String(form.getFieldValue("note") || ""));
+                form.setFieldValue("note", "");
+                return next;
+              })}>保存内部备注</Button></div>
+            </div>
+            <div className="report-admin-field">
+              <Form.Item name="feedback" label="给用户的反馈" rules={[{ required: true, whitespace: true, message: "办结时需要填写给用户的反馈" }]}>
+                <Input.TextArea aria-label="给用户的反馈" maxLength={2000} rows={3} />
+              </Form.Item>
+              <div className="report-admin-field-actions"><Button className="action-secondary" loading={busy} onClick={() => void run(() => replyReport(detail.id, String(form.getFieldValue("feedback") || "")))}>发送反馈</Button></div>
+            </div>
             <Form.Item name="measure" label="实际采取的措施" extra="办结只记录措施，不会自动删除消息、封禁账号或下架文档。" rules={[{ required: true, whitespace: true, message: "请填写实际采取的措施" }]}>
               <Input.TextArea aria-label="实际采取的措施" maxLength={500} rows={3} />
             </Form.Item>
-            <Button type="primary" htmlType="submit" loading={busy}>办结</Button>
+            <div className="report-admin-field-actions"><Button type="primary" htmlType="submit" loading={busy}>办结</Button></div>
           </>}
         </Form> : <p>办结反馈：{detail.public_feedback}</p>}
         {detail.measure ? <p>记录的措施：{detail.measure}</p> : null}

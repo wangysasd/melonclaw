@@ -9,7 +9,6 @@ import {
   type ReportDetail,
   type ReportSummary,
 } from "../api/reports";
-import { PRIVACY_REQUEST_PATH } from "../lib/privacyMail";
 import { ReportDialog } from "./ReportDialog";
 import { WorkspaceHeader } from "./WorkspaceHeader";
 import { Icon } from "./Icon";
@@ -87,7 +86,6 @@ export function MyReports({ onClose }: { onClose: () => void }) {
           { title: "操作", render: (_, row) => <Button type="link" onClick={() => void open(row.public_code)}>查看</Button> },
         ]}
       />
-      <p className="report-support-link"><a href={PRIVACY_REQUEST_PATH}>个人信息申请</a></p>
     </div>
     <Drawer title={detail ? detail.public_code : "反馈详情"} open={detail !== null} onClose={() => setDetail(null)} width="min(100vw, 520px)">
       {detail ? <Detail detail={detail} /> : null}

@@ -19,7 +19,7 @@ export function FeedbackForm({ onSubmit, submitting, error, block }: {
     <Form.Item name="reason" label="原因" rules={[{ required: true, message: "请选择原因" }]}>
       <Select aria-label="反馈原因" virtual={false} options={reasonOptions} placeholder="请选择原因" />
     </Form.Item>
-    <Form.Item name="description" label="说明"
+    <Form.Item className="feedback-description" name="description" label="说明"
       extra="投诉举报时，可提供文档名、账号名称、发生时间或必要的内容片段。请勿填写密码或验证码。"
       rules={[{ required: true, whitespace: true, message: "请填写说明" }]}
     >

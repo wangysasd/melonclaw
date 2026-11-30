@@ -84,10 +84,13 @@ it("lets a visitor submit content feedback and look up the result using a code",
   expect(reports.submitAnonymousReport).toHaveBeenCalledWith(expect.objectContaining({
     reason: "illegal", description: generalFeedback.description,
   }));
+  fireEvent.click(screen.getByRole("tab", { name: "查询进度" }));
   fireEvent.change(screen.getByLabelText("工单编号"), { target: { value: generalFeedback.public_code } });
   fireEvent.change(screen.getByLabelText("查询码"), { target: { value: "visitor-test-code" } });
   fireEvent.click(screen.getByRole("button", { name: /^查\s*询$/ }));
   expect(await screen.findByText(/已核查并处理/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("tab", { name: "提交反馈" }));
+  expect(screen.getByRole("region", { name: "提交凭据" }).textContent).toContain("visitor-test-code");
 });
 
 it("lets a signed-in user submit the same form and open their own receipt", async () => {
