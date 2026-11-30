@@ -6,10 +6,7 @@ from melonclaw.middleware.attachment_hydration import (
     AttachmentHydrationProvider,
 )
 from melonclaw.middleware.file_ordering import FileOperationOrderingMiddleware
-from melonclaw.middleware.runtime_prompt import (
-    RuntimePromptTailMiddleware,
-    StaticPromptCacheMiddleware,
-)
+from melonclaw.middleware.runtime_prompt import RuntimePromptTailMiddleware
 from melonclaw.middleware.skill_filter import SkillFilterMiddleware
 from melonclaw.middleware.tool_selection import ToolPoolMiddleware
 from melonclaw.middleware.turn_note import KnowledgeTurnNoteMiddleware
@@ -22,7 +19,6 @@ __all__ = [
     "AttachmentHydrationProvider",
     "MemoryScopeMiddleware",
     "RuntimePromptTailMiddleware",
-    "StaticPromptCacheMiddleware",
     "SkillFilterMiddleware",
     "KnowledgeTurnNoteMiddleware",
     "UserInputGuardMiddleware",

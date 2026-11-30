@@ -44,7 +44,6 @@ from melonclaw.middleware import (
     KnowledgeTurnNoteMiddleware,
     RuntimePromptTailMiddleware,
     SkillFilterMiddleware,
-    StaticPromptCacheMiddleware,
     UserInputGuardMiddleware,
 )
 from melonclaw.middleware.skill_refresh import SkillRefreshMiddleware
@@ -263,7 +262,6 @@ async def build_research_agent(
         tool_selector,
         FileOperationOrderingMiddleware(),
         interpreter,
-        StaticPromptCacheMiddleware(),
         RuntimePromptTailMiddleware(resolved_mcp_servers),
     ]
     if user_input_enabled:

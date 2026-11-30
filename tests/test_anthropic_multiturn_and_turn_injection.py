@@ -382,14 +382,6 @@ def test_explicit_skill_filters_index_reads_progressively_and_refreshes_new_skil
             sys_turn4 = _system_text(payloads[4])
             assert "**skill-x**" in sys_turn4 and "**skill-y**" in sys_turn4 and "**skill-z**" in sys_turn4
 
-            # 检查 Anthropic 缓存断点位于静态前缀末尾、动态尾部与 Skills 之前
-            sys_blocks = payloads[0]["system"]
-            assert isinstance(sys_blocks, list)
-            cached_indexes = [i for i, b in enumerate(sys_blocks) if isinstance(b, dict) and "cache_control" in b]
-            assert len(cached_indexes) >= 2
-            skills_block_index = next(i for i, b in enumerate(sys_blocks) if "Skills System" in str(b.get("text", "")))
-            assert cached_indexes[0] < skills_block_index
-
             # 检查 TodoListMiddleware 没有双份（write_todos 只出现一次）
             tool_names = [t["name"] for t in payloads[0].get("tools", [])]
             assert tool_names.count("write_todos") == 1
