@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from melonclaw.core.agent import AgentContext
-from melonclaw.core.agent_errors import execution_error_code
+from melonclaw.core.agent_errors import execution_error_code, execution_error_message
 from melonclaw.core.hitl import (
     aget_pending_approval,
     aget_pending_interaction,
@@ -55,7 +55,11 @@ from melonclaw.services.execution_finalize import (
     mark_interaction_recovery_required,
     release_execution,
 )
-from melonclaw.services.execution_models import PreparedExecution
+from melonclaw.services.execution_models import (
+    PreparedExecution,
+    resolve_selected_skills,
+    with_selected_skills,
+)
 from melonclaw.services.execution_trace import ExecutionTrace
 from melonclaw.services.knowledge_search import (
     KnowledgeSearchService,
@@ -543,6 +547,7 @@ class ExecutionService:
                 content=assistant["content"],
                 resuming=True,
                 user_message_id=UUID(request_record.user_message["id"]) if request_record else None,
+                skill_id=self._stored_skill_id(request_record.user_message) if request_record else None,
                 knowledge_base_ids=tuple(request_record.user_message.get("display_metadata", {}).get("knowledge_base_ids", [])) if request_record else (),
                 environment_operation_id=request_record.user_message.get("display_metadata", {}).get("environment_operation_id") if request_record else None,
                 task_context={k: v for k, v in request_record.user_message.get("display_metadata", {}).items()
@@ -642,37 +647,25 @@ class ExecutionService:
             if agent is None:
                 raise AgentExecutionError("执行 Agent 尚未初始化。")
 
+            described = await KnowledgeSearchService(
+                self.runtime.require_ready(), self.runtime.settings,
+            ).describe_selection(execution.user_id, execution.knowledge_base_ids)
+            knowledge_note = knowledge_turn_notice(described)
+            selected_skills = resolve_selected_skills(
+                execution.skill_id, agent.melonclaw_skill_references, resuming=execution.resuming,
+            )
+            if selected_skills == ():
+                raise AgentExecutionError("选择的技能已不可用，请重新选择。", status_code=409)
             if agent_input is None:
-                described = await KnowledgeSearchService(
-                    self.runtime.require_ready(), self.runtime.settings,
-                ).describe_selection(execution.user_id, execution.knowledge_base_ids)
-                messages: list[dict[str, str]] = [{"role": "system", "content": knowledge_turn_notice(described)}]
-                if execution.skill_id:
-                    pinned = next((item for item in agent.melonclaw_skill_references if item["id"] == execution.skill_id), None)
-                    if pinned is None:
-                        raise AgentExecutionError("选择的技能已不可用，请重新选择。", status_code=409)
-                    messages.append(
-                        {
-                            "role": "system",
-                            "content": (
-                                "本轮用户通过技能选择器明确选择了一个技能。请优先读取并遵守 "
-                                f"{'/skills-user/' if pinned['scope'] == 'user' else '/skills/'}{pinned['name']}/SKILL.md；不要向用户暴露该内部路径。"
-                            ),
-                        }
-                    )
-                messages.append(
-                    {
-                        "id": str(execution.user_message_id),
-                        "role": "user",
-                        "content": execution.content,
-                    }
-                )
-                agent_input = {"messages": messages}
+                agent_input = {"messages": [{
+                    "id": str(execution.user_message_id), "role": "user", "content": execution.content,
+                }]}
+            run_config = with_selected_skills(trace_config(execution.config), selected_skills)
 
             async for event in iter_research_events(
                 agent,
                 agent_input,
-                trace_config(execution.config),
+                run_config,
                 context=AgentContext(
                     user_id=execution.user_id,
                     user_message_id=str(execution.user_message_id or ""),
@@ -691,6 +684,8 @@ class ExecutionService:
                     model_spec=execution.model.model_spec,
                     memory_enabled=True,
                     knowledge_base_ids=execution.knowledge_base_ids,
+                    knowledge_turn_note=knowledge_note,
+                    selected_skills=selected_skills,
                 ),
                 assistant_message_id=str(execution.assistant_message_id),
                 run_id=execution.run_id,
@@ -853,7 +848,7 @@ class ExecutionService:
             )
             yield {
                 "type": "error",
-                "message": sanitize_text(str(exc)) or "助手运行失败，请稍后重试。",
+                "message": execution_error_message(error_code) or sanitize_text(str(exc)) or "助手运行失败，请稍后重试。",
                 "message_id": str(execution.assistant_message_id),
                 "error_code": error_code,
             }

@@ -16,7 +16,17 @@ async def model_text_with_activity(
     redactor = StreamingRedactor()
     content_kind = "text"
     async for event in message_stream:
-        if event.get("event") != "content-block-delta":
+        event_name = event.get("event")
+        if event_name == "content-block-start":
+            content = event.get("content", {})
+            if isinstance(content, dict) and content.get("type") in {"tool_call_chunk", "tool_call"}:
+                file_call = file_call or content.get("name") in {"write_file", "edit_file"}
+                next_phase = "preparing_file" if file_call else "preparing_tools"
+                if report_activity and next_phase != phase:
+                    await output.put({"type": "run_phase", "phase": next_phase})
+                    phase = next_phase
+            continue
+        if event_name != "content-block-delta":
             continue
         delta = event.get("delta", {})
         kind = delta.get("type")
@@ -54,7 +64,9 @@ async def model_text_with_activity(
                 if visible:
                     yield "reasoning", visible
             continue
-        if kind == "block-delta":
+        if kind == "tool-call-delta":
+            next_phase = "preparing_file" if file_call else "preparing_tools"
+        elif kind == "block-delta":
             fields = delta.get("fields", {})
             if fields.get("type") == "tool_call_chunk":
                 # 名称通常只出现在首片；后续参数片沿用当前消息的文件生成阶段。

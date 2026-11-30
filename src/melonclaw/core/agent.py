@@ -41,9 +41,12 @@ from melonclaw.middleware import (
     AttachmentHydrationMiddleware,
     AttachmentHydrationProvider,
     FileOperationOrderingMiddleware,
+    KnowledgeTurnNoteMiddleware,
+    RuntimePromptTailMiddleware,
+    SkillFilterMiddleware,
+    StaticPromptCacheMiddleware,
     UserInputGuardMiddleware,
 )
-from melonclaw.middleware.runtime_prompt import RuntimePromptTailMiddleware
 from melonclaw.middleware.skill_refresh import SkillRefreshMiddleware
 from melonclaw.middleware.task_context import TaskContextMiddleware
 from melonclaw.middleware.tool_name_guard import ToolNameGuardMiddleware
@@ -89,6 +92,8 @@ class AgentContext:
     memory_enabled: bool = False
     memory_admin: bool = False
     knowledge_base_ids: tuple[str, ...] = ()
+    knowledge_turn_note: str = ""
+    selected_skills: tuple[str, ...] | None = None
     knowledge_search_counts: dict[str, int] = field(default_factory=dict)
 
 
@@ -251,17 +256,20 @@ async def build_research_agent(
         print("动态工具选择器: ToolPoolMiddleware")
 
     middleware: list[AgentMiddleware] = [
+        KnowledgeTurnNoteMiddleware(),
         SkillRefreshMiddleware(backend, skill_sources, cache_snapshot=immutable_skills),
+        SkillFilterMiddleware(),
         ToolNameGuardMiddleware(),
         tool_selector,
         FileOperationOrderingMiddleware(),
         interpreter,
+        StaticPromptCacheMiddleware(),
         RuntimePromptTailMiddleware(resolved_mcp_servers),
     ]
     if user_input_enabled:
         # 提问工具和它的批次护栏必须成对出现：有工具没护栏，模型就能把
         # ask_user 和副作用工具放在同一批里执行。
-        middleware[1:1] = [UserInputMiddleware(), UserInputGuardMiddleware()]
+        middleware[3:3] = [UserInputMiddleware(), UserInputGuardMiddleware()]
     if memory_service is not None:
         # 长期 Memory 按用户变化且可能随时写入，放在静态解释器提示之后以保住前缀缓存。
         middleware.append(MemoryScopeMiddleware(memory_service))

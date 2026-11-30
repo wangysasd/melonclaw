@@ -7,6 +7,8 @@ from typing import Any, Protocol
 
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest
 
+from melonclaw.middleware.turn_note import is_turn_note
+
 
 class AttachmentHydrationProvider(Protocol):
     async def __call__(self, user_message_id: str) -> dict[str, Any]:
@@ -38,6 +40,7 @@ class AttachmentHydrationMiddleware(AgentMiddleware):
                 index
                 for index in range(len(messages) - 1, -1, -1)
                 if _message_role(messages[index]) in {"human", "user"}
+                and not is_turn_note(messages[index])
             ),
             None,
         )

@@ -2,6 +2,42 @@
 #    uv export --locked --no-hashes --no-dev --no-emit-project -o requirements.txt
 aiofile==3.12.3
     # via py-key-value-aio
+aiofiles==24.1.0
+    # via alibabacloud-credentials
+aiohappyeyeballs==2.7.1
+    # via aiohttp
+aiohttp==3.14.5
+    # via
+    #   alibabacloud-tea
+    #   darabonba-core
+aiosignal==1.4.0
+    # via aiohttp
+alibabacloud-credentials==1.0.12
+    # via
+    #   alibabacloud-gateway-spi
+    #   alibabacloud-tea-openapi
+alibabacloud-credentials-api==1.0.1
+    # via alibabacloud-credentials
+alibabacloud-dypnsapi20170525==2.0.0
+    # via melonclaw
+alibabacloud-endpoint-util==0.0.4
+    # via alibabacloud-dypnsapi20170525
+alibabacloud-gateway-spi==0.0.4
+    # via alibabacloud-tea-openapi
+alibabacloud-openapi-util==0.2.4
+    # via alibabacloud-dypnsapi20170525
+alibabacloud-tea==0.4.3
+    # via
+    #   alibabacloud-credentials
+    #   alibabacloud-tea-util
+    #   darabonba-core
+alibabacloud-tea-openapi==0.4.8
+    # via alibabacloud-dypnsapi20170525
+alibabacloud-tea-util==0.3.15
+    # via
+    #   alibabacloud-dypnsapi20170525
+    #   alibabacloud-openapi-util
+    #   alibabacloud-tea-openapi
 annotated-doc==0.0.5
     # via fastapi
 annotated-types==0.8.0
@@ -13,6 +49,7 @@ anyio==4.14.2
     #   anthropic
     #   google-genai
     #   httpx
+    #   httpx2
     #   langsmith
     #   mcp
     #   openai
@@ -21,11 +58,14 @@ anyio==4.14.2
     #   starlette
     #   watchfiles
 apscheduler==3.11.3
-    # via melonclaw
+    # via
+    #   alibabacloud-credentials
+    #   melonclaw
 asyncpg==0.30.0
     # via melonclaw
 attrs==26.1.0
     # via
+    #   aiohttp
     #   cyclopts
     #   jsonschema
     #   jsonschema-path
@@ -46,10 +86,12 @@ cachetools==7.1.7
     # via py-key-value-aio
 caio==0.12.2
     # via aiofile
-certifi==2026.7.22
+certifi==2026.11.20
     # via
     #   httpcore
     #   httpx
+    #   langchain-core
+    #   langchain-openai
     #   requests
 cffi==2.1.1 ; platform_python_implementation != 'PyPy'
     # via cryptography
@@ -63,6 +105,8 @@ colorama==0.4.6 ; sys_platform == 'win32'
     #   tqdm
 cryptography==50.0.0
     # via
+    #   alibabacloud-openapi-util
+    #   alibabacloud-tea-openapi
     #   authlib
     #   google-auth
     #   joserfc
@@ -70,7 +114,9 @@ cryptography==50.0.0
     #   secretstorage
 cyclopts==4.22.5
     # via fastmcp-slim
-deepagents==0.7.5
+darabonba-core==1.0.11
+    # via alibabacloud-tea-openapi
+deepagents==0.7.43
     # via
     #   langchain-quickjs
     #   melonclaw
@@ -102,9 +148,13 @@ filetype==1.2.0
     # via
     #   langchain-google-genai
     #   melonclaw
+frozenlist==1.8.0
+    # via
+    #   aiohttp
+    #   aiosignal
 google-auth==2.56.3
     # via google-genai
-google-genai==2.17.0
+google-genai==3.6.1
     # via langchain-google-genai
 googleapis-common-protos==1.75.5
     # via opentelemetry-exporter-otlp-proto-http
@@ -118,28 +168,38 @@ griffelib==2.1.0
 h11==0.16.0
     # via
     #   httpcore
+    #   httpcore2
     #   uvicorn
 httpcore==1.0.9
     # via httpx
+httpcore2==2.16.2 ; sys_platform != 'emscripten'
+    # via httpx2
 httpx==0.28.1
     # via
     #   anthropic
     #   fastmcp-slim
-    #   google-genai
+    #   langchain-core
     #   langfuse
     #   langgraph-sdk
-    #   langsmith
     #   mcp
     #   melonclaw
     #   openai
 httpx-sse==0.4.3
     # via mcp
+httpx2==2.16.2
+    # via
+    #   google-genai
+    #   langsmith
+httpx2-jsfetch==1.0 ; python_full_version >= '3.12' and sys_platform == 'emscripten'
+    # via httpx2
 idna==3.18
     # via
     #   anyio
     #   email-validator
     #   httpx
+    #   httpx2
     #   requests
+    #   yarl
 importlib-metadata==9.0.0 ; python_full_version < '3.12'
     # via keyring
 jaraco-classes==3.4.0
@@ -176,16 +236,16 @@ jsonschema-specifications==2025.9.1
     # via jsonschema
 keyring==25.7.0
     # via py-key-value-aio
-langchain==1.3.14
+langchain==1.5.2
     # via
     #   deepagents
     #   langchain-quickjs
     #   melonclaw
-langchain-anthropic==1.5.4
+langchain-anthropic==1.7.13
     # via
     #   deepagents
     #   melonclaw
-langchain-core==1.5.3
+langchain-core==1.8.5
     # via
     #   deepagents
     #   langchain
@@ -200,13 +260,13 @@ langchain-core==1.5.3
     #   langgraph-prebuilt
     #   langgraph-sdk
     #   melonclaw
-langchain-google-genai==4.3.2
+langchain-google-genai==4.5.3
     # via deepagents
 langchain-mcp-adapters==0.3.2
     # via melonclaw
-langchain-openai==1.4.2
+langchain-openai==1.8.5
     # via melonclaw
-langchain-protocol==0.0.18
+langchain-protocol==0.0.22
     # via
     #   langchain-core
     #   langgraph-sdk
@@ -216,22 +276,24 @@ langchain-text-splitters==1.1.3
     # via melonclaw
 langfuse==5.0.2
     # via melonclaw
-langgraph==1.2.10
+langgraph==1.2.24
     # via
+    #   deepagents
     #   langchain
     #   langchain-quickjs
-langgraph-checkpoint==4.2.0
+    #   melonclaw
+langgraph-checkpoint==4.3.2
     # via
     #   langgraph
     #   langgraph-checkpoint-postgres
     #   langgraph-prebuilt
 langgraph-checkpoint-postgres==3.1.2
     # via melonclaw
-langgraph-prebuilt==1.1.0
+langgraph-prebuilt==1.1.3
     # via langgraph
-langgraph-sdk==0.4.2
+langgraph-sdk==0.4.14
     # via langgraph
-langsmith==0.10.17
+langsmith==0.16.3
     # via
     #   deepagents
     #   langchain-core
@@ -254,6 +316,10 @@ more-itertools==11.1.0
     # via
     #   jaraco-classes
     #   jaraco-functools
+multidict==7.2.1
+    # via
+    #   aiohttp
+    #   yarl
 numpy==2.4.6 ; python_full_version < '3.12'
     # via pandas
 numpy==2.5.4 ; python_full_version >= '3.12'
@@ -319,6 +385,10 @@ platformdirs==4.11.1
     # via fastmcp-slim
 playwright==1.64.0
     # via melonclaw
+propcache==0.5.4
+    # via
+    #   aiohttp
+    #   yarl
 protobuf==7.36.2
     # via
     #   googleapis-common-protos
@@ -417,6 +487,8 @@ regex==2026.7.19
     # via tiktoken
 requests==2.34.2
     # via
+    #   alibabacloud-tea
+    #   darabonba-core
     #   google-auth
     #   google-genai
     #   langsmith
@@ -466,14 +538,21 @@ tiktoken==0.13.0
     # via langchain-openai
 tqdm==4.70.0
     # via openai
+truststore==0.10.5 ; sys_platform != 'emscripten'
+    # via
+    #   httpcore2
+    #   httpx2
 typing-extensions==4.16.0
     # via
+    #   aiohttp
+    #   aiosignal
     #   anthropic
     #   anyio
     #   exceptiongroup
     #   fastapi
     #   fastmcp-slim
     #   google-genai
+    #   httpx2
     #   langchain-core
     #   langchain-mcp-adapters
     #   langchain-protocol
@@ -513,7 +592,9 @@ tzlocal==5.4.4
 uncalled-for==0.3.2
     # via fastmcp-slim
 urllib3==2.7.0
-    # via requests
+    # via
+    #   darabonba-core
+    #   requests
 uuid-utils==0.17.0
     # via
     #   langchain-core
@@ -529,6 +610,8 @@ watchfiles==1.2.0
     # via fastmcp-slim
 wcmatch==11.0
     # via deepagents
+websocket-client==1.9.2
+    # via darabonba-core
 websockets==15.0.1
     # via
     #   fastmcp-slim
@@ -545,6 +628,8 @@ xxhash==3.8.1
     # via
     #   langgraph
     #   langsmith
+yarl==1.25.1
+    # via aiohttp
 zipp==4.1.0 ; python_full_version < '3.12'
     # via importlib-metadata
 zstandard==0.25.0

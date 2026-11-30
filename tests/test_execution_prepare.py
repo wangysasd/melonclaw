@@ -213,7 +213,10 @@ def test_approval_resume_preserves_original_user_message_and_task_context(monkey
     from melonclaw.core.hitl import approval_batch_id_for
 
     user_message_id, assistant_id = uuid4(), uuid4()
-    selection = {"task_history": {"task_id": str(uuid4()), "sources": [], "completed_runs": 0}}
+    selection = {
+        "task_history": {"task_id": str(uuid4()), "sources": [], "completed_runs": 0},
+        "skill": {"id": "global:web-research", "name": "web-research", "scope": "global"},
+    }
     assistant = {"id": str(assistant_id), "request_id": "request", "content": "",
                  "assistant_steps": [], "execution_duration_ms": 0, "display_metadata": {}}
     record = RequestRecord(request_id="request", content="修改任务",
@@ -234,7 +237,8 @@ def test_approval_resume_preserves_original_user_message_and_task_context(monkey
         assistant_message_id=assistant_id))
     assert command == "resume" and prepared.resuming
     assert prepared.user_message_id == user_message_id
-    assert prepared.task_context == selection
+    assert prepared.skill_id == "global:web-research"
+    assert prepared.task_context == {"task_history": selection["task_history"]}
 
 
 @pytest.mark.parametrize("cancel", [False, True])
