@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { App as AntdApp, Button, Checkbox, Dropdown, Input, Modal, Select, Switch } from "antd";
+import { App as AntdApp, Button, Checkbox, Dropdown, Input, Modal, Segmented, Select, Switch, Tooltip } from "antd";
+import { QuestionCircleOutlined } from "@ant-design/icons";
 
 import {
   apiRequest,
@@ -33,6 +34,31 @@ const PROVIDER_TYPE_OPTIONS = [
   { value: "openai_compatible", label: "OpenAI Completions API" },
   { value: "anthropic", label: "Anthropic Messages API" },
 ];
+
+// Protocol endpoints confirmed for both types in the supplied provider table.
+const PROVIDER_PROTOCOL_URLS: Record<string, { openai_compatible: string; anthropic: string }> = {
+  deepseek: { openai_compatible: "https://api.deepseek.com", anthropic: "https://api.deepseek.com/anthropic" },
+  "alibaba-cn": { openai_compatible: "https://dashscope.aliyuncs.com/compatible-mode/v1", anthropic: "https://dashscope.aliyuncs.com/apps/anthropic" },
+  alibaba: { openai_compatible: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", anthropic: "https://dashscope-intl.aliyuncs.com/apps/anthropic" },
+  "alibaba-coding-plan-cn": { openai_compatible: "https://coding.dashscope.aliyuncs.com/v1", anthropic: "https://coding.dashscope.aliyuncs.com/apps/anthropic" },
+  "alibaba-coding-plan": { openai_compatible: "https://coding-intl.dashscope.aliyuncs.com/v1", anthropic: "https://coding-intl.dashscope.aliyuncs.com/apps/anthropic" },
+  "kimi-for-coding": { openai_compatible: "https://api.kimi.com/coding/v1", anthropic: "https://api.kimi.com/coding" },
+  zhipuai: { openai_compatible: "https://open.bigmodel.cn/api/paas/v4", anthropic: "https://open.bigmodel.cn/api/anthropic" },
+  "zhipuai-coding-plan": { openai_compatible: "https://open.bigmodel.cn/api/coding/paas/v4", anthropic: "https://open.bigmodel.cn/api/anthropic" },
+  zai: { openai_compatible: "https://api.z.ai/api/paas/v4", anthropic: "https://api.z.ai/api/anthropic" },
+  "zai-coding-plan": { openai_compatible: "https://api.z.ai/api/coding/paas/v4", anthropic: "https://api.z.ai/api/anthropic" },
+  xiaomi: { openai_compatible: "https://api.xiaomimimo.com/v1", anthropic: "https://api.xiaomimimo.com/anthropic" },
+  "xiaomi-token-plan-cn": { openai_compatible: "https://token-plan-cn.xiaomimimo.com/v1", anthropic: "https://token-plan-cn.xiaomimimo.com/anthropic" },
+  "moonshotai-cn": { openai_compatible: "https://api.moonshot.cn/v1", anthropic: "https://api.moonshot.cn/anthropic" },
+  "minimax-cn": { openai_compatible: "https://api.minimaxi.com/v1", anthropic: "https://api.minimaxi.com/anthropic" },
+  openrouter: { openai_compatible: "https://openrouter.ai/api/v1", anthropic: "https://openrouter.ai/api" },
+};
+
+// The table has no confirmed Anthropic endpoint for these system templates.
+const NO_ANTHROPIC_PRESET = new Set([
+  "openai", "moonshotai", "minimax", "modelscope", "opencode", "opencode-go",
+  "siliconflow-cn", "siliconflow",
+]);
 
 interface ModelSectionProps {
   purpose?: ModelPurpose;
@@ -188,7 +214,7 @@ export function ModelSection({ userId, isAdmin, notify, onChanged, purpose = "ch
         onChanged={() => void refreshAll()}
       /> : null}
       <ModelManageModal
-        key={purpose}
+        key={`${purpose}:${managingKey ?? "closed"}`}
         purpose={purpose}
         providerKey={managingKey}
         providers={providers}
@@ -421,6 +447,7 @@ function ProviderModal({
 
   if (providerKey === null) return null;
   const isSystem = provider?.source_type === "system";
+  const noAnthropicPreset = Boolean(isSystem && provider && NO_ANTHROPIC_PRESET.has(provider.provider_key));
 
   const save = async () => {
     setSaving(true);
@@ -566,24 +593,36 @@ function ProviderModal({
             />
           </label>
           <label className="provider-edit-field">
-            <span>Base URL</span>
-            <Input
-              placeholder="https://api.example.com/v1"
-              value={form.baseUrl}
-              disabled={saving || testing}
-              onChange={(event) => setForm((current) => ({ ...current, baseUrl: event.target.value }))}
-            />
-          </label>
-          <label className="provider-edit-field">
             <span>Provider Type</span>
             <Select
               aria-label="Provider Type"
               value={form.providerType}
               disabled={saving || testing}
-              options={PROVIDER_TYPE_OPTIONS}
-              onChange={(value: string) => setForm((current) => ({ ...current, providerType: value }))}
+              options={PROVIDER_TYPE_OPTIONS.map((option) => ({
+                ...option,
+                disabled: option.value === "anthropic" && noAnthropicPreset,
+              }))}
+              onChange={(value: string) => setForm((current) => ({
+                ...current,
+                providerType: value,
+                baseUrl: isSystem && (value === "openai_compatible" || value === "anthropic")
+                  ? PROVIDER_PROTOCOL_URLS[current.providerKey]?.[value] ?? current.baseUrl
+                  : current.baseUrl,
+              }))}
             />
           </label>
+          <div className="provider-edit-field">
+            <label htmlFor="provider-base-url">
+              <span>Base URL</span>
+            <Input
+              id="provider-base-url"
+              placeholder="https://api.example.com/v1"
+              value={form.baseUrl}
+              disabled={saving || testing}
+              onChange={(event) => setForm((current) => ({ ...current, baseUrl: event.target.value }))}
+            />
+            </label>
+          </div>
           <label className="provider-edit-field">
             <span>API Key Env</span>
             <Input value={form.apiKeyEnv} placeholder="如 DASHSCOPE_API_KEY" disabled={saving || testing}
@@ -600,18 +639,24 @@ function ProviderModal({
               onChange={(event) => setForm((current) => ({ ...current, apiKey: event.target.value }))}
             />
           </label>
-          <label className="provider-edit-field">
-            <span>Models Endpoint</span>
+          <div className="provider-edit-field">
+            <span className="provider-field-heading">
+              <label htmlFor="provider-models-endpoint">Models Endpoint</label>
+              <Tooltip title="仅用于获取模型列表；切换协议后请检查此地址。" trigger={["hover", "focus"]}>
+                <button type="button" className="provider-field-help" aria-label="Models Endpoint 说明"><QuestionCircleOutlined /></button>
+              </Tooltip>
+            </span>
             <Input
+              id="provider-models-endpoint"
               placeholder="https://api.example.com/v1/models"
               value={form.modelsEndpoint}
               disabled={saving || testing}
               onChange={(event) => setForm((current) => ({ ...current, modelsEndpoint: event.target.value }))}
             />
-          </label>
+          </div>
         </div>
         {form.providerType === "anthropic" ? (
-          <p className="resource-hint">Anthropic Base URL 使用服务根地址或网关前缀，客户端会追加 /v1/messages；模型列表端点留空时使用 /v1/models。</p>
+          <p className="resource-hint">Anthropic Base URL 使用服务根地址或网关前缀，客户端会追加 /v1/messages；模型列表端点留空时使用 /v1/models。切换协议后请检查模型列表端点是否适用。</p>
         ) : null}
         <div className="provider-edit-status">
           <span id="provider-edit-status-label">状态</span>
@@ -624,7 +669,7 @@ function ProviderModal({
             onChange={(checked) => setForm((current) => ({ ...current, enabled: checked }))}
           />
         </div>
-        <p className="resource-hint">停用并保存会清除共享 Key 和 API Key Env；个人 Key 保留。重新启用需重新配置共享凭据。</p>
+        <p className="resource-hint provider-status-hint">停用并保存会清除共享 Key 和 API Key Env；个人 Key 保留。重新启用需重新配置共享凭据。</p>
         <details className="provider-edit-advanced">
           <summary>高级配置</summary>
           <label className="provider-edit-field">
@@ -675,7 +720,7 @@ function ProviderModal({
           )}
           <p className="resource-hint">请求头留空保留，输入 {"{}"} 清空。</p>
         </details>
-        <p className="resource-hint">
+        <p className="resource-hint provider-scope-hint">
           {isAdmin ? "供应商配置全局共享" : "供应商由管理员统一管理"}
         </p>
       </div>
@@ -709,17 +754,20 @@ function ModelManageModal({
   const provider = providers.find((item) => item.provider_key === providerKey) ?? null;
   const canWrite = provider !== null && (isAdmin || (purpose === "chat" && provider.has_my_key));
   const modelScope = isAdmin ? "global" : "user";
+  const hasRemoteEndpoint = Boolean(provider?.models_endpoint || provider?.provider_type === "anthropic");
   const enabledModels = models.filter(
     (item) => item.provider_key === providerKey && item.enabled,
   );
   const allModels = models.filter((item) => item.provider_key === providerKey);
   const [remote, setRemote] = useState<{ id: string; display_name: string }[]>([]);
+  const [remoteError, setRemoteError] = useState<string>();
+  const [remoteRevision, setRemoteRevision] = useState(0);
   const [remoteLoading, setRemoteLoading] = useState(false);
   const [probeLoading, setProbeLoading] = useState(false);
   const [probeResult, setProbeResult] = useState<{ ok: boolean; text: string }>();
   const probeSequence = useRef(0);
   const [remoteSearch, setRemoteSearch] = useState("");
-  const [showManual, setShowManual] = useState(false);
+  const [addMode, setAddMode] = useState<"remote" | "manual">(hasRemoteEndpoint ? "remote" : "manual");
   const [manual, setManual] = useState({ displayName: "", modelName: "", supportsImageInput: true, contextWindow: DEFAULT_CONTEXT_WINDOW as number | null });
   const { modal } = AntdApp.useApp();
   const [editingModel, setEditingModel] = useState<ManageableModel | null>(null);
@@ -734,12 +782,28 @@ function ModelManageModal({
     setEditingChatModelKey(null);
     setRemoteWithoutImageInput(new Set());
     setRemote([]);
+    setRemoteError(undefined);
     setRemoteSearch("");
-    setShowManual(false);
+    setAddMode(hasRemoteEndpoint ? "remote" : "manual");
     probeSequence.current += 1;
     setProbeLoading(false);
     setProbeResult(undefined);
-  }, [providerKey]);
+    setManual({ displayName: "", modelName: "", supportsImageInput: true, contextWindow: DEFAULT_CONTEXT_WINDOW as number | null });
+  }, [providerKey, hasRemoteEndpoint]);
+
+  useEffect(() => {
+    if (!providerKey || !canWrite || !hasRemoteEndpoint || addMode !== "remote") return;
+    const controller = new AbortController();
+    setRemoteLoading(true);
+    setRemoteError(undefined);
+    void fetchRemoteModels(providerKey, { userId, purpose, signal: controller.signal })
+      .then((result) => { if (!controller.signal.aborted) setRemote(result.items); })
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) setRemoteError(error instanceof Error ? error.message : "获取远端模型失败，请刷新重试。");
+      })
+      .finally(() => { if (!controller.signal.aborted) setRemoteLoading(false); });
+    return () => controller.abort();
+  }, [providerKey, canWrite, hasRemoteEndpoint, addMode, userId, purpose, remoteRevision]);
 
   if (providerKey === null) return null;
 
@@ -750,19 +814,6 @@ function ModelManageModal({
       onChanged();
     } catch (error) {
       notify.error(error instanceof Error ? error.message : String(error));
-    }
-  };
-
-  const fetchRemote = async () => {
-    if (!provider) return;
-    setRemoteLoading(true);
-    try {
-      const result = await fetchRemoteModels(provider.provider_key, { userId, purpose });
-      setRemote(result.items);
-    } catch (error) {
-      notify.error(error instanceof Error ? error.message : String(error));
-    } finally {
-      setRemoteLoading(false);
     }
   };
 
@@ -821,7 +872,6 @@ function ModelManageModal({
         contextWindow: purpose !== "document_parser" ? contextWindow! : null,
         supportsImageInput: purpose === "chat" ? manual.supportsImageInput : undefined,
       });
-      setShowManual(false);
       probeSequence.current += 1;
       setProbeLoading(false);
       setProbeResult(undefined);
@@ -829,7 +879,7 @@ function ModelManageModal({
     }, "已创建模型");
   };
 
-  const hasRemoteEndpoint = Boolean(provider?.models_endpoint || provider?.provider_type === "anthropic");
+  const activeAddMode: "remote" | "manual" = !hasRemoteEndpoint && addMode === "remote" ? "manual" : addMode;
   const createManualButton = (
     <Button className="manual-model-create" type="primary" onClick={submitManual} disabled={!manual.displayName.trim() || !manual.modelName.trim() || (purpose === "chat" && (!manual.contextWindow || manual.contextWindow <= 0))}>
       创建
@@ -850,7 +900,11 @@ function ModelManageModal({
       onCancel={onClose}
       width={800}
     >
-      <h3 className="skill-group-title">已启用模型（{enabledModels.length}）</h3>
+      <h3 className="skill-group-title">
+        {allModels.length === enabledModels.length
+          ? `已配置模型（${allModels.length}）`
+          : `已配置模型（${allModels.length}，已启用 ${enabledModels.length}）`}
+      </h3>
       <ul className="resource-list">
         {allModels.map((model) => {
           const canEdit = model.scope === "global" ? isAdmin : model.created_by === userId;
@@ -935,128 +989,150 @@ function ModelManageModal({
           );
         })}
         {allModels.length === 0 ? (
-          <li className="resource-empty">该供应商下还没有模型，先拉取远端或手动添加。</li>
+          <li className="resource-empty">该供应商下还没有模型，可在下方从远端获取或手动添加。</li>
         ) : null}
       </ul>
 
       {canWrite ? (
-        <div className="resource-actions" style={{ marginTop: 12 }}>
-          <Button className="action-secondary"
-            icon={<Icon name="refresh-cw" size={14} />}
-            loading={remoteLoading}
-            disabled={!hasRemoteEndpoint}
-            onClick={() => void fetchRemote()}
-          >
-            获取远程模型
-          </Button>
-          <Button icon={<Icon name="plus" size={14} />} onClick={() => setShowManual((v) => !v)}>
-            手动添加
-          </Button>
-          {!hasRemoteEndpoint ? (
-            <span className="resource-hint">该供应商未配置模型列表端点</span>
-          ) : null}
-        </div>
+        <section className="model-add-section" aria-label="添加模型">
+          <div className="model-add-header">
+            <div className="model-add-heading">
+              <h3 className="skill-group-title">添加模型</h3>
+              {!hasRemoteEndpoint ? (
+                <span className="resource-hint">该供应商未配置模型列表端点</span>
+              ) : null}
+            </div>
+            <Segmented
+              aria-label="添加模型方式"
+              value={activeAddMode}
+              onChange={(value) => setAddMode(value as "remote" | "manual")}
+              options={[
+                { label: "从远端获取", value: "remote", disabled: !hasRemoteEndpoint },
+                { label: "手动添加", value: "manual" },
+              ]}
+            />
+          </div>
+
+          {activeAddMode === "remote" ? (
+            <div className="model-add-panel">
+                  <div className="resource-actions model-remote-toolbar">
+                    <Input
+                      allowClear
+                      placeholder="搜索远端模型..."
+                      prefix={<Icon name="search" size={14} />}
+                      value={remoteSearch}
+                      onChange={(event) => setRemoteSearch(event.target.value)}
+                      className="skill-search"
+                    />
+                    <span className="resource-hint">远端候选（{remoteFiltered.length}）</span>
+                    <Button
+                      icon={<Icon name="refresh-cw" size={14} />}
+                      loading={remoteLoading}
+                      aria-label="刷新远端模型"
+                      title="刷新远端模型"
+                      onClick={() => setRemoteRevision((current) => current + 1)}
+                    />
+                  </div>
+                  {remoteError ? <p className="resource-empty model-remote-empty" role="alert">{remoteError}</p> : null}
+                  {remoteLoading && remote.length === 0 ? <p className="resource-empty model-remote-empty" role="status">正在获取远端模型…</p> : null}
+                  {remoteFiltered.length > 0 ? (
+                    <ul className="resource-list model-remote-list">
+                      {remoteFiltered.slice(0, 100).map((item) => {
+                        const added = remoteAddedIds.has(item.id);
+                        const busy = busyKey === `${provider?.provider_key}:${item.id}`;
+                        return (
+                          <li key={item.id} className="resource-item">
+                            <span className="resource-copy">
+                              <span className="resource-title">{item.display_name}</span>
+                              <span className="resource-description">{item.id}</span>
+                            </span>
+                            {added ? (
+                              <span className="resource-hint">已添加</span>
+                            ) : (
+                              <>
+                                {purpose === "chat" ? (
+                                  <Checkbox checked={!remoteWithoutImageInput.has(item.id)} disabled={busy} onChange={(event) => {
+                                    const checked = event.target.checked;
+                                    setRemoteWithoutImageInput((current) => {
+                                      const next = new Set(current);
+                                      if (checked) next.delete(item.id);
+                                      else next.add(item.id);
+                                      return next;
+                                    });
+                                  }}>支持图片输入</Checkbox>
+                                ) : null}
+                                <Button type="primary" size="small" loading={busy} onClick={() => void addRemote(item)}>
+                                  添加
+                                </Button>
+                              </>
+                            )}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  ) : !remoteLoading && !remoteError ? (
+                    <p className="resource-empty model-remote-empty">
+                      {remote.length === 0 ? "未获取到远端模型，可刷新重试或切换到手动添加。" : "没有匹配的远端模型。"}
+                    </p>
+                  ) : null}
+            </div>
+          ) : (
+            <div className="resource-form model-add-panel">
+              <div className="manual-model-fields">
+                <label className="provider-field">
+                  模型名称
+                  <Input
+                    placeholder="用于显示的名称，如 DeepSeek-V4.1-Flash"
+                    value={manual.displayName}
+                    onChange={(event) => setManual((c) => ({ ...c, displayName: event.target.value }))}
+                  />
+                </label>
+                <label className="provider-field">
+                  模型 ID
+                  <Input
+                    placeholder="供应商 API 请求中 model 的值，如 deepseek-flash"
+                    value={manual.modelName}
+                    onChange={(event) => { probeSequence.current += 1; setProbeLoading(false); setProbeResult(undefined); setManual((c) => ({ ...c, modelName: event.target.value })); }}
+                  />
+                </label>
+                {purpose === "chat" ? (
+                  <>
+                    <ContextWindowInput value={manual.contextWindow} onChange={(value) => {
+                      setManual((current) => ({ ...current, contextWindow: value }));
+                    }} />
+                    <div className="manual-model-checkbox">
+                      <Checkbox checked={manual.supportsImageInput} onChange={(event) => {
+                        const supportsImageInput = event.target.checked;
+                        setManual((current) => ({ ...current, supportsImageInput }));
+                      }}>支持图片输入</Checkbox>
+                    </div>
+                  </>
+                ) : null}
+              </div>
+              <div className="manual-model-footer">
+                {purpose === "chat" ? (
+                  <p className="resource-hint manual-model-hint" role="status">
+                    {probeResult ? <span className={probeResult.ok ? "model-probe-success" : "model-probe-error"}>{probeResult.text} </span> : null}
+                    将发送一次简短文本请求，可能产生少量费用。
+                  </p>
+                ) : (
+                  <p className="resource-hint manual-model-hint">使用 OpenAI 兼容图片识别接口；不设置聊天上下文窗口</p>
+                )}
+                <span className="manual-model-buttons">
+                  {purpose === "chat" ? (
+                    <Button onClick={() => void testManualModel()} disabled={!manual.modelName.trim()} loading={probeLoading}>测试链接</Button>
+                  ) : null}
+                  {createManualButton}
+                </span>
+              </div>
+            </div>
+          )}
+        </section>
       ) : (
         <p className="resource-hint" style={{ marginTop: 12 }}>
           请先配置自己的 API Key，再添加个人模型。管理员共享的模型可直接使用。
         </p>
       )}
-
-      {showManual && canWrite ? (
-        <div className="resource-form" style={{ marginTop: 8 }}>
-          <div className="manual-model-fields">
-            <label className="provider-field">
-              模型名称
-              <Input
-                placeholder="用于显示的名称，如 DeepSeek-V4.1-Flash"
-                value={manual.displayName}
-                onChange={(event) => setManual((c) => ({ ...c, displayName: event.target.value }))}
-              />
-            </label>
-            <label className="provider-field">
-              模型 ID
-              <Input
-                placeholder="供应商 API 请求中 model 的值，如 deepseek-flash"
-                value={manual.modelName}
-                onChange={(event) => { probeSequence.current += 1; setProbeLoading(false); setProbeResult(undefined); setManual((c) => ({ ...c, modelName: event.target.value })); }}
-              />
-            </label>
-            {purpose === "chat" ? (
-              <>
-                <ContextWindowInput value={manual.contextWindow} onChange={(value) => {
-                  setManual((current) => ({ ...current, contextWindow: value }));
-                }} />
-                <div className="manual-model-actions">
-                  <Checkbox checked={manual.supportsImageInput} onChange={(event) => {
-                    const supportsImageInput = event.target.checked;
-                    setManual((current) => ({ ...current, supportsImageInput }));
-                  }}>支持图片输入</Checkbox>
-                  <span className="manual-model-buttons"><Button onClick={() => void testManualModel()} disabled={!manual.modelName.trim()} loading={probeLoading}>尝试连接</Button>{createManualButton}</span>
-                </div>
-              </>
-            ) : null}
-          </div>
-          {purpose === "chat" ? <p className="resource-hint" role="status">{probeResult ? <span className={probeResult.ok ? "model-probe-success" : "model-probe-error"}>{probeResult.text} </span> : null}将发送一次简短文本请求，可能产生少量费用。</p> : null}
-          {purpose === "document_parser" ? (
-            <>
-              <p className="resource-hint">使用 OpenAI 兼容图片识别接口；不设置聊天上下文窗口</p>
-              {createManualButton}
-            </>
-          ) : null}
-        </div>
-      ) : null}
-
-      {remote.length > 0 ? (
-        <div style={{ marginTop: 12 }}>
-          <div className="resource-actions model-remote-toolbar">
-            <Input
-              allowClear
-              placeholder="搜索远端模型..."
-              prefix={<Icon name="search" size={14} />}
-              value={remoteSearch}
-              onChange={(event) => setRemoteSearch(event.target.value)}
-              className="skill-search"
-            />
-            <span className="resource-hint">远端候选（{remoteFiltered.length}）</span>
-          </div>
-          <ul className="resource-list" style={{ marginTop: 8 }}>
-            {remoteFiltered.slice(0, 100).map((item) => {
-              const added = remoteAddedIds.has(item.id);
-              const busy = busyKey === `${provider?.provider_key}:${item.id}`;
-              return (
-                <li key={item.id} className="resource-item">
-                  <span className="resource-copy">
-                    <span className="resource-title">{item.display_name}</span>
-                    <span className="resource-description">{item.id}</span>
-                  </span>
-                  {canWrite ? (
-                    added ? (
-                      <span className="resource-hint">已添加</span>
-                    ) : (
-                      <>
-                        {purpose === "chat" ? (
-                          <Checkbox checked={!remoteWithoutImageInput.has(item.id)} disabled={busy} onChange={(event) => {
-                            const checked = event.target.checked;
-                            setRemoteWithoutImageInput((current) => {
-                              const next = new Set(current);
-                              if (checked) next.delete(item.id);
-                              else next.add(item.id);
-                              return next;
-                            });
-                          }}>支持图片输入</Checkbox>
-                        ) : null}
-                        <Button type="primary" size="small" loading={busy} onClick={() => void addRemote(item)}>
-                          添加
-                        </Button>
-                      </>
-                    )
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ) : null}
     </Modal>
     <Modal
       title="编辑知识库模型"

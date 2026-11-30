@@ -255,26 +255,35 @@ body {
 .manual-model-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
-  gap: var(--space-2);
+  gap: var(--space-3);
 }
 
-.manual-model-actions {
+.manual-model-checkbox {
+  display: flex;
+  align-items: center;
+  align-self: end;
+  min-height: var(--control-height-md);
+}
+
+.manual-model-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
-  align-self: end;
   gap: var(--space-2);
-  min-height: var(--control-height-md);
+  margin-top: var(--space-1);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line-light);
 }
 
-.manual-model-buttons { display: inline-flex; align-items: center; gap: var(--space-2); flex-shrink: 0; }
+.manual-model-hint {
+  margin: 0;
+  flex: 1 1 240px;
+}
+
+.manual-model-buttons { display: inline-flex; align-items: center; gap: var(--space-2); flex-shrink: 0; margin-left: auto; }
 .model-probe-error { color: var(--ant-color-error); }
 .model-probe-success { color: var(--ant-color-success); }
-
-.manual-model-create {
-  align-self: flex-start;
-}
 
 .resource-form-row select {
   flex: 1;
@@ -775,7 +784,7 @@ body {
 }
 
 .provider-edit-form {
-  padding-top: var(--space-4);
+  padding-top: var(--space-1);
 }
 
 .provider-edit-grid {
@@ -794,6 +803,12 @@ body {
   font-weight: var(--weight-medium);
 }
 
+.provider-edit-field > label {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
 .provider-edit-field .ant-input,
 .provider-edit-field .ant-input-affix-wrapper {
   min-height: var(--control-height-md);
@@ -804,19 +819,41 @@ body {
   min-height: auto;
 }
 
+.provider-field-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.provider-field-help {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: help;
+}
+
 .provider-edit-status {
   display: flex;
   align-items: center;
   justify-content: space-between;
   margin-top: var(--space-5);
-  padding: var(--space-4) 0;
+  padding: var(--space-3) 0 var(--space-1);
   border-top: 1px solid var(--line);
   font-size: var(--text-md);
 }
 
+.provider-status-hint {
+  margin: 0 0 var(--space-2);
+}
+
+.provider-scope-hint {
+  margin: 0;
+}
+
 .provider-edit-modal .provider-modal-footer {
   flex-wrap: wrap;
-  margin-top: var(--space-6);
+  margin-top: var(--space-3);
 }
 
 @media (max-width: 560px) {
@@ -832,7 +869,7 @@ body {
   justify-content: space-between;
   list-style: none;
   font-size: var(--text-md);
-  padding: var(--space-3) 0;
+  padding: var(--space-2) 0;
 }
 
 .provider-edit-advanced summary::-webkit-details-marker {
@@ -871,8 +908,49 @@ body {
   font-size: var(--text-lg);
 }
 
+.model-add-section {
+  margin-top: var(--space-4);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line-light);
+}
+
+.model-add-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.model-add-heading {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.model-add-heading .skill-group-title {
+  margin: 0;
+}
+
+.model-add-panel {
+  margin-top: var(--space-3);
+}
+
+.model-remote-prompt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-card);
+  background: var(--bg-subtle, #fafbfc);
+}
+
 .model-remote-toolbar .skill-search {
-  flex: 0 1 72%;
+  flex: 1 1 220px;
   min-width: 0;
 }
 
@@ -881,6 +959,16 @@ body {
   flex: none;
   white-space: nowrap;
   text-align: right;
+}
+
+.model-remote-list {
+  margin-top: var(--space-2);
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.model-remote-empty {
+  margin: var(--space-2) 0 0;
 }
 
 

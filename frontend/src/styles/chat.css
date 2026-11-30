@@ -1691,6 +1691,7 @@
 .attachment-input { display: none; }
 .composer-attachment-warning { margin-top: 6px; color: #b42318; font-size: var(--text-md); text-align: center; }
 .message-attachments { display: grid; gap: 7px; margin: 0 0 var(--space-2); }
+.message.user .message-attachments { display: flex; flex-wrap: wrap; justify-content: flex-end; }
 .message-attachment { width: fit-content; max-width: 100%; background: rgba(245, 245, 247, 0.8); }
 .message-attachment img { width: 72px; height: 72px; object-fit: cover; border-radius: var(--radius-card); display: block; }
 .message-attachment-info { display: grid; gap: 2px; }

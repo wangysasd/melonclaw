@@ -359,7 +359,6 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
               id: action.assistantMessageId,
               status: "streaming",
               model: action.model ?? message.model,
-              attachments: action.attachments ?? message.attachments,
               assistantSteps: message.assistantSteps,
               startedAt: action.resuming ? Date.now() - (message.executionDurationMs ?? 0) : message.startedAt ?? Date.now(),
               timings: { preparation_ms: (action.resuming ? message.timings?.preparation_ms ?? 0 : 0) +
@@ -369,11 +368,11 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
             };
           }
           if (
-            message.role === "user" &&
-            message.optimistic &&
-            action.userMessageId
+            message.role === "user" && action.userMessageId &&
+            (message.optimistic || message.id === action.userMessageId)
           ) {
-            return { ...message, id: action.userMessageId, taskContext: action.taskContext, optimistic: false };
+            return { ...message, id: action.userMessageId, taskContext: action.taskContext,
+              attachments: action.attachments ?? message.attachments, optimistic: false };
           }
           return message;
         }),

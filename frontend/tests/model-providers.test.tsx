@@ -2,10 +2,11 @@ import { App as AntdApp } from "antd";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ModelSection } from "../src/components/ModelProviders";
-import { apiRequest, listManageableModels, listManageableProviders, testProviderConnection, updateProvider } from "../src/api/client";
+import { apiRequest, fetchRemoteModels, listManageableModels, listManageableProviders, testProviderConnection, updateProvider } from "../src/api/client";
 
 vi.mock("../src/api/client", () => ({
   apiRequest: vi.fn(),
+  fetchRemoteModels: vi.fn(),
   updateProvider: vi.fn(),
   testProviderConnection: vi.fn(),
   listManageableModels: vi.fn(),
@@ -14,12 +15,12 @@ vi.mock("../src/api/client", () => ({
 afterEach(cleanup);
 const notify = { success: vi.fn(), error: vi.fn() };
 
-async function show(isAdmin: boolean, hasMyKey: boolean, providerType = "openai_compatible") {
+async function show(isAdmin: boolean, hasMyKey: boolean, providerType = "openai_compatible", modelsEndpoint: string | null = null, providerKey = "deepseek", sourceType = "system") {
   vi.mocked(listManageableProviders).mockResolvedValue({ items: [{
-    provider_key: "deepseek", display_name: "DeepSeek", scope: "global",
-    source_type: "system", provider_type: providerType,
+    provider_key: providerKey, display_name: "DeepSeek", scope: "global",
+    source_type: sourceType, provider_type: providerType,
     api_key_env: "", has_request_headers: false, extra_config: {},
-    base_url: "https://api.deepseek.com", models_endpoint: null,
+    base_url: "https://api.deepseek.com", models_endpoint: modelsEndpoint,
     enabled: true, has_api_key: true, has_my_key: hasMyKey,
     effective_has_key: true, enabled_models_count: 0, created_by: "admin",
   }] });
@@ -47,7 +48,8 @@ it("allows members with personal keys to add models under the shared provider", 
   await show(false, true);
   expect(screen.getByText("已启用（1）")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /管理模型/ }));
-  expect(await screen.findByRole("button", { name: "手动添加" })).toBeTruthy();
+  expect(await screen.findByRole("radio", { name: "手动添加" })).toBeTruthy();
+  expect(screen.getByLabelText("模型 ID")).toBeTruthy();
 });
 
 
@@ -77,6 +79,12 @@ it("saves Anthropic without the OpenAI extension body", async () => {
   fireEvent.mouseDown(screen.getByRole("combobox", { name: "Provider Type" }));
   fireEvent.click(await screen.findByText("Anthropic Messages API"));
   expect(screen.getByText(/客户端会追加 \/v1\/messages/)).toBeTruthy();
+  expect((screen.getByLabelText("Base URL") as HTMLInputElement).value).toBe("https://api.deepseek.com/anthropic");
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "Provider Type" }));
+  fireEvent.click(await screen.findByText("OpenAI Completions API"));
+  expect((screen.getByLabelText("Base URL") as HTMLInputElement).value).toBe("https://api.deepseek.com");
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "Provider Type" }));
+  fireEvent.click(await screen.findByText("Anthropic Messages API"));
   vi.mocked(testProviderConnection).mockResolvedValueOnce({ model_count: 1 });
   fireEvent.click(screen.getByRole("button", { name: /测试连接/ }));
   await waitFor(() => expect(testProviderConnection).toHaveBeenCalledWith(expect.objectContaining({
@@ -94,11 +102,39 @@ it("saves Anthropic without the OpenAI extension body", async () => {
   })));
 });
 
+it("shows the models endpoint help on focus", async () => {
+  await show(true, false);
+  fireEvent.click(screen.getByRole("button", { name: "配置供应商：DeepSeek" }));
+  expect(screen.queryByText(/预计聊天请求地址/)).toBeNull();
+  fireEvent.focus(screen.getByRole("button", { name: "Models Endpoint 说明" }));
+  expect(await screen.findByText("仅用于获取模型列表；切换协议后请检查此地址。")).toBeTruthy();
+});
+
+it("disables Anthropic for a system provider without a confirmed endpoint", async () => {
+  await show(true, false, "openai_compatible", null, "openai");
+  fireEvent.click(screen.getByRole("button", { name: "配置供应商：DeepSeek" }));
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "Provider Type" }));
+  const option = await screen.findByText("Anthropic Messages API");
+  expect(option.closest(".ant-select-item-option")?.className).toContain("ant-select-item-option-disabled");
+  fireEvent.click(option);
+  expect((screen.getByLabelText("Base URL") as HTMLInputElement).value).toBe("https://api.deepseek.com");
+});
+
+it("keeps Anthropic available for manually added providers", async () => {
+  await show(true, false, "openai_compatible", null, "manual-provider", "manual");
+  fireEvent.click(screen.getByRole("button", { name: "配置供应商：DeepSeek" }));
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "Provider Type" }));
+  fireEvent.click(await screen.findByText("Anthropic Messages API"));
+  expect(screen.getByText(/客户端会追加/)).toBeTruthy();
+  expect((screen.getByLabelText("Base URL") as HTMLInputElement).value).toBe("https://api.deepseek.com");
+});
+
 it("enables the remote list for Anthropic with no explicit models endpoint", async () => {
+  vi.mocked(fetchRemoteModels).mockResolvedValueOnce({ items: [] });
   await show(true, false, "anthropic");
   fireEvent.click(screen.getByRole("button", { name: /管理模型/ }));
-  const button = await screen.findByRole("button", { name: "获取远程模型" });
-  expect(button.hasAttribute("disabled")).toBe(false);
+  expect(await screen.findByRole("button", { name: "刷新远端模型" })).toBeTruthy();
+  await waitFor(() => expect(fetchRemoteModels).toHaveBeenCalledWith("deepseek", expect.objectContaining({ userId: "admin", purpose: "chat" })));
 });
 
 it("rejects invalid JSON before saving", async () => {
@@ -159,9 +195,10 @@ it("tests the entered unsaved model and clears the result when the ID changes", 
   await show(true, false);
   vi.mocked(apiRequest).mockResolvedValueOnce({ ok: true });
   fireEvent.click(screen.getByRole("button", { name: /管理模型/ }));
-  fireEvent.click(await screen.findByRole("button", { name: "手动添加" }));
+  expect((await screen.findByRole("radio", { name: "从远端获取" }) as HTMLInputElement).disabled).toBe(true);
+  expect((screen.getByRole("radio", { name: "手动添加" }) as HTMLInputElement).checked).toBe(true);
   const modelId = screen.getByLabelText("模型 ID");
-  const button = screen.getByRole("button", { name: "尝试连接" });
+  const button = screen.getByRole("button", { name: "测试链接" });
   expect(button.hasAttribute("disabled")).toBe(true);
   fireEvent.change(modelId, { target: { value: "test-model" } });
   fireEvent.click(button);
@@ -172,4 +209,44 @@ it("tests the entered unsaved model and clears the result when the ID changes", 
   fireEvent.change(modelId, { target: { value: "other-model" } });
   expect(screen.queryByText(/连接成功，模型已返回文本/)).toBeNull();
   expect(screen.getByText(/可能产生少量费用/)).toBeTruthy();
+});
+
+
+it("switches exclusively between remote fetch and manual add while preserving fetched candidates", async () => {
+  vi.mocked(fetchRemoteModels).mockClear().mockResolvedValue({
+    items: [
+      { id: "deepseek-flash", display_name: "DeepSeek-V4.1-Flash" },
+      { id: "deepseek-v4-pro", display_name: "DeepSeek-V4-Pro" },
+    ],
+  });
+  await show(true, false, "openai_compatible", "/v1/models");
+  fireEvent.click(screen.getByRole("button", { name: /管理模型/ }));
+
+  expect((await screen.findByRole("radio", { name: "从远端获取" }) as HTMLInputElement).checked).toBe(true);
+  expect(screen.queryByLabelText("模型 ID")).toBeNull();
+
+  expect(await screen.findByText("DeepSeek-V4-Pro")).toBeTruthy();
+  expect(fetchRemoteModels).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole("radio", { name: "手动添加" }));
+  expect(await screen.findByLabelText("模型 ID")).toBeTruthy();
+  expect(screen.queryByText("DeepSeek-V4-Pro")).toBeNull();
+
+  fireEvent.click(screen.getByRole("radio", { name: "从远端获取" }));
+  expect(await screen.findByText("DeepSeek-V4-Pro")).toBeTruthy();
+  expect(screen.queryByLabelText("模型 ID")).toBeNull();
+  await waitFor(() => expect(fetchRemoteModels).toHaveBeenCalledTimes(2));
+
+  fireEvent.click(screen.getByRole("button", { name: "刷新远端模型" }));
+  await waitFor(() => expect(fetchRemoteModels).toHaveBeenCalledTimes(3));
+});
+
+
+it("shows remote errors and retries with the refresh button", async () => {
+  vi.mocked(fetchRemoteModels).mockReset().mockRejectedValueOnce(new Error("远端暂时不可用")).mockResolvedValueOnce({ items: [{ id: "recovered", display_name: "恢复的模型" }] });
+  await show(true, false, "openai_compatible", "/v1/models");
+  fireEvent.click(screen.getByRole("button", { name: /管理模型/ }));
+  expect((await screen.findByRole("alert")).textContent).toContain("远端暂时不可用");
+  fireEvent.click(screen.getByRole("button", { name: "刷新远端模型" }));
+  expect(await screen.findByText("恢复的模型")).toBeTruthy();
 });

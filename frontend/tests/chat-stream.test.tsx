@@ -43,6 +43,21 @@ beforeEach(() => {
 });
 
 describe("chat run lifecycle", () => {
+  it("places streamed attachments on their user message before the assistant response", async () => {
+    const attachment = { attachment_id: "image-1", kind: "image", file_name: "图.png", media_type: "image/png", size_bytes: 5, parse_status: "processed" } as const;
+    vi.mocked(sendMessageStream).mockImplementationOnce(async (_id, _input, { onEvent }) => {
+      onEvent({ type: "message_started", conversation_id: "c1", request_id: "r1", user_message_id: "u1", message_id: "a1", attachments: [attachment] });
+      onEvent({ type: "completed", message_id: "a1", content: "这是图片", assistant_steps: [] });
+    });
+    const { result } = renderHook(() => useChatStream({ scroll }));
+    await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
+    await act(async () => { await result.current.sendMessage("附件写的啥", null, undefined, ["image-1"]); });
+    const user = result.current.state.messages.find((message) => message.id === "u1");
+    const assistant = result.current.state.messages.find((message) => message.id === "a1");
+    expect(user?.attachments).toEqual([attachment]);
+    expect(assistant?.attachments ?? []).toEqual([]);
+  });
+
   it("retains the draft when an image cannot be prepared for the selected text model", async () => {
     const ocr = deferred<Awaited<ReturnType<typeof retryAttachmentParse>>>();
     vi.mocked(retryAttachmentParse).mockReturnValueOnce(ocr.promise);

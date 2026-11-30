@@ -454,11 +454,11 @@ export function deleteProvider(
 /** 实时拉取供应商远端 /models 清单，不落库。 */
 export function fetchRemoteModels(
   providerKey: string,
-  input: { userId: string; purpose?: "chat" | "embedding" | "document_parser" },
+  input: { userId: string; purpose?: "chat" | "embedding" | "document_parser"; signal?: AbortSignal },
 ): Promise<{ items: { id: string; display_name: string }[] }> {
   return apiRequest<{ items: { id: string; display_name: string }[] }>(
     `/api/model-providers/${encodeURIComponent(providerKey)}/remote-models`,
-    { query: { user_id: input.userId, purpose: input.purpose } },
+    { query: { user_id: input.userId, purpose: input.purpose }, signal: input.signal },
   );
 }
 
