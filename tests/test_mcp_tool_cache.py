@@ -1,4 +1,4 @@
-"""跨会话 MCP 工具发现缓存的命中、失效、TTL、并发合并与取消语义测试。"""
+"""跨会话单服务 MCP 工具发现缓存的常驻复用、隔离失效、冷却恢复、并发合并与取消语义测试。"""
 
 from __future__ import annotations
 
@@ -10,9 +10,13 @@ from melonclaw.services.mcp_tool_cache import McpToolCache
 from melonclaw.tool.tools import McpDiscoveryResult
 
 
-def _server(url: str = "https://mcp.test/rpc", token: str = "tok-a") -> dict[str, dict[str, object]]:
+def _server(
+    url: str = "https://mcp.test/rpc",
+    token: str = "tok-a",
+    name: str = "demo",
+) -> dict[str, dict[str, object]]:
     return {
-        "demo": {
+        name: {
             "transport": "http",
             "url": url,
             "headers": {"Authorization": f"Bearer {token}"},
@@ -20,133 +24,158 @@ def _server(url: str = "https://mcp.test/rpc", token: str = "tok-a") -> dict[str
     }
 
 
-def test_cache_reuses_identical_config_and_invalidates_on_config_or_global_version():
-    calls = 0
+def test_single_server_cache_is_permanent_and_invalidates_only_changed_server():
+    calls: list[str] = []
 
     async def discover(servers, allowlists):
-        nonlocal calls
-        calls += 1
-        return McpDiscoveryResult(catalog={"demo": (f"tool_{calls}",)})
+        name = next(iter(servers))
+        calls.append(name)
+        return McpDiscoveryResult(catalog={name: (f"{name}_tool_{len(calls)}",)})
 
     now = [100.0]
     cache = McpToolCache(discover=discover, clock=lambda: now[0])
 
     async def run():
-        first = await cache.get_or_discover(_server(), {"demo": ("a",)}, global_version=1)
-        second = await cache.get_or_discover(_server(), {"demo": ("a",)}, global_version=1)
-        assert first is second
-        assert calls == 1
+        both = {**_server("https://a.test", "tok-a", "srv_a"), **_server("https://b.test", "tok-b", "srv_b")}
+        first = await cache.get_or_discover(both, {"srv_a": ("a",)}, global_version=1)
+        assert sorted(calls) == ["srv_a", "srv_b"]
+        assert set(first.catalog) == {"srv_a", "srv_b"}
 
-        # 变更凭据 -> 新指纹 -> 重新发现
-        changed_cred = await cache.get_or_discover(
-            _server(token="tok-b"), {"demo": ("a",)}, global_version=1,
-        )
-        assert changed_cred is not first
-        assert calls == 2
+        # 经过很久（远超 10 分钟）且非 MCP 全局版本推进：未改动服务永不过期、0 次新发现
+        now[0] += 86400.0
+        second = await cache.get_or_discover(both, {"srv_a": ("a",)}, global_version=99)
+        assert second.catalog == first.catalog
+        assert len(calls) == 2
 
-        # 变更白名单 -> 新指纹 -> 重新发现
-        changed_allowlist = await cache.get_or_discover(
-            _server(), {"demo": ("a", "b")}, global_version=1,
-        )
-        assert changed_allowlist is not first
-        assert calls == 3
+        # 某用户关闭 srv_b 只用 srv_a：直接复用 srv_a 缓存
+        only_a = await cache.get_or_discover(_server("https://a.test", "tok-a", "srv_a"), {"srv_a": ("a",)})
+        assert only_a.catalog == {"srv_a": first.catalog["srv_a"]}
+        assert len(calls) == 2
 
-        # 变更全局资源版本 -> 重新发现
-        bumped_global = await cache.get_or_discover(
-            _server(), {"demo": ("a",)}, global_version=2,
-        )
-        assert bumped_global is not first
-        assert calls == 4
+        # 变更 srv_b 凭据：只重新发现 srv_b，srv_a 保持命中
+        changed_b = {**_server("https://a.test", "tok-a", "srv_a"), **_server("https://b.test", "tok-b2", "srv_b")}
+        third = await cache.get_or_discover(changed_b, {"srv_a": ("a",)})
+        assert calls == ["srv_a", "srv_b", "srv_b"]
+        assert third.catalog["srv_a"] == first.catalog["srv_a"]
+        assert third.catalog["srv_b"] != first.catalog["srv_b"]
+
+        # 变更 srv_a 白名单：只重新发现 srv_a
+        await cache.get_or_discover(changed_b, {"srv_a": ("a", "a2")})
+        assert calls == ["srv_a", "srv_b", "srv_b", "srv_a"]
 
         # 空服务列表不触发发现也不写入缓存
-        empty = await cache.get_or_discover({}, {}, global_version=2)
+        empty = await cache.get_or_discover({}, {})
         assert empty == McpDiscoveryResult()
-        assert calls == 4
+        assert len(calls) == 4
 
     asyncio.run(run())
 
 
-def test_ttl_separates_success_and_transient_failures_and_deterministic_uses_success_ttl():
-    results = [
-        McpDiscoveryResult(
-            failures={"cfg": "凭据或配置无法解析，请检查配置。"},
-            transient_failures=frozenset(),
-        ),
-        McpDiscoveryResult(
-            failures={"net": "连接超时"},
-            transient_failures=frozenset({"net"}),
-        ),
-        McpDiscoveryResult(catalog={"demo": ("recovered",)}),
-    ]
-    calls = 0
+def test_single_server_transient_failure_isolated_and_recovers_with_epoch_bump():
+    flaky_calls = 0
+    ok_calls = 0
 
     async def discover(servers, allowlists):
-        nonlocal calls
-        result = results[calls]
-        calls += 1
-        return result
+        nonlocal flaky_calls, ok_calls
+        name = next(iter(servers))
+        if name == "ok":
+            ok_calls += 1
+            return McpDiscoveryResult(catalog={"ok": ("ok_tool",)})
+        if name == "cfg_err":
+            return McpDiscoveryResult(
+                failures={"cfg_err": "凭据或配置无法解析，请检查配置。"},
+                transient_failures=frozenset(),
+            )
+        flaky_calls += 1
+        if flaky_calls == 1:
+            return McpDiscoveryResult(
+                failures={"flaky": "连接超时"},
+                transient_failures=frozenset({"flaky"}),
+            )
+        return McpDiscoveryResult(catalog={"flaky": ("recovered",)})
 
     now = [0.0]
     cache = McpToolCache(
-        success_ttl_seconds=600.0,
-        transient_failure_ttl_seconds=30.0,
+        transient_failure_ttl_seconds=60.0,
         discover=discover,
         clock=lambda: now[0],
     )
 
     async def run():
-        # 确定性配置错误走 600s 成功 TTL
-        r1 = await cache.get_or_discover(_server("https://a.test"), global_version=1)
-        now[0] = 599.0
-        assert await cache.get_or_discover(_server("https://a.test"), global_version=1) is r1
-        assert calls == 1
+        servers = {
+            **_server("https://ok.test", name="ok"),
+            **_server("https://cfg.test", name="cfg_err"),
+            **_server("https://flaky.test", name="flaky"),
+        }
+        r1 = await cache.get_or_discover(servers)
+        assert r1.catalog == {"ok": ("ok_tool",)}
+        assert r1.transient_failures == frozenset({"flaky"})
+        assert "cfg_err" in r1.failures and "cfg_err" not in r1.transient_failures
+        assert (ok_calls, flaky_calls) == (1, 1)
+        assert cache.recovery_epoch == 0
 
-        # 超过 600s 后重新发现，拿到临时连接失败（30s TTL）
-        now[0] = 601.0
-        r2 = await cache.get_or_discover(_server("https://a.test"), global_version=1)
-        assert r2.transient_failures == frozenset({"net"})
-        assert calls == 2
+        # 冷却期内（<60s）：3 个服务均命中，不重连
+        now[0] = 59.0
+        r2 = await cache.get_or_discover(servers)
+        assert r2.transient_failures == frozenset({"flaky"})
+        assert (ok_calls, flaky_calls) == (1, 1)
 
-        now[0] = 630.0
-        assert await cache.get_or_discover(_server("https://a.test"), global_version=1) is r2
-        assert calls == 2
-
-        # 超过 30s 后重新发现，恢复成功
-        now[0] = 632.0
-        r3 = await cache.get_or_discover(_server("https://a.test"), global_version=1)
+        # 超过 60s 冷却：仅重探 flaky，ok 和 cfg_err 永不过期不被连坐；恢复后 recovery_epoch 递增
+        now[0] = 61.0
+        r3 = await cache.get_or_discover(servers)
         assert not r3.transient_failures
-        assert r3.catalog == {"demo": ("recovered",)}
-        assert calls == 3
+        assert r3.catalog == {"ok": ("ok_tool",), "flaky": ("recovered",)}
+        assert (ok_calls, flaky_calls) == (1, 2)
+        assert cache.recovery_epoch == 1
+
+        # 恢复后转为永不过期
+        now[0] = 100000.0
+        r4 = await cache.get_or_discover(servers)
+        assert r4.catalog == r3.catalog
+        assert (ok_calls, flaky_calls) == (1, 2)
 
     asyncio.run(run())
 
 
-def test_lru_eviction_and_close():
-    calls = 0
+def test_invalidate_server_and_background_warmup_and_lru_eviction():
+    calls: list[str] = []
 
     async def discover(servers, allowlists):
-        nonlocal calls
-        calls += 1
-        return McpDiscoveryResult(catalog={"demo": (f"t{calls}",)})
+        name = next(iter(servers))
+        calls.append(name)
+        return McpDiscoveryResult(catalog={name: (f"t{len(calls)}",)})
 
     cache = McpToolCache(max_entries=2, discover=discover)
 
     async def run():
-        a = await cache.get_or_discover(_server("https://1.test"))
-        await cache.get_or_discover(_server("https://2.test"))
-        # 再次访问 1，让 2 成为最久未使用
-        assert await cache.get_or_discover(_server("https://1.test")) is a
-        await cache.get_or_discover(_server("https://3.test"))
-        assert calls == 3
-        assert await cache.get_or_discover(_server("https://1.test")) is a
-        assert calls == 3
-        # 2 已被淘汰，重新发现
-        await cache.get_or_discover(_server("https://2.test"))
-        assert calls == 4
+        # LRU 淘汰
+        a = await cache.get_or_discover(_server("https://1.test", name="s1"))
+        await cache.get_or_discover(_server("https://2.test", name="s2"))
+        assert (await cache.get_or_discover(_server("https://1.test", name="s1"))).catalog == a.catalog
+        await cache.get_or_discover(_server("https://3.test", name="s3"))
+        assert calls == ["s1", "s2", "s3"]
+        # s1 保留，s2 被淘汰
+        await cache.get_or_discover(_server("https://1.test", name="s1"))
+        assert len(calls) == 3
+        await cache.get_or_discover(_server("https://2.test", name="s2"))
+        assert calls == ["s1", "s2", "s3", "s2"]
+
+        # 手动失效单个服务：递增 recovery_epoch，不影响另一个服务
+        epoch_before = cache.recovery_epoch
+        assert cache.invalidate_server("s2") is True
+        assert cache.recovery_epoch == epoch_before + 1
+        assert cache.invalidate_server("nonexistent") is False
+        assert cache.recovery_epoch == epoch_before + 1
+
+        # 后台异步预热
+        task = cache.schedule_warmup(_server("https://2.test", name="s2"))
+        assert task is not None
+        await task
+        assert calls == ["s1", "s2", "s3", "s2", "s2"]
 
         await cache.close()
-        await cache.get_or_discover(_server("https://2.test"))
-        assert calls == 5
+        await cache.get_or_discover(_server("https://2.test", name="s2"))
+        assert len(calls) == 6
 
     asyncio.run(run())
 
@@ -171,7 +200,6 @@ def test_concurrent_single_flight_and_waiter_cancellation():
     cache = McpToolCache(discover=discover)
 
     async def run():
-        # 两个等待者共享一次发现；取消其中一个不影响另一个
         first = asyncio.create_task(cache.get_or_discover(_server("https://shared.test")))
         await started.wait()
         second = asyncio.create_task(cache.get_or_discover(_server("https://shared.test")))
@@ -185,7 +213,6 @@ def test_concurrent_single_flight_and_waiter_cancellation():
         assert result.catalog == {"demo": ("ok",)}
         assert calls == 1
 
-        # 唯一等待者取消时，底层发现也被取消且不留悬挂项
         started.clear()
         release.clear()
         solo = asyncio.create_task(cache.get_or_discover(_server("https://solo.test")))

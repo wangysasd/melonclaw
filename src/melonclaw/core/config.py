@@ -200,6 +200,8 @@ class Settings:
     agent_todo_enabled: bool = True
     agent_interpreter_enabled: bool = False
     agent_cache_entries: int = 32
+    mcp_discovery_timeout_seconds: int = 15
+    mcp_failure_cooldown_seconds: int = 60
     user_input_ttl_seconds: int = 24 * 60 * 60
     task_execution_timeout_seconds: int = 30 * 60
     task_result_max_chars: int = 200_000
@@ -464,6 +466,8 @@ def load_settings() -> Settings:
         agent_todo_enabled=_bool_setting("MELONCLAW_AGENT_TODO_ENABLED", True),
         agent_interpreter_enabled=_bool_setting("MELONCLAW_AGENT_INTERPRETER_ENABLED", False),
         agent_cache_entries=_int_setting("MELONCLAW_AGENT_CACHE_ENTRIES", 32),
+        mcp_discovery_timeout_seconds=_int_setting("MELONCLAW_MCP_DISCOVERY_TIMEOUT_SECONDS", 15),
+        mcp_failure_cooldown_seconds=_int_setting("MELONCLAW_MCP_FAILURE_COOLDOWN_SECONDS", 60),
         task_poll_seconds=_int_setting("MELONCLAW_TASK_POLL_SECONDS", 2),
         task_global_concurrency=_int_setting("MELONCLAW_TASK_GLOBAL_CONCURRENCY", 2),
         task_user_concurrency=_int_setting("MELONCLAW_TASK_USER_CONCURRENCY", 1),

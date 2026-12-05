@@ -411,12 +411,18 @@ def test_mcp_tool_cache_reused_across_conversations_and_invalidated_on_global_ch
         assert discover_calls == 1
         assert seen_discoveries[0] is seen_discoveries[1]
 
-        # 全局资源版本推进后，下一次构建重新发现 MCP
+        # 非 MCP 全局资源版本推进时，未改动的 MCP 仍直接命中单服务缓存，不重复联网发现
         versions.publish(None)
         conv3 = {"id": str(uuid4()), "user_id": "alice"}
         await runtime.agent_for_conversation(conv3, None, user_context=context)
+        assert discover_calls == 1
+        assert seen_discoveries[2] is seen_discoveries[0]
+
+        # 手动刷新/失效单个 MCP 服务后，递增 recovery_epoch 并触发下一次重新发现
+        assert runtime.mcp_tool_cache.invalidate_server("demo") is True
+        await runtime.agent_for_conversation(conv3, None, user_context=context)
         assert discover_calls == 2
-        assert seen_discoveries[2] is not seen_discoveries[0]
+        assert seen_discoveries[3] is not seen_discoveries[0]
 
     asyncio.run(run())
 

@@ -116,6 +116,9 @@ def build_mcp_catalog_tool(
     )
 
 
+DEFAULT_MCP_DISCOVERY_TIMEOUT_SECONDS = 15.0
+
+
 @dataclass(frozen=True)
 class McpDiscoveryResult:
     """一次 MCP 发现的结果；工具每次调用自建连接，不含会话状态，可跨 Agent 复用。
@@ -133,6 +136,8 @@ class McpDiscoveryResult:
 async def discover_mcp_tools(
     servers: dict[str, dict[str, Any]],
     tool_allowlists: dict[str, tuple[str, ...]] | None = None,
+    *,
+    timeout_seconds: float = DEFAULT_MCP_DISCOVERY_TIMEOUT_SECONDS,
 ) -> McpDiscoveryResult:
     """发现 MCP 工具，同时记录实际暴露给 Agent 的工具清单与失败类型。"""
 
@@ -147,7 +152,7 @@ async def discover_mcp_tools(
     client = MultiServerMCPClient(valid)
 
     async def discover(name):
-        async with asyncio.timeout(15):
+        async with asyncio.timeout(timeout_seconds):
             return await client.get_tools(server_name=name)
 
     discovered_by_server = await asyncio.gather(*(discover(name) for name in valid), return_exceptions=True)

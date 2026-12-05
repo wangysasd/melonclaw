@@ -188,9 +188,21 @@ class McpManagementService:
         self.validate(row)
         return row
 
+    def _schedule_warmup(self, row: dict | None) -> None:
+        schedule = getattr(self.runtime, "schedule_mcp_row_warmup", None)
+        if callable(schedule):
+            schedule(row)
+
+    def _invalidate_tool_cache(self, slug: str) -> None:
+        cache = getattr(self.runtime, "mcp_tool_cache", None)
+        invalidate = getattr(cache, "invalidate_server", None)
+        if callable(invalidate):
+            invalidate(slug)
+
     async def create(self, user_id, payload):
         row = await self.prepare(user_id, payload)
         saved = await self.storage.create_mcp_row(**row)
+        self._schedule_warmup(saved)
         return {"id": str(saved["id"]), "version": saved["version"]}
 
     async def update(self, user_id, identifier, version, payload):
@@ -210,6 +222,7 @@ class McpManagementService:
             )
         }
         await self.storage.update_mcp_row(identifier, version, **fields)
+        self._schedule_warmup(row)
         return {"id": identifier, "version": version + 1}
 
     async def global_state(self, user_id, identifier, version, enabled):
@@ -217,6 +230,8 @@ class McpManagementService:
         if row["scope"] != "global":
             raise McpConfigError("全员状态仅适用于全局配置。")
         await self.storage.update_mcp_row(identifier, version, enabled=enabled)
+        if enabled:
+            self._schedule_warmup({**row, "enabled": True})
         return {"ok": True}
 
     async def add(self, user_id, identifier, version):
@@ -240,6 +255,10 @@ class McpManagementService:
     ):
         row = await self.require(user_id, identifier, version=version)
         result = await self._discover_tools(row, background=background, refresh=refresh)
+        if refresh:
+            self._invalidate_tool_cache(row["slug"])
+            if result.get("ok") and row.get("enabled"):
+                self._schedule_warmup(row)
         enabled, missing = select_mcp_tool_names(result["tool_names"], row["tool_allowlist"])
         enabled_names = set(enabled)
         return {
@@ -258,7 +277,12 @@ class McpManagementService:
             if payload is None
             else await self.prepare(user_id, payload, identifier=identifier, version=version)
         )
-        return await self._discover_tools(row, refresh=True, cache=False)
+        result = await self._discover_tools(row, refresh=True, cache=False)
+        if payload is None:
+            self._invalidate_tool_cache(row["slug"])
+            if result.get("ok") and row.get("enabled"):
+                self._schedule_warmup(row)
+        return result
 
     async def _discover_tools(self, row, *, background=False, refresh=False, cache=True):
         key = (str(row["id"]), row["version"]) if cache and row["transport"] != "stdio" else None

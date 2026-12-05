@@ -88,6 +88,12 @@ class ChatRuntime(ModelResolutionMixin):
 
         try:
             self.settings = load_settings()
+            cooldown = getattr(self.settings, "mcp_failure_cooldown_seconds", None)
+            if cooldown is not None:
+                self.mcp_tool_cache.transient_failure_ttl_seconds = float(cooldown)
+            discovery_timeout = getattr(self.settings, "mcp_discovery_timeout_seconds", None)
+            if discovery_timeout is not None:
+                self.mcp_tool_cache.discovery_timeout_seconds = float(discovery_timeout)
             self.tracing = Tracing(self.settings)
             removed = clear_stale_snapshots(self.settings.data_root)
             if removed:
@@ -167,7 +173,6 @@ class ChatRuntime(ModelResolutionMixin):
         if not self.ready or self.storage is None:
             return
         try:
-            global_version, _ = await self.storage.resource_versions.read("")
             mcp_rows = await self.storage.list_visible_mcp_rows("")
             mcp_servers, mcp_allowlists = resolve_user_mcp_servers(mcp_rows)
             if not mcp_servers:
@@ -175,12 +180,24 @@ class ChatRuntime(ModelResolutionMixin):
             await self.mcp_tool_cache.get_or_discover(
                 mcp_servers,
                 mcp_allowlists,
-                global_version=global_version,
             )
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - 预热失败不影响主链路
             logger.warning("启动后台预热共享 MCP 缓存未完成，将在首次会话时按需发现。")
+
+    def schedule_mcp_row_warmup(self, row: dict[str, Any] | None) -> None:
+        """在后台异步预热单个已启用的 MCP 服务缓存，不阻塞管理接口。"""
+
+        if not row or not row.get("enabled"):
+            return
+        servers, allowlists = resolve_user_mcp_servers([{**row, "user_enabled": True}])
+        valid = {
+            name: cfg for name, cfg in servers.items() if not cfg.get("configuration_error")
+        }
+        if not valid:
+            return
+        self.mcp_tool_cache.schedule_warmup(valid, allowlists)
 
     @property
     def ready(self) -> bool:
@@ -416,7 +433,8 @@ class ChatRuntime(ModelResolutionMixin):
         )
         for _attempt in range(3):
             generation = await storage.resource_versions.read(user_id)
-            key = (workspace_key, context.tenant_id, model_key, capabilities, *generation)
+            mcp_epoch = self.mcp_tool_cache.recovery_epoch
+            key = (workspace_key, context.tenant_id, model_key, capabilities, *generation, mcp_epoch)
             cached = self.workspace_agents.pop(key, None)
             if cached is not None:
                 self.workspace_agents[key] = cached
@@ -425,7 +443,10 @@ class ChatRuntime(ModelResolutionMixin):
             build_lock.users += 1
             try:
                 async with build_lock.lock:
-                    if generation != await storage.resource_versions.read(user_id):
+                    if (
+                        generation != await storage.resource_versions.read(user_id)
+                        or mcp_epoch != self.mcp_tool_cache.recovery_epoch
+                    ):
                         continue
                     cached = self.workspace_agents.pop(key, None)
                     if cached is not None:
@@ -447,7 +468,6 @@ class ChatRuntime(ModelResolutionMixin):
                     mcp_discovery = await self.mcp_tool_cache.get_or_discover(
                         mcp_servers,
                         mcp_allowlists,
-                        global_version=generation[0],
                     )
                     agent = await build_research_agent(
                         self.settings, checkpointer=self.checkpointer,
@@ -469,8 +489,16 @@ class ChatRuntime(ModelResolutionMixin):
                     agent.melonclaw_resolved_model = resolved_model
                     if generation != await storage.resource_versions.read(user_id):
                         continue
+                    store_key = (
+                        workspace_key,
+                        context.tenant_id,
+                        model_key,
+                        capabilities,
+                        *generation,
+                        self.mcp_tool_cache.recovery_epoch,
+                    )
                     if not agent.melonclaw_mcp_failed:
-                        self.workspace_agents[key] = agent
+                        self.workspace_agents[store_key] = agent
                     while len(self.workspace_agents) > max(1, self.settings.agent_cache_entries):
                         self.workspace_agents.pop(next(iter(self.workspace_agents)))
                     return agent
