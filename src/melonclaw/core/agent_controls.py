@@ -38,6 +38,12 @@ from melonclaw.middleware.usage_observation import UsageObservationMiddleware
 from melonclaw.output.formatting import sanitize_text
 
 TODO_GUIDANCE = "复杂任务（三个及以上步骤）可使用 write_todos 规划并更新进度。简单问答直接回答，不建立清单。新任务不要沿用旧任务的清单。"
+TODO_TOOL_DESCRIPTION = (
+    "创建或更新当前复杂任务（3 步及以上）的结构化进度清单；简单问答或 1～2 步任务不要调用。"
+    "每项状态仅用 pending、in_progress、completed：开始前先标 in_progress，"
+    "彻底完成后立即标 completed（遇错或未完成保持 in_progress），勿批量延迟更新或并行调用；"
+    "计划变化时同步增删。此工具仅跟踪进度，最终结果仍须在正文回复。"
+)
 COMPACT_TOOL_GUIDANCE = "完成较长的阶段性调研或大批工具调用并整理出阶段结论后，如上下文已明显变长，可主动调用 compact_conversation 压缩早期对话历史；简短对话无需调用。"
 CONTEXT_EDITING_EXCLUDED_TOOLS = ("find_tools", "write_todos", "ask_user", "compact_conversation")
 RETRYABLE_READ_ONLY_TOOLS = ("internet_search", "web_fetch")
@@ -149,7 +155,12 @@ def build_agent_controls(
             SummarizationToolMiddleware(summarization, system_prompt=COMPACT_TOOL_GUIDANCE)
         )
     if settings.agent_todo_enabled:
-        controls.append(TodoListMiddleware(system_prompt=TODO_GUIDANCE))
+        controls.append(
+            TodoListMiddleware(
+                system_prompt=TODO_GUIDANCE,
+                tool_description=TODO_TOOL_DESCRIPTION,
+            )
+        )
     else:
         controls.append(DisabledTodoMiddleware())
     if settings.agent_usage_enabled:

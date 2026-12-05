@@ -307,7 +307,7 @@ ChatRuntime.task_configuration_provider 注入 services/task_configuration.py，
 
 `services/environment.py` 为环境资源的权限与合并入口，`repository/environment.py` 管理持久化及原子审批；业务值只由数据库解析后显式传入 Backend，不修改进程环境。管理列表在服务层生成 masked_value 脱敏预览，仅超过 8 字符显示前后各 4 字符，短值全部遮盖，完整值不返回浏览器。`services/environment_chat.py` 在消息持久化／模型／监控之前提取敏感值，工具只携带消息绑定的引用；聊天确认进入 HITL，不进入子 Agent/PTC。两张新增表通过 `20261017_environment` 保留数据升级。系统基础环境和禁止注入规则集中在 `core/defaults.py`，旧默认凭据名单与部署白名单透传已删除。
 
-`repository/resource_versions.py` 为显式资源写入口提供单进程提交—发布协议；共享全局版本，个人用户版本。取消保护事务完成并同步发布，发布失败阻止缓存读取。runtime 六因子键为工作区、租户、模型选择、能力、全局版本、用户版本；预热命中不进行资源检查 IO，未命中才解析模型和资源。构建前后核对版本、有界重试，保留 LRU、构建锁；仅存在 MCP 临时连接失败时不缓存 Agent，确定性配置错误仍允许缓存。未命中时经 `services/mcp_tool_cache.py` 跨会话复用相同配置与全局版本的 MCP 工具发现结果（成功 10 分钟、临时失败 30 秒，同键单次发现），并在 `api/lifespan.py` 启动后后台预热共享 MCP。QuickJS 解释器使用 `langchain-quickjs>=0.4.0` 原生 `CodeInterpreterMiddleware` 按需启动，未调用 `eval` 不写入堆快照（不启用 `fs` 桥接）；不可变 Skill 快照在实例内缓存元数据。仅单进程，离线 SQL／文件变更须重启。
+`repository/resource_versions.py` 为显式资源写入口提供单进程提交—发布协议；共享全局版本，个人用户版本。取消保护事务完成并同步发布，发布失败阻止缓存读取。runtime 六因子键为工作区、租户、模型选择、能力、全局版本、用户版本；预热命中不进行资源检查 IO，未命中才解析模型和资源。构建前后核对版本、有界重试，保留 LRU、构建锁；仅存在 MCP 临时连接失败时不缓存 Agent，确定性配置错误仍允许缓存。未命中时经 `services/mcp_tool_cache.py` 跨会话复用相同配置与全局版本的 MCP 工具发现结果（成功 10 分钟、临时失败 30 秒，同键单次发现），并在 `api/lifespan.py` 启动后后台预热共享 MCP。QuickJS 解释器默认关闭（`MELONCLAW_AGENT_INTERPRETER_ENABLED=false`），开启后使用 `langchain-quickjs>=0.4.0` 原生 `CodeInterpreterMiddleware` 按需启动，未调用 `eval` 不写入堆快照（不启用 `fs` 桥接）；不可变 Skill 快照在实例内缓存元数据。仅单进程，离线 SQL／文件变更须重启。
 
 API 先验签 JWT，再读取当前 active 用户及租户状态。业务请求在共享账户锁内拒绝停用租户，通过后复用该身份上下文。`services/preparation.py` 一次会话／项目归属联查后，在同次新消息、审批／问答准备与过期收尾复用上下文，不跨请求缓存。保留锁、幂等检查及副作用事务校验；两次主要身份／归属读取不代表整个消息只需两次 IO。准备计时覆盖认证依赖。范围、运行步骤与验收见[环境变量与聊天准备](design-docs/environment-and-preparation.md)。
 

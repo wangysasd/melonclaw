@@ -46,7 +46,10 @@ from melonclaw.middleware import (
     SkillFilterMiddleware,
     UserInputGuardMiddleware,
 )
-from melonclaw.middleware.skill_refresh import SkillRefreshMiddleware
+from melonclaw.middleware.skill_refresh import (
+    SkillRefreshMiddleware,
+    StaticSkillsMiddleware,
+)
 from melonclaw.middleware.task_context import TaskContextMiddleware
 from melonclaw.middleware.tool_name_guard import ToolNameGuardMiddleware
 from melonclaw.middleware.tool_selection import ToolPoolMiddleware
@@ -93,6 +96,8 @@ class AgentContext:
     knowledge_base_ids: tuple[str, ...] = ()
     knowledge_turn_note: str = ""
     selected_skills: tuple[str, ...] | None = None
+    has_environment_draft: bool = False
+    has_mcp_draft: bool = False
     knowledge_search_counts: dict[str, int] = field(default_factory=dict)
 
 
@@ -125,10 +130,10 @@ def _build_tool_selector_middleware(
             tool
             for tool in tools
             if _tool_name(tool) not in {
-                FIND_TOOLS_NAME, MCP_CATALOG_TOOL_NAME, "internet_search", "web_fetch",
-                "prepare_skill_install", "prepare_skill_creation",
-                "confirm_skill_install", "prepare_skill_batch", "confirm_skill_batch", "inspect_environment", "prepare_environment_change", "confirm_environment_change", "prepare_mcp_install", "test_mcp_install", "confirm_mcp_install",
-                "configure_task",
+                FIND_TOOLS_NAME,
+                MCP_CATALOG_TOOL_NAME,
+                "internet_search",
+                "web_fetch",
             }
         ],
         pool_size=settings.tool_pool_size,
@@ -214,7 +219,11 @@ async def build_research_agent(
     user_input_enabled = supports_user_input(client_capabilities)
     tools.append(build_tool_discovery(settings.tool_selection_max_requests))
     tool_selector = _build_tool_selector_middleware(chat_model, tools, settings)
-    interpreter = build_interpreter_middleware()
+    interpreter = (
+        build_interpreter_middleware()
+        if settings.agent_interpreter_enabled
+        else None
+    )
     backend, skill_sources, skill_permissions = build_agent_backend(
         workspace_dir,
         default_backend=runtime_backend,
@@ -239,11 +248,12 @@ async def build_research_agent(
     )
     if skill_sources:
         print(f"已启用 Agent Skill: {', '.join(skill_sources)}")
-    print(
-        "已启用 QuickJS Interpreter: eval（thread 模式；PTC 只读工具: "
-        f"{', '.join(INTERPRETER_PTC_TOOLS)}；每次 eval 最多 "
-        f"{INTERPRETER_MAX_PTC_CALLS} 次 PTC 调用）"
-    )
+    if interpreter is not None:
+        print(
+            "已启用 QuickJS Interpreter: eval（thread 模式；PTC 只读工具: "
+            f"{', '.join(INTERPRETER_PTC_TOOLS)}；每次 eval 最多 "
+            f"{INTERPRETER_MAX_PTC_CALLS} 次 PTC 调用）"
+        )
     if resolved_mcp_servers:
         server_names = ", ".join(sorted(resolved_mcp_servers))
         print(f"已启用 MCP 服务: {server_names}")
@@ -258,16 +268,20 @@ async def build_research_agent(
         KnowledgeTurnNoteMiddleware(),
         SkillRefreshMiddleware(backend, skill_sources, cache_snapshot=immutable_skills),
         SkillFilterMiddleware(),
+        *(
+            [StaticSkillsMiddleware(backend=backend, sources=skill_sources)]
+            if skill_sources
+            else []
+        ),
+        # 提问工具和它的批次护栏必须成对出现：有工具没护栏，模型就能把
+        # ask_user 和副作用工具放在同一批里执行。
+        *([UserInputMiddleware(), UserInputGuardMiddleware()] if user_input_enabled else []),
         ToolNameGuardMiddleware(),
         tool_selector,
         FileOperationOrderingMiddleware(),
-        interpreter,
+        *([] if interpreter is None else [interpreter]),
         RuntimePromptTailMiddleware(resolved_mcp_servers),
     ]
-    if user_input_enabled:
-        # 提问工具和它的批次护栏必须成对出现：有工具没护栏，模型就能把
-        # ask_user 和副作用工具放在同一批里执行。
-        middleware[3:3] = [UserInputMiddleware(), UserInputGuardMiddleware()]
     if memory_service is not None:
         # 长期 Memory 按用户变化且可能随时写入，放在静态解释器提示之后以保住前缀缓存。
         middleware.append(MemoryScopeMiddleware(memory_service))
@@ -292,8 +306,16 @@ async def build_research_agent(
         chat_model, backend, settings, context_window=resolved_model.context_window,
         scope="subagent", tool_pool=tool_selector,
     )
-    child_middleware = [m for m in child_controls if not isinstance(m, UsageObservationMiddleware)] + [
-        tool_selector, *[m for m in child_controls if isinstance(m, UsageObservationMiddleware)]
+    child_middleware = [
+        m for m in child_controls if not isinstance(m, UsageObservationMiddleware)
+    ] + [
+        tool_selector,
+        *(
+            [StaticSkillsMiddleware(backend=backend, sources=skill_sources)]
+            if skill_sources
+            else []
+        ),
+        *[m for m in child_controls if isinstance(m, UsageObservationMiddleware)],
     ]
     agent = create_deep_agent(
         name="quickstart-research-agent",
@@ -304,7 +326,7 @@ async def build_research_agent(
             **GENERAL_PURPOSE_SUBAGENT,
             "tools": [tool for tool in tools if _tool_name(tool) not in {"configure_task", "inspect_environment", "prepare_environment_change", "confirm_environment_change"}],
             "middleware": child_middleware,
-            "skills": skill_sources or None,
+            "skills": None,
             "system_prompt": GENERAL_PURPOSE_SUBAGENT["system_prompt"] + (
                 "\n优先使用当前工具；缺少能力时调用 find_tools 描述具体需求，在本次请求的下一次模型调用中检查新增工具并继续执行。读取单页优先直接调用 web_fetch。"
                 f"\n{MCP_EXECUTION_GUIDANCE}"
@@ -314,10 +336,11 @@ async def build_research_agent(
             ),
         }],
         backend=backend,
-        skills=skill_sources or None,
+        skills=None,
         permissions=skill_permissions or None,
         system_prompt=build_static_system_prompt(
             memory_enabled=memory_service is not None,
+            interpreter_enabled=settings.agent_interpreter_enabled,
         ),
         context_schema=AgentContext,
         checkpointer=checkpointer,

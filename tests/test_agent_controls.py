@@ -169,11 +169,18 @@ def test_context_overflow_triggers_summary_fallback_without_transient_retry():
 
 
 def test_official_todo_is_optional_and_updates_graph_state():
+    from melonclaw.core.agent_controls import TODO_TOOL_DESCRIPTION
+
     async def run():
+        enabled = controls()
+        todo_tools = [tool for mw in enabled for tool in getattr(mw, 'tools', ()) if tool.name == 'write_todos']
+        assert len(todo_tools) == 1
+        assert todo_tools[0].description == TODO_TOOL_DESCRIPTION
+        assert 'When to Use This Tool' not in todo_tools[0].description
         model = Model(responses=[AIMessage(content='', tool_calls=[{
             'name': 'write_todos', 'args': {'todos': [{'content': 'Read data', 'status': 'in_progress'}]}, 'id': 'todo'}]),
             AIMessage(content='ready')])
-        agent = create_agent(model, middleware=controls())
+        agent = create_agent(model, middleware=enabled)
         result = await agent.ainvoke({'messages': [HumanMessage(content='plan', id='u')]})
         assert result['todos'] == [{'content': 'Read data', 'status': 'in_progress'}]
         disabled = controls(agent_todo_enabled=False)

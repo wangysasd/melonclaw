@@ -180,11 +180,26 @@ def test_anthropic_multiturn_changing_knowledge_leaves_no_system_message_in_chec
                 )
 
             assert len(payloads) == 3
-            # 每轮仅包含当轮知识库提示，上一轮选择不残留
-            p1, p2, p3 = (json.dumps(p["messages"], ensure_ascii=False) for p in payloads)
-            assert "财报库A" in p1 and "研报库B" in p1
-            assert "财报库A" in p2 and "纪要库C" in p2 and "研报库B" not in p2
-            assert "未选择" in p3 and "财报库A" not in p3 and "纪要库C" not in p3
+            # 每轮仅包含当轮知识库提示，上一轮选择不残留；精简知识库规范仅在选库轮次按需注入
+            from melonclaw.core.prompts import KNOWLEDGE_GUIDANCE
+
+            def _messages_text(payload: dict) -> str:
+                chunks = []
+                for msg in payload["messages"]:
+                    content = msg.get("content", "")
+                    if isinstance(content, list):
+                        chunks.extend(
+                            part.get("text", "") if isinstance(part, dict) else str(part)
+                            for part in content
+                        )
+                    else:
+                        chunks.append(str(content))
+                return "\n".join(chunks)
+
+            p1, p2, p3 = (_messages_text(p) for p in payloads)
+            assert "财报库A" in p1 and "研报库B" in p1 and KNOWLEDGE_GUIDANCE in p1
+            assert "财报库A" in p2 and "纪要库C" in p2 and "研报库B" not in p2 and KNOWLEDGE_GUIDANCE in p2
+            assert "未选择" in p3 and "财报库A" not in p3 and "纪要库C" not in p3 and KNOWLEDGE_GUIDANCE not in p3
 
             # Checkpoint 历史中不得出现任何 SystemMessage 或瞬态 turn-note
             snapshot = await agent.aget_state(config)

@@ -95,8 +95,13 @@ def test_web_tools_are_always_visible_without_discovery(monkeypatch, tmp_path, u
     monkeypatch.setattr(search_module, "web_fetch", fake_fetch)
 
     async def run():
-        settings = Settings(workspace_root=tmp_path, data_root=tmp_path / "data",
-                            deepseek_api_key="offline-deepseek-key", agent_usage_enabled=False)
+        settings = Settings(
+            workspace_root=tmp_path,
+            data_root=tmp_path / "data",
+            deepseek_api_key="offline-deepseek-key",
+            agent_usage_enabled=False,
+            agent_interpreter_enabled=use_eval,
+        )
         resolved = ResolvedModel(profile_id="offline", display_name="离线模型", source="custom",
             adapter_type="openai", provider="offline", model_name="offline", base_url=None,
             api_key="offline-placeholder")
@@ -109,6 +114,7 @@ def test_web_tools_are_always_visible_without_discovery(monkeypatch, tmp_path, u
             if index == 0:
                 assert not selections and not searches and not fetches
                 assert {"internet_search", "web_fetch"} <= bindings[0][1]
+                assert ("eval" in bindings[0][1]) is use_eval
         assert [item["query"] for item in searches] == ["查找资料", "查找子任务资料"]
         assert [item["url"] for item in fetches] == ["https://example.com/a", "https://example.com/a"]
         assert not selections

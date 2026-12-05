@@ -36,6 +36,7 @@
 | `MELONCLAW_OPERATOR_NAME` | 隐私说明页显示的运营主体，最长 80 个字符。留空可以启动；含控制字符或超长则拒绝启动。申请邮箱复用上面的 `MELONCLAW_REPORT_CONTACT_EMAIL`，见[隐私说明](design-docs/privacy-notice.md) |
 | `MELONCLAW_SMS_ENABLED` | 短信验证总开关，默认 false。关闭时不要求阿里云凭据，密码登录不受影响 |
 | `MELONCLAW_REGISTRATION_ENABLED` | 自助注册开关，默认 false，且必须同时开启短信。关闭时已绑定用户仍可短信登录 |
+| `MELONCLAW_AGENT_INTERPRETER_ENABLED` | 普通聊天主 Agent 是否启用 QuickJS 解释器（`eval` 与只读联网 PTC），默认 false。关闭时省去解释器系统提示与 `eval` 工具，修改后重启后端生效 |
 | `MELONCLAW_HOST` | Web 监听地址，默认 `127.0.0.1`。由 `core/config.py` 的 `web_bind()` 解析，不进入 Settings |
 | `MELONCLAW_PORT` | Web 监听端口，默认 `8000`，必须是整数。同样只经 `web_bind()` 读取 |
 

@@ -11,7 +11,19 @@ from langchain_core.tools import tool
 from langchain_quickjs import CodeInterpreterMiddleware
 from langgraph.checkpoint.memory import InMemorySaver
 
+from melonclaw.core.config import load_settings
 from melonclaw.core.interpreter import build_interpreter_middleware
+
+
+def test_interpreter_setting_defaults_to_false_and_respects_env(monkeypatch, tmp_path):
+    empty_env = tmp_path / "empty.env"
+    empty_env.write_text("", encoding="utf-8")
+    monkeypatch.setenv("MELONCLAW_ENV_FILE", str(empty_env))
+    monkeypatch.delenv("MELONCLAW_AGENT_INTERPRETER_ENABLED", raising=False)
+    assert load_settings().agent_interpreter_enabled is False
+
+    monkeypatch.setenv("MELONCLAW_AGENT_INTERPRETER_ENABLED", "true")
+    assert load_settings().agent_interpreter_enabled is True
 
 
 class RecordingToolModel(FakeMessagesListChatModel):

@@ -90,6 +90,61 @@ def test_tool_pool_appends_dynamic_tools_after_static_tools():
     assert active_names[len(static_names) :] == ["mcp_dynamic_a", "mcp_dynamic_b"]
 
 
+def test_tool_pool_hides_admin_tools_by_default_and_pins_draft_tools():
+    from melonclaw.core.tool_catalog import (
+        ENVIRONMENT_TOOL_NAMES,
+        MCP_INSTALL_TOOL_NAMES,
+        SKILL_INSTALL_TOOL_NAMES,
+        TASK_CONFIGURATION_TOOL_NAMES,
+    )
+
+    def make_tool(tool_name: str):
+        @tool(tool_name)
+        def _fn(x: str = "") -> str:
+            """stub"""
+            return x
+
+        return _fn
+
+    static = [make_tool("internet_search"), make_tool("find_tools")]
+    admin = [
+        make_tool(name)
+        for name in sorted(
+            ENVIRONMENT_TOOL_NAMES
+            | MCP_INSTALL_TOOL_NAMES
+            | SKILL_INSTALL_TOOL_NAMES
+            | TASK_CONFIGURATION_TOOL_NAMES
+        )
+    ]
+    middleware = ToolPoolMiddleware(
+        model=FakeMessagesListChatModel(responses=[]),
+        catalog_tools=admin,
+    )
+    all_tools = [*static, *admin]
+
+    def visible_for(context):
+        req = ModelRequest(
+            model=FakeMessagesListChatModel(responses=[]),
+            tools=all_tools,
+            messages=[HumanMessage(content="hi")],
+            state={"tool_pool": {"names": []}},
+            runtime=SimpleNamespace(context=context),
+        )
+        return {t.name for t in middleware.filter_request(req).tools}
+
+    plain = visible_for(SimpleNamespace(knowledge_base_ids=(), has_environment_draft=False, has_mcp_draft=False))
+    assert plain == {"internet_search", "find_tools"}
+
+    env_turn = visible_for(SimpleNamespace(knowledge_base_ids=(), has_environment_draft=True, has_mcp_draft=False))
+    assert ENVIRONMENT_TOOL_NAMES <= env_turn
+    assert not (MCP_INSTALL_TOOL_NAMES & env_turn)
+    assert not (SKILL_INSTALL_TOOL_NAMES & env_turn)
+
+    mcp_turn = visible_for(SimpleNamespace(knowledge_base_ids=(), has_environment_draft=False, has_mcp_draft=True))
+    assert MCP_INSTALL_TOOL_NAMES <= mcp_turn
+    assert not (ENVIRONMENT_TOOL_NAMES & mcp_turn)
+
+
 def test_memory_prompt_is_appended_after_static_interpreter_prompt(monkeypatch, tmp_path):
     recorded_prompts: list[str] = []
 
@@ -131,7 +186,12 @@ def test_memory_prompt_is_appended_after_static_interpreter_prompt(monkeypatch, 
 
     async def run():
         agent = await build_research_agent(
-            Settings(database_url="postgresql://localhost/test", data_root=tmp_path, workspace_root=tmp_path),
+            Settings(
+                database_url="postgresql://localhost/test",
+                data_root=tmp_path,
+                workspace_root=tmp_path,
+                agent_interpreter_enabled=True,
+            ),
             checkpointer=InMemorySaver(),
             workspace_dir=tmp_path / "ws",
             model=resolved,
@@ -162,6 +222,164 @@ def test_memory_prompt_is_appended_after_static_interpreter_prompt(monkeypatch, 
         interpreter_section = prompt[prompt.index("### Interpreter") : prompt.index("当前配置的 MCP 服务：")]
         assert "### Dispatching Subagents with `task`" in interpreter_section
         assert "### Files: `fs`" not in interpreter_section
+
+    asyncio.run(run())
+
+
+def test_interpreter_is_disabled_by_default_and_omits_eval_and_prompt(monkeypatch, tmp_path):
+    recorded_prompts: list[str] = []
+    bound_tool_names: list[set[str]] = []
+
+    class CaptureModel(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            bound_tool_names.append({getattr(item, "name", "") for item in tools})
+            return self
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            if messages and getattr(messages[0], "type", None) == "system":
+                content = messages[0].content
+                text = (
+                    "\n".join(b["text"] if isinstance(b, dict) else str(b) for b in content)
+                    if isinstance(content, list)
+                    else str(content)
+                )
+                recorded_prompts.append(text)
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    fake_memory = SimpleNamespace(
+        store=None,
+        installation_id="local",
+        agent_id="quickstart-research-agent",
+        load_prompt=AsyncMock(return_value="<memory_data>\n[user:pref]\n喜欢简洁回答\n</memory_data>"),
+    )
+    model = CaptureModel(responses=[AIMessage(content="ok")])
+    resolved = ResolvedModel(
+        profile_id="test:model",
+        provider="deepseek",
+        model_name="deepseek-chat",
+        display_name="Test",
+        source="global",
+        adapter_type="openai_compatible",
+        base_url="https://example.test/v1",
+        api_key="fixture-key",
+        context_window=64000,
+    )
+    monkeypatch.setattr(agent_module, "build_chat_model", lambda *a, **kw: model)
+    monkeypatch.setattr(agent_module, "build_agent_tools", AsyncMock(return_value=[]))
+
+    async def run():
+        settings = Settings(database_url="postgresql://localhost/test", data_root=tmp_path, workspace_root=tmp_path)
+        assert settings.agent_interpreter_enabled is False
+        agent = await build_research_agent(
+            settings,
+            checkpointer=InMemorySaver(),
+            workspace_dir=tmp_path / "ws",
+            model=resolved,
+            memory_service=fake_memory,
+        )
+        ctx = AgentContext(
+            user_id="alice",
+            tenant_id="system",
+            tenant_name="系统",
+            memory_enabled=True,
+        )
+        await agent.ainvoke(
+            {"messages": [{"role": "user", "content": "hi"}]},
+            config={"configurable": {"thread_id": "interpreter-disabled-default"}},
+            context=ctx,
+        )
+        assert recorded_prompts
+        prompt = recorded_prompts[0]
+        assert "### Interpreter" not in prompt
+        assert "JavaScript Interpreter" not in prompt
+        assert "tools.internetSearch" not in prompt
+        assert bound_tool_names and "eval" not in bound_tool_names[0]
+        assert prompt.index("当前配置的 MCP 服务：") < prompt.index("今天的日期是 ")
+        assert prompt.index("今天的日期是 ") < prompt.index("<memory_data>")
+
+    asyncio.run(run())
+
+
+def test_compact_skills_prompt_precedes_dynamic_mcp_date_and_memory(monkeypatch, tmp_path):
+    recorded_prompts: list[str] = []
+
+    class CaptureModel(FakeMessagesListChatModel):
+        def bind_tools(self, tools, **kwargs):
+            return self
+
+        def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+            if messages and getattr(messages[0], "type", None) == "system":
+                content = messages[0].content
+                text = (
+                    "\n".join(b["text"] if isinstance(b, dict) else str(b) for b in content)
+                    if isinstance(content, list)
+                    else str(content)
+                )
+                recorded_prompts.append(text)
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    skills_root = tmp_path / "skills"
+    skill_dir = skills_root / "demo-skill"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: demo-skill\ndescription: 示例技能说明\n---\n\n# Demo\n",
+        encoding="utf-8",
+    )
+
+    fake_memory = SimpleNamespace(
+        store=None,
+        installation_id="local",
+        agent_id="quickstart-research-agent",
+        load_prompt=AsyncMock(return_value="<memory_data>\n[user:pref]\n喜欢简洁回答\n</memory_data>"),
+    )
+    model = CaptureModel(responses=[AIMessage(content="ok")])
+    resolved = ResolvedModel(
+        profile_id="test:model",
+        provider="deepseek",
+        model_name="deepseek-chat",
+        display_name="Test",
+        source="global",
+        adapter_type="openai_compatible",
+        base_url="https://example.test/v1",
+        api_key="fixture-key",
+        context_window=64000,
+    )
+    monkeypatch.setattr(agent_module, "build_chat_model", lambda *a, **kw: model)
+    monkeypatch.setattr(agent_module, "build_agent_tools", AsyncMock(return_value=[]))
+
+    async def run():
+        agent = await build_research_agent(
+            Settings(database_url="postgresql://localhost/test", data_root=tmp_path, workspace_root=tmp_path),
+            checkpointer=InMemorySaver(),
+            workspace_dir=tmp_path / "ws",
+            model=resolved,
+            memory_service=fake_memory,
+            skill_dirs=(("/skills/", skills_root),),
+            immutable_skills=True,
+        )
+        ctx = AgentContext(
+            user_id="alice",
+            tenant_id="system",
+            tenant_name="系统",
+            memory_enabled=True,
+        )
+        await agent.ainvoke(
+            {"messages": [{"role": "user", "content": "hi"}]},
+            config={"configurable": {"thread_id": "skills-order-test"}},
+            context=ctx,
+        )
+        assert recorded_prompts
+        prompt = recorded_prompts[0]
+        assert "## Skills System" in prompt
+        assert "**demo-skill**" in prompt
+        # 不再注入 Deep Agents 默认英文长教程，且不会重复挂载第二份 Skills System
+        assert prompt.count("## Skills System") == 1
+        assert "Progressive Disclosure" not in prompt
+        assert "quantum computing" not in prompt
+        # 静态 Skills 目录必须在动态 MCP、日期与长期 Memory 之前
+        assert prompt.index("## Skills System") < prompt.index("当前配置的 MCP 服务：")
+        assert prompt.index("当前配置的 MCP 服务：") < prompt.index("今天的日期是 ")
+        assert prompt.index("今天的日期是 ") < prompt.index("<memory_data>")
 
     asyncio.run(run())
 
