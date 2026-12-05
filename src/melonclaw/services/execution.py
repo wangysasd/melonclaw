@@ -238,6 +238,7 @@ class ExecutionService:
                 display_metadata["environment_operation_id"] = env_draft["id"]
                 await self.runtime.environment_provider.stage(env_draft, context, conversation_id, request_id)
             if mcp_drafts:
+                display_metadata["has_mcp_draft"] = True
                 await storage.stage_mcp_drafts(context.user_id, conversation_id, mcp_drafts)
             pair = await storage.create_message_pair(
                 conversation_id,
@@ -464,6 +465,7 @@ class ExecutionService:
             content=pair.user_message["content"],
             knowledge_base_ids=tuple(pair.user_message.get("display_metadata", {}).get("knowledge_base_ids", [])),
             environment_operation_id=pair.user_message.get("display_metadata", {}).get("environment_operation_id"),
+            has_mcp_draft=bool(pair.user_message.get("display_metadata", {}).get("has_mcp_draft")),
             skill_id=skill_id,
             lock_connection=lock_connection,
             attachments=attachments or [],
@@ -551,6 +553,7 @@ class ExecutionService:
                 skill_id=self._stored_skill_id(request_record.user_message) if request_record else None,
                 knowledge_base_ids=tuple(request_record.user_message.get("display_metadata", {}).get("knowledge_base_ids", [])) if request_record else (),
                 environment_operation_id=request_record.user_message.get("display_metadata", {}).get("environment_operation_id") if request_record else None,
+                has_mcp_draft=bool(request_record.user_message.get("display_metadata", {}).get("has_mcp_draft")) if request_record else False,
                 task_context={k: v for k, v in request_record.user_message.get("display_metadata", {}).items()
                               if k in {"task_history"}} if request_record else {},
                 attachments=(
@@ -687,6 +690,8 @@ class ExecutionService:
                     knowledge_base_ids=execution.knowledge_base_ids,
                     knowledge_turn_note=knowledge_note,
                     selected_skills=selected_skills,
+                    has_environment_draft=bool(execution.environment_operation_id),
+                    has_mcp_draft=execution.has_mcp_draft,
                 ),
                 assistant_message_id=str(execution.assistant_message_id),
                 run_id=execution.run_id,

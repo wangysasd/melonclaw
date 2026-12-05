@@ -34,6 +34,7 @@ class PreparedExecution:
     skill_id: str | None = None
     knowledge_base_ids: tuple[str, ...] = ()
     environment_operation_id: str | None = None
+    has_mcp_draft: bool = False
     user_interaction_id: UUID | None = None
     resuming: bool = False
     replay_message: dict[str, Any] | None = None

@@ -437,6 +437,7 @@ def test_actual_chat_agent_calls_tool_and_subagent_cannot_configure(monkeypatch,
         return []
     monkeypatch.setattr(agent_module, "build_agent_tools", no_tools)
     model = ToolModel(responses=[
+        AIMessage(content="", tool_calls=[{"name": "find_tools", "args": {"query": "配置定时任务", "tool_names": ["configure_task"]}, "id": "find"}]),
         AIMessage(content="", tool_calls=[{"name": "configure_task", "args": {"action": "inspect"}, "id": "inspect"}]),
         AIMessage(content="", tool_calls=[{"name": "configure_task", "args": {"action": "save", "changes": CREATION, "expected_version": 0}, "id": "save"}]),
         AIMessage(content="任务已创建，每天北京时间9点继续写一集。"),
@@ -454,10 +455,11 @@ def test_actual_chat_agent_calls_tool_and_subagent_cannot_configure(monkeypatch,
                 runtime_backend=StateBackend(), task_configuration_provider=TaskConfigurationService(runtime))
             config = {"configurable": {"thread_id": context.conversation_id}}
             result = await agent.ainvoke({"messages": [HumanMessage(id=context.user_message_id, content="每天9点写一集，共30集。") ]}, config, context=context)
-            results = [m for m in result["messages"] if isinstance(m, ToolMessage)]
+            results = [m for m in result["messages"] if isinstance(m, ToolMessage) and m.name == "configure_task"]
             assert len(results) == 2 and all(m.status == "success" for m in results)
             assert json.loads(results[-1].content)["task"]["conversation_id"] == context.conversation_id
-            assert "configure_task" in model.bindings[0]
+            assert "configure_task" not in model.bindings[0]
+            assert "configure_task" in model.bindings[1]
             # 子 Agent 主动尝试同名工具也无法执行实际写入。
             model.responses = [
                 AIMessage(content="", tool_calls=[{"name": "task", "args": {"description": "尝试配置任务", "subagent_type": "general-purpose"}, "id": "delegate"}]),

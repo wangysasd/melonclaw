@@ -10,6 +10,22 @@ from langchain_core.messages import HumanMessage
 from typing_extensions import NotRequired
 
 FIND_TOOLS_NAME = "find_tools"
+ENVIRONMENT_TOOL_NAMES = frozenset(
+    {"inspect_environment", "prepare_environment_change", "confirm_environment_change"}
+)
+MCP_INSTALL_TOOL_NAMES = frozenset(
+    {"prepare_mcp_install", "test_mcp_install", "confirm_mcp_install"}
+)
+SKILL_INSTALL_TOOL_NAMES = frozenset(
+    {
+        "prepare_skill_install",
+        "prepare_skill_creation",
+        "confirm_skill_install",
+        "prepare_skill_batch",
+        "confirm_skill_batch",
+    }
+)
+TASK_CONFIGURATION_TOOL_NAMES = frozenset({"configure_task"})
 
 
 def append_requests(left: list[dict], right: list[dict]) -> list[dict]:

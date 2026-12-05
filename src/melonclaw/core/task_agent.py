@@ -20,7 +20,10 @@ from melonclaw.core.task_policy import (
     task_allowed_tools,
 )
 from melonclaw.core.task_schedule import BEIJING
-from melonclaw.middleware.skill_refresh import SkillRefreshMiddleware
+from melonclaw.middleware.skill_refresh import (
+    SkillRefreshMiddleware,
+    StaticSkillsMiddleware,
+)
 from melonclaw.middleware.task_context import TaskContextMiddleware
 from melonclaw.middleware.task_policy import TaskContextLimitMiddleware, TaskPolicyMiddleware
 from melonclaw.middleware.tool_name_guard import ToolNameGuardMiddleware
@@ -135,6 +138,11 @@ async def build_unattended_agent(
             TaskPolicyMiddleware(scope_allowed, options.control),
             selector,
             SkillRefreshMiddleware(backend, backend.sources),
+            *(
+                [StaticSkillsMiddleware(backend=backend, sources=backend.sources)]
+                if backend.sources
+                else []
+            ),
             *([TaskContextMiddleware(options.history_provider, background=True)] if options.history_provider is not None else []),
             TaskContextLimitMiddleware(settings.summary_trigger_tokens(model.context_window)),
         ]
@@ -152,12 +160,12 @@ async def build_unattended_agent(
                 "tools": tools,
                 "system_prompt": prompt,
                 "middleware": middleware("subagent"),
-                "skills": backend.sources or None,
+                "skills": None,
                 "interrupt_on": {},
             }
         ],
         backend=backend,
-        skills=backend.sources or None,
+        skills=None,
         memory=None,
         store=None,
         context_schema=context_schema,

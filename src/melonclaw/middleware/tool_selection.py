@@ -20,7 +20,9 @@ from langgraph.types import Overwrite
 from melonclaw.core.knowledge import KNOWLEDGE_TOOL_NAMES
 from melonclaw.core.task_policy import TaskExecutionError, TaskRunControl
 from melonclaw.core.tool_catalog import (
+    ENVIRONMENT_TOOL_NAMES,
     FIND_TOOLS_NAME,
+    MCP_INSTALL_TOOL_NAMES,
     CatalogSelectionState,
     catalog_fingerprint,
     selection_turn,
@@ -176,10 +178,18 @@ class ToolPoolMiddleware(AgentMiddleware):
         return selected, outcome
 
     @staticmethod
-    def _knowledge_selected(request: ModelRequest) -> bool:
+    def _turn_pinned_tools(request: ModelRequest) -> set[str]:
+        """本轮显式选库或服务端已提取受控草稿时，直接钉入对应只读/审批工具，免去一次 find_tools。"""
         runtime = getattr(request, "runtime", None)
         context = getattr(runtime, "context", None)
-        return bool(getattr(context, "knowledge_base_ids", ()))
+        pinned: set[str] = set()
+        if getattr(context, "knowledge_base_ids", ()):
+            pinned.update(KNOWLEDGE_TOOL_NAMES)
+        if getattr(context, "has_environment_draft", False):
+            pinned.update(ENVIRONMENT_TOOL_NAMES)
+        if getattr(context, "has_mcp_draft", False):
+            pinned.update(MCP_INSTALL_TOOL_NAMES)
+        return pinned
 
     def filter_request(self, request: ModelRequest) -> ModelRequest:
         """摘要与主模型共用同一份 Checkpoint 可见工具规则。
@@ -188,9 +198,7 @@ class ToolPoolMiddleware(AgentMiddleware):
         顶偏常驻工具顺序并破坏模型前缀缓存。
         """
         active = set(request.state["tool_pool"]["names"])
-        # 本轮选了库才把四个只读查询工具钉进可见列表；未选择时仍留在动态目录。
-        if self._knowledge_selected(request):
-            active.update(KNOWLEDGE_TOOL_NAMES)
+        active.update(self._turn_pinned_tools(request))
         static_tools = []
         dynamic_tools = []
         for tool in request.tools:

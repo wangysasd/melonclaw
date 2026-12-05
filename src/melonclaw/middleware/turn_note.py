@@ -8,6 +8,8 @@ from typing import Any
 from langchain.agents.middleware.types import AgentMiddleware, ModelRequest, ModelResponse
 from langchain_core.messages import HumanMessage
 
+from melonclaw.core.prompts import KNOWLEDGE_GUIDANCE
+
 TURN_NOTE_KWARG = "_turn_note"
 
 
@@ -53,8 +55,11 @@ class KnowledgeTurnNoteMiddleware(AgentMiddleware):
         runtime = getattr(request, "runtime", None)
         context = getattr(runtime, "context", None)
         note_text = str(getattr(context, "knowledge_turn_note", "") or "").strip()
-        if not note_text:
+        has_selected = bool(getattr(context, "knowledge_base_ids", ()))
+        parts = [part for part in (note_text, KNOWLEDGE_GUIDANCE if has_selected else "") if part]
+        if not parts:
             return request
+        combined = "\n\n".join(parts)
         messages = list(request.messages)
         if any(is_turn_note(message) for message in messages):
             return request
@@ -63,7 +68,7 @@ class KnowledgeTurnNoteMiddleware(AgentMiddleware):
         if target_index is None:
             return request
         note = HumanMessage(
-            content=f"[本轮运行时附注，仅供内部判断，勿向用户复述]\n{note_text}",
+            content=f"[本轮运行时附注，仅供内部判断，勿向用户复述]\n{combined}",
             additional_kwargs={TURN_NOTE_KWARG: True},
         )
         messages.insert(target_index + 1, note)

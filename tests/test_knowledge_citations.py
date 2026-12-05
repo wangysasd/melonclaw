@@ -14,7 +14,12 @@ from langchain_core.messages import ToolMessage
 from langgraph.types import Command
 
 from melonclaw.api.sse import encode_event
-from melonclaw.core.prompts import KNOWLEDGE_GUIDANCE, RESULT_OUTPUT_GUIDANCE, build_system_prompt
+from melonclaw.core.prompts import (
+    KNOWLEDGE_GUIDANCE,
+    KNOWLEDGE_UNSELECTED_GUIDANCE,
+    RESULT_OUTPUT_GUIDANCE,
+    build_system_prompt,
+)
 from melonclaw.output.assistant_steps import AssistantStepAccumulator, events_from_snapshot
 from melonclaw.output.events import _consume_tool_call
 from melonclaw.services.execution_trace import ExecutionTrace
@@ -94,12 +99,69 @@ def test_citation_never_invents_an_external_or_parameterless_url():
 
 
 def test_system_prompt_forces_inline_citations_and_rejects_anchor_only_answers():
+    from types import SimpleNamespace
+
+    from langchain.agents.middleware.types import ModelRequest
+    from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
+    from langchain_core.messages import HumanMessage
+
+    from melonclaw.core.agent import AgentContext
+    from melonclaw.middleware.turn_note import KnowledgeTurnNoteMiddleware
+
     prompt = build_system_prompt([])
-    assert KNOWLEDGE_GUIDANCE in prompt and RESULT_OUTPUT_GUIDANCE in prompt
+    assert KNOWLEDGE_UNSELECTED_GUIDANCE in prompt and RESULT_OUTPUT_GUIDANCE in prompt
+    assert KNOWLEDGE_GUIDANCE not in prompt
     assert "citation" in KNOWLEDGE_GUIDANCE and "source_url" in KNOWLEDGE_GUIDANCE
     assert "#source-*" in KNOWLEDGE_GUIDANCE and "以本段为准" in KNOWLEDGE_GUIDANCE
     assert "revision_id" in KNOWLEDGE_GUIDANCE and "offset" in KNOWLEDGE_GUIDANCE
     assert "知识库来源不适用本编号 sources 块" in RESULT_OUTPUT_GUIDANCE
+
+    mw = KnowledgeTurnNoteMiddleware()
+    captured: list[list] = []
+
+    def capture(req):
+        captured.append(list(req.messages))
+        return SimpleNamespace(result=[])
+
+    # 未选知识库：不注入 KNOWLEDGE_GUIDANCE
+    unselected_req = ModelRequest(
+        model=FakeMessagesListChatModel(responses=[]),
+        tools=[],
+        messages=[HumanMessage(id="u1", content="你好")],
+        state={},
+        runtime=SimpleNamespace(
+            context=AgentContext(
+                user_id="alice",
+                tenant_id="system",
+                tenant_name="系统",
+                user_message_id="u1",
+                knowledge_base_ids=(),
+                knowledge_turn_note="本轮未选择知识库。",
+            )
+        ),
+    )
+    mw.wrap_model_call(unselected_req, capture)
+    assert all(KNOWLEDGE_GUIDANCE not in str(m.content) for m in captured[0])
+
+    # 选中知识库：按需随本轮附注注入完整 KNOWLEDGE_GUIDANCE
+    selected_req = ModelRequest(
+        model=FakeMessagesListChatModel(responses=[]),
+        tools=[],
+        messages=[HumanMessage(id="u2", content="查年报")],
+        state={},
+        runtime=SimpleNamespace(
+            context=AgentContext(
+                user_id="alice",
+                tenant_id="system",
+                tenant_name="系统",
+                user_message_id="u2",
+                knowledge_base_ids=("kb-1",),
+                knowledge_turn_note="本轮选了财报库。",
+            )
+        ),
+    )
+    mw.wrap_model_call(selected_req, capture)
+    assert any(KNOWLEDGE_GUIDANCE in str(m.content) for m in captured[1])
 
 
 def test_tool_notice_requires_citation_links_for_search_and_open():

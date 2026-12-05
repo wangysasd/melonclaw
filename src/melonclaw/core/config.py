@@ -198,6 +198,7 @@ class Settings:
     agent_tool_retry_max_delay: int = 5
     agent_usage_enabled: bool = True
     agent_todo_enabled: bool = True
+    agent_interpreter_enabled: bool = False
     agent_cache_entries: int = 32
     user_input_ttl_seconds: int = 24 * 60 * 60
     task_execution_timeout_seconds: int = 30 * 60
@@ -461,6 +462,7 @@ def load_settings() -> Settings:
         agent_tool_retry_max_delay=_int_setting("MELONCLAW_AGENT_TOOL_RETRY_MAX_DELAY", 5, minimum=0),
         agent_usage_enabled=_bool_setting("MELONCLAW_AGENT_USAGE_ENABLED", True),
         agent_todo_enabled=_bool_setting("MELONCLAW_AGENT_TODO_ENABLED", True),
+        agent_interpreter_enabled=_bool_setting("MELONCLAW_AGENT_INTERPRETER_ENABLED", False),
         agent_cache_entries=_int_setting("MELONCLAW_AGENT_CACHE_ENTRIES", 32),
         task_poll_seconds=_int_setting("MELONCLAW_TASK_POLL_SECONDS", 2),
         task_global_concurrency=_int_setting("MELONCLAW_TASK_GLOBAL_CONCURRENCY", 2),
