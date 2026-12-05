@@ -1,5 +1,6 @@
 import { tablePagination } from "../tablePresentation";
-import { Alert, App, Button, Dropdown, Input, Select, Space, Table } from "antd";
+import { Alert, App, Button, Dropdown, Input, Select, Space } from "antd";
+import { ResponsiveManagementTable } from "../ResponsiveManagementTable";
 import { useCallback, useRef, useState } from "react";
 import { ApiError } from "../../api/client";
 import { taskApi, type Task } from "../../api/tasks";
@@ -103,7 +104,7 @@ export default function TaskCenter({ onClose, onOpenConversation }: { onClose: (
           <Button className="action-secondary" icon={<Icon name="refresh-cw" size={14} />} aria-label="刷新任务列表" onClick={() => setRevision(n => n + 1)} />
         </div>
       </div>
-      <Table<Task> className="task-list" tableLayout="fixed" rowKey="id" size="middle" dataSource={data?.list.items ?? []} loading={!data && !error} scroll={{ x: 1120 }} locale={{ emptyText: "还没有任务，点击新建任务开始" }}
+      <ResponsiveManagementTable<Task> className="task-list" tableLayout="fixed" rowKey="id" size="middle" dataSource={data?.list.items ?? []} loading={!data && !error} scroll={{ x: 1120 }} locale={{ emptyText: "还没有任务，点击新建任务开始" }}
         pagination={{ ...tablePagination, current: page, total: data?.list.total ?? 0, pageSize: 20, showSizeChanger: false, onChange: setPage }}
         columns={[
           { title: "任务名称", dataIndex: "name", ellipsis: true, width: 220, render: (v: string, task) => {

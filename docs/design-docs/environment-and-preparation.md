@@ -43,7 +43,7 @@ HOME、LANG、TZ、LC_* 和运行时构造的 PATH 自动提供，不能在资�
 
 此外，`services/mcp_tool_cache.py` 为跨会话 Agent 冷构建提供进程内 MCP 工具发现缓存：键为已解析连接配置与白名单的 SHA-256 指纹加全局资源版本，不含会话或模型；成功或仅含确定性配置错误缓存 10 分钟，含临时连接失败缓存 30 秒，LRU 上限 64 项，同键合并并发发现且随取消清理。Web 启动就绪后在 `api/lifespan.py` 后台异步预热全局共享 MCP 缓存（不阻塞启动，退出时取消）；新会话命中该缓存时跳过远端 MCP 发现，仅组装会话工作区与图。
 
-普通聊天 Agent 使用不可变 Skill 快照元数据缓存（`SkillRefreshMiddleware(..., cache_snapshot=True)`）避免每轮重扫快照目录；QuickJS 解释器（`LazyCodeInterpreterMiddleware`）推迟到实际调用 `eval` 时才启动虚拟机并写入线程快照（未调用 `eval` 的轮次不产生空堆快照），并使用紧凑的 PTC/Subagent API 说明替代上游长教程；`RuntimePromptTailMiddleware` 将按用户变化的 MCP 服务清单与实时本地日期置于整条 `system_message` 末尾（静态提示与解释器之后、长期 Memory 之前），使前段静态前缀跨用户、跨会话且跨 0 点稳定，同时缓存 Agent 跨天也能获得最新日期；长期 Memory 提示词加载一次鉴权后并发查询三作用域；`ToolPoolMiddleware` 将按需激活工具追加在常驻工具末尾；工作区内部路由 `/.attachments/` 与 `/.artifacts/` 通过只走虚拟文件工具的 `_VirtualRouteBackend` 挂载，不在 Shell 提示中输出含会话 ID 的宿主机路径。
+普通聊天 Agent 使用不可变 Skill 快照元数据缓存（`SkillRefreshMiddleware(..., cache_snapshot=True)`）避免每轮重扫快照目录；QuickJS 解释器（`langchain-quickjs>=0.4.0` 原生 `CodeInterpreterMiddleware`，保持 `fs=None`）按需在首次 `eval` 时启动虚拟机并写入线程快照，未调用 `eval` 的轮次不产生空堆快照；`RuntimePromptTailMiddleware` 将按用户变化的 MCP 服务清单与实时本地日期置于整条 `system_message` 末尾（静态提示与解释器之后、长期 Memory 之前），使前段静态前缀跨用户、跨会话且跨 0 点稳定，同时缓存 Agent 跨天也能获得最新日期；长期 Memory 提示词加载一次鉴权后并发查询三作用域；`ToolPoolMiddleware` 将按需激活工具追加在常驻工具末尾；工作区内部路由 `/.attachments/` 与 `/.artifacts/` 通过只走虚拟文件工具的 `_VirtualRouteBackend` 挂载，不在 Shell 提示中输出含会话 ID 的宿主机路径。
 
 预热命中直接返回 Agent、实际 ResolvedModel 与 Skill 引用，不解析完整模型、不查询资源版本、不扫描 Skill、不发现 MCP、不加载环境值。选定 Skill 和执行前提示都使用该 Agent 的固定引用，不再逐轮扫描文件。未命中才读取配置并创建快照。当前运行持有原实例，保存成功后的新准备请求使用新版本；审批和问答恢复重新准备，读取当前可用配置。
 

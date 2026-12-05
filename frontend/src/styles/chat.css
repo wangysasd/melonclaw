@@ -1207,6 +1207,7 @@
 .composer-project-trigger:focus-visible { outline: 2px solid var(--brand-primary); outline-offset: 2px; }
 .composer-project-trigger:disabled { cursor: wait; opacity: .55; }
 .composer-project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-knowledge-chevron { display: flex; }
 
 .composer-project-popover {
   position: absolute;
@@ -1475,6 +1476,7 @@
 }
 
 .composer .melon-sender {
+  container-type: inline-size;
   min-height: 94px;
   flex: 1 1 auto;
   display: flex;
@@ -2014,19 +2016,45 @@
     padding-left: var(--space-4);
 }
 
-  .model-picker {
-    max-width: 48%;
-  }
   .knowledge-source-drawer { max-width: 100vw; }
 }
 
-@media (max-width: 480px) {
-  .composer-bottom { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+@container (width <= 420px) {
+  .composer-bottom,
   .composer-bottom-left,
-  .composer-bottom-right { width: 100%; min-width: 0; }
-  .composer-bottom-left { flex: none; }
-  .composer-bottom-right { flex: none; justify-content: flex-end; }
-  .composer-knowledge-dropdown { max-width: calc(100vw - 24px); }
+  .composer-bottom-right { gap: var(--space-1); }
+  .composer-bottom-right .model-picker.ant-select { min-width: 0; width: 148px; max-width: 100%; }
+  .composer-bottom-right .voice-controls { flex: none; }
+  .composer-bottom-left .composer-knowledge-trigger {
+    justify-content: center;
+    gap: var(--space-1);
+    min-width: 32px;
+    min-height: 32px;
+    padding-inline: var(--space-1);
+  }
+  .composer-knowledge-qualifier,
+  .composer-knowledge-chevron { display: none; }
+  .composer-knowledge-count { margin-inline-start: var(--space-1); }
+}
+
+@container (width <= 300px) {
+  .composer-bottom {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    reading-flow: grid-rows;
+  }
+  .composer-bottom-right { display: contents; }
+  .composer-bottom-right .model-picker.ant-select {
+    grid-column: 1 / -1;
+    grid-row: 1;
+    width: 100%;
+  }
+}
+
+@container (width <= 250px) {
+  .composer-knowledge-trigger .composer-project-name:not(:has(.composer-knowledge-count)),
+  .composer-knowledge-label { display: none; }
+  .composer-knowledge-count { margin-inline-start: 0; }
 }
 
 /* 聊天交互：审批属于消息上下文，底部只保留轻量提醒。 */

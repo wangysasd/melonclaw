@@ -484,16 +484,6 @@ export function Sidebar({ onNewConversation, onOpenProjectDialog, onNavigateChat
           body: { padding: 0, background: "#F5F5F7" },
           wrapper: { width: 280 },
         }}
-        title={
-          <button
-            type="button"
-            className="icon-button"
-            onClick={() => setMobileOpen(false)}
-            aria-label="关闭导航"
-          >
-            <Icon name="x" size={16} />
-          </button>
-        }
       >
         <SidebarContent
           collapsed={false}

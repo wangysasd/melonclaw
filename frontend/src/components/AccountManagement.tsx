@@ -3,7 +3,8 @@ import { PasswordFields } from "./PasswordFields";
 import { Icon } from "./Icon";
 import { tokens } from "../theme/tokens";
 import { WorkspaceHeader } from "./WorkspaceHeader";
-import { App, Button, Checkbox, Descriptions, Form, Input, Modal, Select, Space, Switch, Table, Tabs, Tag, Typography } from "antd";
+import { ResponsiveManagementTable } from "./ResponsiveManagementTable";
+import { App, Button, Checkbox, Descriptions, Form, Input, Modal, Select, Space, Switch, Tabs, Tag, Typography } from "antd";
 import { useEffect, useRef, useState } from "react";
 import { apiRequest } from "../api/client";
 import { notifyAuthChange } from "../api/auth";
@@ -152,7 +153,7 @@ export function AccountManagement({ onClose }: { onClose: () => void }) {
       <div className="skill-actions-trailing"><Button type="primary" icon={<Icon name="plus" size={14} />} onClick={() => open({ kind: tab === "users" ? "user" : "tenant" })}>{tab === "users" ? "创建用户" : "创建租户"}</Button>
       <Button className="action-secondary" icon={<Icon name="refresh-cw" size={14} />} aria-label={tab === "users" ? "刷新用户列表" : "刷新租户列表"} onClick={() => void refresh()} loading={loading} /></div>
     </div>
-    {tab === "users" ? <Table<User> rowKey="user_id" loading={loading} scroll={{ x: 920 }} pagination={{ ...tablePagination, pageSize: 10, showSizeChanger: false }}
+    {tab === "users" ? <ResponsiveManagementTable<User> rowKey="user_id" loading={loading} scroll={{ x: 920 }} pagination={{ ...tablePagination, pageSize: 10, showSizeChanger: false }}
       dataSource={users.filter((u) =>
         matches(u.user_id, u.user_name_zh, phoneVerificationId(u) ?? "")
         && (!tenant || tenant === u.tenant_id)
@@ -167,7 +168,7 @@ export function AccountManagement({ onClose }: { onClose: () => void }) {
           ? <Button type="link" aria-label={`${u.user_id} 的手机号核验详情`} onClick={() => setBinding(u)}>{`***${phoneTail(u)}`}</Button>
           : "—" },
         { title: "操作", className: "table-actions-cell account-user-actions", fixed: "right", width: 200, render: (_, u) => u.tenant_status === "deleted" ? "—" : <Space size={0}><Button type="link" onClick={() => open({ kind: "user", row: u })}>编辑</Button><Button type="link" onClick={() => open({ kind: "password", row: u })}>修改密码</Button><Button type="link" danger disabled={u.user_id === "admin"} onClick={() => remove(u)}>删除</Button></Space> },
-      ]} /> : <Table<Tenant> rowKey="tenant_id" loading={loading} scroll={{ x: 600 }} pagination={{ ...tablePagination, pageSize: 10, showSizeChanger: false }}
+      ]} /> : <ResponsiveManagementTable<Tenant> rowKey="tenant_id" loading={loading} scroll={{ x: 600 }} pagination={{ ...tablePagination, pageSize: 10, showSizeChanger: false }}
       dataSource={tenants.filter((t) => matches(t.tenant_id, t.tenant_name_zh))}
       columns={[
         { title: "租户 ID", dataIndex: "tenant_id" }, { title: "租户名称", dataIndex: "tenant_name_zh" },

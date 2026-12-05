@@ -283,6 +283,7 @@ async def build_research_agent(
     middleware = [*build_agent_controls(
         chat_model, backend, settings, context_window=resolved_model.context_window,
         tool_pool=tool_selector,
+        allow_compact_tool=settings.agent_compact_tool_enabled,
     ), *middleware]
     middleware = [m for m in middleware if not isinstance(m, UsageObservationMiddleware)] + [
         m for m in middleware if isinstance(m, UsageObservationMiddleware)

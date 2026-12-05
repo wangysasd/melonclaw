@@ -8,9 +8,10 @@ from deepagents import create_deep_agent
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
+from langchain_quickjs import CodeInterpreterMiddleware
 from langgraph.checkpoint.memory import InMemorySaver
 
-from melonclaw.core.interpreter import LazyCodeInterpreterMiddleware, build_interpreter_middleware
+from melonclaw.core.interpreter import build_interpreter_middleware
 
 
 class RecordingToolModel(FakeMessagesListChatModel):
@@ -29,7 +30,8 @@ class RecordingToolModel(FakeMessagesListChatModel):
 
 def test_normal_turn_without_eval_skips_repl_boot_and_snapshot():
     interpreter = build_interpreter_middleware()
-    assert isinstance(interpreter, LazyCodeInterpreterMiddleware)
+    assert type(interpreter) is CodeInterpreterMiddleware
+    assert not interpreter._fs_enabled
     checkpointer = InMemorySaver()
     model = RecordingToolModel(responses=[AIMessage(content="ok"), AIMessage(content="ok2")])
 
@@ -48,8 +50,10 @@ def test_normal_turn_without_eval_skips_repl_boot_and_snapshot():
 
     async def run():
         await agent.ainvoke({"messages": [{"role": "user", "content": "hello"}]}, config)
-        assert interpreter._registry.get_if_exists("lazy-no-eval") is None
         state = await agent.aget_state(config)
+        slot_id = state.values.get("_quickjs_slot_id")
+        assert isinstance(slot_id, str) and slot_id
+        assert interpreter._registry.lease_if_exists(slot_id, interpreter._slot_config) is None
         assert not state.values.get("_quickjs_snapshot_payload")
         assert any("internetSearch" in p for p in model._recorded_system_prompts)
 

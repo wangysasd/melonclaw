@@ -158,10 +158,10 @@ def test_memory_prompt_is_appended_after_static_interpreter_prompt(monkeypatch, 
         assert prompt.index("### Interpreter") < prompt.index("当前配置的 MCP 服务：")
         assert prompt.index("当前配置的 MCP 服务：") < prompt.index("今天的日期是 ")
         assert prompt.index("今天的日期是 ") < prompt.index("<memory_data>")
-        # QuickJS 提示已精简，不再包含近万字英文长教程
+        # 原生 QuickJS 解释器包含子 Agent 调度说明且不暴露 fs 桥接
         interpreter_section = prompt[prompt.index("### Interpreter") : prompt.index("当前配置的 MCP 服务：")]
-        assert len(interpreter_section) < 2000
-        assert "await task({ description, subagentType" in interpreter_section
+        assert "### Dispatching Subagents with `task`" in interpreter_section
+        assert "### Files: `fs`" not in interpreter_section
 
     asyncio.run(run())
 

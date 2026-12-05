@@ -10,6 +10,7 @@ import httpx
 from langchain_core.tools import BaseTool, StructuredTool
 from pydantic import BaseModel, ConfigDict, Field
 
+from melonclaw.core.agent_errors import TRANSIENT_HTTP_STATUS_CODES, TransientToolError
 from melonclaw.tool.deepseek import (
     DEEPSEEK_FETCH_URL,
     DEEPSEEK_SEARCH_URL,
@@ -171,9 +172,12 @@ def internet_search(
         raise
     except httpx.HTTPStatusError as exc:
         status_code = getattr(exc.response, "status_code", None)
-        raise RuntimeError(_format_deepseek_error("网页搜索", status_code)) from None
+        error_cls = TransientToolError if status_code in TRANSIENT_HTTP_STATUS_CODES else RuntimeError
+        raise error_cls(_format_deepseek_error("网页搜索", status_code)) from None
     except httpx.TimeoutException:
-        raise RuntimeError(_format_deepseek_error("网页搜索", 408)) from None
+        raise TransientToolError(_format_deepseek_error("网页搜索", 408)) from None
+    except httpx.NetworkError:
+        raise TransientToolError(_format_deepseek_error("网页搜索")) from None
     except Exception:
         raise RuntimeError(_format_deepseek_error("网页搜索")) from None
 
@@ -200,9 +204,12 @@ def web_fetch(
         raise
     except httpx.HTTPStatusError as exc:
         status_code = getattr(exc.response, "status_code", None)
-        raise RuntimeError(_format_deepseek_error("网页读取", status_code)) from None
+        error_cls = TransientToolError if status_code in TRANSIENT_HTTP_STATUS_CODES else RuntimeError
+        raise error_cls(_format_deepseek_error("网页读取", status_code)) from None
     except httpx.TimeoutException:
-        raise RuntimeError(_format_deepseek_error("网页读取", 408)) from None
+        raise TransientToolError(_format_deepseek_error("网页读取", 408)) from None
+    except httpx.NetworkError:
+        raise TransientToolError(_format_deepseek_error("网页读取")) from None
     except Exception:
         raise RuntimeError(_format_deepseek_error("网页读取")) from None
 

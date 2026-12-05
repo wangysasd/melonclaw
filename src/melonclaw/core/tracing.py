@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
+from langchain.agents.middleware import TracePolicy, configure_trace_policy, omit_payload
 from langchain_core.runnables.config import merge_configs
 
 from melonclaw.core.config import Settings, configure_langfuse_environment
@@ -77,6 +78,7 @@ class Tracing:
         self.client = None
         self.provider = None
         self.settings = settings
+        self._trace_policy_configured = False
         if not settings.langfuse_enabled:
             return
         try:
@@ -125,6 +127,17 @@ class Tracing:
                     capture_content=settings.langfuse_capture_content, secrets=secrets,
                 ),
             )
+            if settings.langfuse_capture_content:
+                configure_trace_policy(TracePolicy(
+                    process_inputs=lambda data: redact_data(data, secrets),
+                    process_outputs=lambda data: redact_data(data, secrets),
+                ))
+            else:
+                configure_trace_policy(TracePolicy(
+                    process_inputs=omit_payload,
+                    process_outputs=omit_payload,
+                ))
+            self._trace_policy_configured = True
         except Exception:
             logger.warning("Langfuse 初始化失败，已停用追踪；请检查监控配置。")
 
@@ -175,6 +188,9 @@ class Tracing:
     async def close(self) -> None:
         client, provider = self.client, self.provider
         self.client = self.provider = None
+        if self._trace_policy_configured:
+            configure_trace_policy(None)
+            self._trace_policy_configured = False
 
         def shutdown():
             try:

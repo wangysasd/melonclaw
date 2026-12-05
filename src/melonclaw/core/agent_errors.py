@@ -1,4 +1,4 @@
-"""模型重试与执行失败分类；不暴露供应商响应或凭据。"""
+"""模型与工具重试及执行失败分类；不暴露供应商响应或凭据。"""
 
 import anthropic
 import httpx
@@ -12,6 +12,12 @@ from melonclaw.core.chat_model import (
     ModelInvocationError,
     is_anthropic_message_format_error,
 )
+
+TRANSIENT_HTTP_STATUS_CODES = frozenset({408, 429, 500, 502, 503, 504})
+
+
+class TransientToolError(RuntimeError):
+    """可安全重试的脱敏工具瞬时异常（如超时、网络抖动、429/5xx）。"""
 
 
 def retry_transient_model_error(exc: Exception) -> bool:
@@ -33,6 +39,16 @@ def retry_transient_model_error(exc: Exception) -> bool:
         isinstance(exc, (openai.APIStatusError, anthropic.APIStatusError))
         and exc.status_code in {429, 500, 502, 503, 504}
     )
+
+
+def retry_transient_tool_error(exc: Exception) -> bool:
+    """仅对白名单只读工具的瞬时网络/超时/限流/5xx 错误启用自动重试。"""
+    if isinstance(exc, (TransientToolError, httpx.TimeoutException, httpx.NetworkError, TimeoutError, ConnectionError)):
+        return True
+    if isinstance(exc, httpx.HTTPStatusError):
+        status_code = getattr(exc.response, "status_code", None)
+        return status_code in TRANSIENT_HTTP_STATUS_CODES
+    return False
 
 
 def execution_error_code(exc: Exception) -> str:

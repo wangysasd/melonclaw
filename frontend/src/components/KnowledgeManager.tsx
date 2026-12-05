@@ -5,6 +5,7 @@ import { useSession } from "../state/session";
 import { KnowledgeSearchTest } from "./KnowledgeSearchTest";
 import { KnowledgeDocuments } from "./KnowledgeDocuments";
 import { WorkspaceHeader } from "./WorkspaceHeader";
+import { ResponsiveManagementTable } from "./ResponsiveManagementTable";
 import { Icon } from "./Icon";
 import { confirmModal, deleteConfirmation } from "./deleteConfirmation";
 import "../styles/knowledge.css";
@@ -185,14 +186,14 @@ export function KnowledgeManager({ onClose }: { onClose: () => void }) {
     <section className="knowledge-content">
         <div className="skill-resource-actions">
           <Input className="skill-search" allowClear aria-label="搜索知识库" placeholder="搜索知识库" prefix={<Icon name="search" size={14} />} value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} />
-          <Space>
+          <Space className="knowledge-toolbar-controls" wrap>
             {systemAdmin ? <Select className="knowledge-status-filter" aria-label="知识库状态" value={listing} options={[{ value: "active", label: "使用中" }, { value: "suspended", label: "已停用" }]} onChange={(value: "active" | "suspended") => { setListing(value); setPage(1); setDetail(null); setMemberBase(null); }} /> : null}
             <Button type="primary" onClick={() => void openEditor("new")}>创建知识库</Button>
             <Button aria-label="刷新知识库" icon={<Icon name="refresh-cw" size={16} />} onClick={refresh} />
           </Space>
         </div>
         {error ? <Alert type="error" showIcon title={error} /> : null}
-        {suspended ? <Table<KnowledgeModerationBase> tableLayout="fixed" rowKey="id" loading={loading} dataSource={suspendedRows} scroll={{ x: 1100 }} pagination={{ current: page, total, pageSize: 20, showSizeChanger: false, onChange: setPage }} locale={{ emptyText: <Empty description="暂无已停用的知识库" /> }} columns={[
+        {suspended ? <ResponsiveManagementTable<KnowledgeModerationBase> tableLayout="fixed" rowKey="id" loading={loading} dataSource={suspendedRows} scroll={{ x: 1100 }} pagination={{ current: page, total, pageSize: 20, showSizeChanger: false, onChange: setPage }} locale={{ emptyText: <Empty description="暂无已停用的知识库" /> }} columns={[
           { title: "知识库", dataIndex: "name", width: "calc((100% - 760px) * 0.7)" },
           { title: "描述", dataIndex: "description", ellipsis: { showTitle: false }, render: (description: string) => description ? <Tooltip title={description} placement="topLeft"><span className="knowledge-description">{description}</span></Tooltip> : null },
           { title: "所有者", dataIndex: "owner_name_zh", width: 140, render: (_, base) => `${base.owner_name_zh}（${base.owner_user_id}）` },
@@ -202,7 +203,7 @@ export function KnowledgeManager({ onClose }: { onClose: () => void }) {
             <Button className="action-secondary" onClick={() => runDisposition(base, "delete")}>删除知识库</Button>
             <Button className="action-secondary" onClick={() => void openHistory(base.id).catch((e: unknown) => message.error(e instanceof Error ? e.message : "读取失败"))}>操作记录</Button>
           </Space> },
-        ]} /> : <Table tableLayout="fixed" rowKey="id" loading={loading} dataSource={rows} scroll={{ x: 1000 }} pagination={{ current: page, total, pageSize: 20, showSizeChanger: false, onChange: setPage }} locale={{ emptyText: <Empty description="暂无可访问的知识库" /> }} columns={[
+        ]} /> : <ResponsiveManagementTable<KnowledgeBase> tableLayout="fixed" rowKey="id" loading={loading} dataSource={rows} scroll={{ x: 1000 }} pagination={{ current: page, total, pageSize: 20, showSizeChanger: false, onChange: setPage }} locale={{ emptyText: <Empty description="暂无可访问的知识库" /> }} columns={[
           { title: "知识库", dataIndex: "name", width: "calc((100% - 752px) * 0.7)", render: (_, base) => <Button type="link" onClick={() => void openDocuments(base.id)}>{base.name}</Button> },
           { title: "描述", dataIndex: "description", ellipsis: { showTitle: false }, render: (description: string) => description ? <Tooltip title={description} placement="topLeft" styles={{ container: { fontSize: "var(--text-md)", whiteSpace: "pre-wrap", overflowWrap: "anywhere" } }}><span className="knowledge-description">{description}</span></Tooltip> : null },
           { title: "共享", dataIndex: "share_scope", width: 88, render: (value: KnowledgeShareScope) => <Tag className="knowledge-meta-tag" color={scopeColors[value]}>{shareScopeNames[value]}</Tag> },

@@ -17,6 +17,7 @@ from langchain_core.runnables.config import merge_configs
 from langgraph.stream import CustomTransformer
 
 from melonclaw.core.model_usage import ModelUsageCallback
+from melonclaw.core.run_control import accepts_control_kwarg, track_run_control
 from melonclaw.output.assistant_steps import AssistantStepAccumulator
 from melonclaw.output.content import content_to_text
 from melonclaw.output.formatting import (
@@ -423,6 +424,7 @@ async def _iter_v3_research_events(
     run_id: str | None = None,
     assistant_steps: list[dict[str, Any]] | None = None,
     projector: AssistantStepAccumulator | None = None,
+    run_control: Any | None = None,
 ) -> AsyncIterator[dict[str, Any]]:
     """使用 Deep Agents/LangGraph v3 投影并发消费根 Agent 与子 Agent。"""
 
@@ -431,53 +433,57 @@ async def _iter_v3_research_events(
     if getattr(agent, "melonclaw_usage_enabled", False):
         callback = ModelUsageCallback(queue.put_nowait, model_id=getattr(context, "model_id", ""))
         config = merge_configs(config, {"callbacks": [callback]})
-    stream_kwargs: dict[str, Any] = {
-        "config": config, "version": "v3", "transformers": [CustomTransformer],
-    }
-    if context is not None:
-        stream_kwargs["context"] = context
-    stream_result = agent.astream_events(agent_input, **stream_kwargs)
-    stream = await stream_result if inspect.isawaitable(stream_result) else stream_result
+    with track_run_control(run_control) as active_control:
+        stream_kwargs: dict[str, Any] = {
+            "config": config, "version": "v3", "transformers": [CustomTransformer],
+        }
+        if context is not None:
+            stream_kwargs["context"] = context
+        if accepts_control_kwarg(agent.astream_events):
+            stream_kwargs["control"] = active_control
+        stream_result = agent.astream_events(agent_input, **stream_kwargs)
+        stream = await stream_result if inspect.isawaitable(stream_result) else stream_result
 
-    if projector is None:
-        projector = AssistantStepAccumulator(
-            message_id=assistant_message_id or "assistant",
-            run_id=run_id or assistant_message_id or "run",
-            steps=assistant_steps,
-        )
-    root_tasks = [
-        asyncio.create_task(_consume_messages(stream, None, queue, projector)),
-        asyncio.create_task(_consume_tool_calls(stream, None, queue, projector)),
-        asyncio.create_task(_consume_subagents(stream, queue)),
-        asyncio.create_task(_consume_run_phases(stream, queue)),
-    ]
+        if projector is None:
+            projector = AssistantStepAccumulator(
+                message_id=assistant_message_id or "assistant",
+                run_id=run_id or assistant_message_id or "run",
+                steps=assistant_steps,
+            )
+        root_tasks = [
+            asyncio.create_task(_consume_messages(stream, None, queue, projector)),
+            asyncio.create_task(_consume_tool_calls(stream, None, queue, projector)),
+            asyncio.create_task(_consume_subagents(stream, queue)),
+            asyncio.create_task(_consume_run_phases(stream, queue)),
+        ]
 
-    async def supervise() -> None:
+        async def supervise() -> None:
+            try:
+                results = await asyncio.gather(*root_tasks, return_exceptions=True)
+                errors = [result for result in results if isinstance(result, BaseException)]
+                if errors:
+                    await queue.put(errors[0])
+            finally:
+                for task in root_tasks:
+                    if not task.done():
+                        task.cancel()
+                await asyncio.gather(*root_tasks, return_exceptions=True)
+                await queue.put(end_marker)
+
+        supervisor = asyncio.create_task(supervise())
         try:
-            results = await asyncio.gather(*root_tasks, return_exceptions=True)
-            errors = [result for result in results if isinstance(result, BaseException)]
-            if errors:
-                await queue.put(errors[0])
+            while True:
+                item = await queue.get()
+                if item is end_marker:
+                    break
+                if isinstance(item, BaseException):
+                    raise item
+                yield item
+            await supervisor
         finally:
-            for task in root_tasks:
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(*root_tasks, return_exceptions=True)
-            await queue.put(end_marker)
-
-    supervisor = asyncio.create_task(supervise())
-    try:
-        while True:
-            item = await queue.get()
-            if item is end_marker:
-                break
-            if isinstance(item, BaseException):
-                raise item
-            yield item
-        await supervisor
-    finally:
-        if not supervisor.done():
-            supervisor.cancel()
+            if not supervisor.done():
+                supervisor.cancel()
+                await asyncio.gather(supervisor, return_exceptions=True)
         await asyncio.gather(supervisor, return_exceptions=True)
         abort = getattr(stream, "abort", None)
         if abort is not None:

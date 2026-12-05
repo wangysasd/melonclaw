@@ -184,11 +184,18 @@ class Settings:
     agent_output_reserve: int = 4096
     agent_summary_trigger_ratio: float = 0.8
     agent_summary_keep_tokens: int = 4096
+    agent_context_editing_enabled: bool = True
+    agent_context_editing_trigger_ratio: float = 0.55
+    agent_context_editing_keep: int = 3
+    agent_compact_tool_enabled: bool = True
     agent_model_call_limit: int = 1000
     agent_tool_call_limit: int = 5000
     agent_retry_max_retries: int = 2
     agent_retry_initial_delay: int = 1
     agent_retry_max_delay: int = 10
+    agent_tool_retry_max_retries: int = 2
+    agent_tool_retry_initial_delay: int = 1
+    agent_tool_retry_max_delay: int = 5
     agent_usage_enabled: bool = True
     agent_todo_enabled: bool = True
     agent_cache_entries: int = 32
@@ -242,10 +249,23 @@ class Settings:
             raise ValueError("任务调度参数必须为正数。")
         if not 0 < self.agent_summary_trigger_ratio < 1:
             raise ValueError("摘要触发比例必须大于 0 且小于 1。")
+        if not 0 < self.agent_context_editing_trigger_ratio < 1:
+            raise ValueError("上下文清理触发比例必须大于 0 且小于 1。")
+        if (
+            self.agent_context_editing_enabled
+            and self.agent_context_editing_trigger_ratio >= self.agent_summary_trigger_ratio
+        ):
+            raise ValueError("上下文清理触发比例必须小于摘要触发比例。")
+        if self.agent_context_editing_keep < 0:
+            raise ValueError("上下文清理保留的工具结果数量不能为负数。")
         if self.agent_output_reserve <= 0 or self.agent_summary_keep_tokens <= 0:
             raise ValueError("输出预留和摘要保留 token 必须大于 0。")
         if self.agent_retry_max_delay < self.agent_retry_initial_delay:
             raise ValueError("最大重试间隔不能小于初始间隔。")
+        if self.agent_tool_retry_max_retries < 0 or self.agent_tool_retry_initial_delay < 0:
+            raise ValueError("工具重试次数与初始间隔不能为负数。")
+        if self.agent_tool_retry_max_delay < self.agent_tool_retry_initial_delay:
+            raise ValueError("工具最大重试间隔不能小于初始间隔。")
         if min(self.task_execution_timeout_seconds, self.task_result_max_chars) < 1:
             raise ValueError("任务时限和结果上限必须为正数。")
         if (
@@ -266,6 +286,14 @@ class Settings:
             raise ValueError("模型上下文窗口不足以容纳压缩阈值与输出预留，请调整模型窗口或摘要比例。")
         if self.agent_summary_keep_tokens >= trigger:
             raise ValueError("摘要保留 token 必须小于当前模型的触发阈值。")
+        return trigger
+
+    def context_editing_trigger_tokens(self, context_window: int) -> int:
+        """按数据库模型窗口计算旧工具结果清理阈值，并确保低于整段摘要阈值。"""
+        summary_trigger = self.summary_trigger_tokens(context_window)
+        trigger = int(context_window * self.agent_context_editing_trigger_ratio)
+        if trigger < 1 or trigger >= summary_trigger:
+            raise ValueError("上下文清理触发阈值必须大于 0 且小于当前模型的摘要触发阈值。")
         return trigger
 
     @property
@@ -419,11 +447,18 @@ def load_settings() -> Settings:
         agent_output_reserve=_int_setting("MELONCLAW_AGENT_OUTPUT_RESERVE", 4096),
         agent_summary_trigger_ratio=_ratio_setting("MELONCLAW_AGENT_SUMMARY_TRIGGER_RATIO", 0.8),
         agent_summary_keep_tokens=_int_setting("MELONCLAW_AGENT_SUMMARY_KEEP_TOKENS", 4096),
+        agent_context_editing_enabled=_bool_setting("MELONCLAW_AGENT_CONTEXT_EDITING_ENABLED", True),
+        agent_context_editing_trigger_ratio=_ratio_setting("MELONCLAW_AGENT_CONTEXT_EDITING_TRIGGER_RATIO", 0.55),
+        agent_context_editing_keep=_int_setting("MELONCLAW_AGENT_CONTEXT_EDITING_KEEP", 3, minimum=0),
+        agent_compact_tool_enabled=_bool_setting("MELONCLAW_AGENT_COMPACT_TOOL_ENABLED", True),
         agent_model_call_limit=_int_setting("MELONCLAW_AGENT_MODEL_CALL_LIMIT", 1000),
         agent_tool_call_limit=_int_setting("MELONCLAW_AGENT_TOOL_CALL_LIMIT", 5000),
         agent_retry_max_retries=_int_setting("MELONCLAW_AGENT_RETRY_MAX_RETRIES", 2, minimum=0),
         agent_retry_initial_delay=_int_setting("MELONCLAW_AGENT_RETRY_INITIAL_DELAY", 1, minimum=0),
         agent_retry_max_delay=_int_setting("MELONCLAW_AGENT_RETRY_MAX_DELAY", 10, minimum=0),
+        agent_tool_retry_max_retries=_int_setting("MELONCLAW_AGENT_TOOL_RETRY_MAX_RETRIES", 2, minimum=0),
+        agent_tool_retry_initial_delay=_int_setting("MELONCLAW_AGENT_TOOL_RETRY_INITIAL_DELAY", 1, minimum=0),
+        agent_tool_retry_max_delay=_int_setting("MELONCLAW_AGENT_TOOL_RETRY_MAX_DELAY", 5, minimum=0),
         agent_usage_enabled=_bool_setting("MELONCLAW_AGENT_USAGE_ENABLED", True),
         agent_todo_enabled=_bool_setting("MELONCLAW_AGENT_TODO_ENABLED", True),
         agent_cache_entries=_int_setting("MELONCLAW_AGENT_CACHE_ENTRIES", 32),

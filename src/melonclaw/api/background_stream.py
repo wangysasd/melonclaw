@@ -4,11 +4,19 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 
+from melonclaw.core.run_control import request_drain_all
+
 _tasks: set[asyncio.Task] = set()
 
 
-async def close_stream_tasks():
+async def close_stream_tasks(drain_timeout: float = 5.0):
     tasks = list(_tasks)
+    if not tasks:
+        return
+    drained = request_drain_all("shutdown")
+    if drained and drain_timeout > 0:
+        _, pending = await asyncio.wait(tasks, timeout=drain_timeout)
+        tasks = list(pending)
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks, return_exceptions=True)

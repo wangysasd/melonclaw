@@ -42,3 +42,75 @@
     height: calc(100dvh - 2 * var(--space-1));
   }
 }
+
+@media (max-width: 640px) {
+  .responsive-management-table .ant-table { background: transparent; box-shadow: none; overflow: visible; }
+  .responsive-management-table .ant-table-content { overflow: visible !important; }
+  /* Ant Design gives horizontally scrollable tables an inline desktop width. */
+  .responsive-management-table .ant-table-content > table {
+    display: block;
+    width: 100% !important;
+  }
+  .responsive-management-table colgroup,
+  .responsive-management-table .ant-table-measure-row { display: none; }
+  .responsive-management-table .ant-table-thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .responsive-management-table .ant-table-tbody {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+  .responsive-management-table .ant-table-tbody > tr.ant-table-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-2) var(--space-3);
+    height: auto;
+    padding: var(--space-3);
+    border-radius: var(--radius-card);
+    background: var(--panel);
+    box-shadow: var(--table-shadow);
+  }
+  .responsive-management-table.ant-table-wrapper .ant-table .ant-table-tbody > tr.ant-table-row > td {
+    display: block;
+    position: static !important;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    white-space: normal;
+    overflow: visible;
+    overflow-wrap: anywhere;
+  }
+  .responsive-management-table .ant-table-tbody > tr.ant-table-row > td::before {
+    content: attr(data-field-label);
+    display: block;
+    margin-bottom: var(--space-1);
+    color: var(--muted);
+    font-size: var(--text-xs);
+    line-height: var(--line-height-sm);
+  }
+  .responsive-management-table .ant-table-tbody > tr.ant-table-row > td::after { display: none; }
+  .responsive-management-table .ant-table-tbody > tr.ant-table-row > td:first-child,
+  .responsive-management-table .ant-table-tbody > tr.ant-table-row > td.knowledge-actions-cell,
+  .responsive-management-table .ant-table-tbody > tr.ant-table-row > td.table-actions-cell { grid-column: 1 / -1; }
+  .responsive-management-table .ant-table-tbody > tr.ant-table-row > td .ant-space { flex-wrap: wrap; }
+  .responsive-management-table .ant-table-tbody > tr.ant-table-row > td .ant-btn-link,
+  .responsive-management-table .ant-table-tbody > tr.ant-table-row > td .knowledge-description {
+    height: auto;
+    max-width: 100%;
+    white-space: normal;
+    text-align: start;
+    overflow-wrap: anywhere;
+  }
+  .responsive-management-table .task-run-link > span,
+  .responsive-management-table.task-list .task-run-link,
+  .responsive-management-table.task-list .task-run-static,
+  .responsive-management-table.task-list .task-time { flex-wrap: wrap; white-space: normal; }
+  .responsive-management-table .ant-table-placeholder,
+  .responsive-management-table .ant-table-placeholder > td { display: block; }
+}

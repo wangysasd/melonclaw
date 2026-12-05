@@ -9,6 +9,7 @@ from time import perf_counter
 from typing import Any
 from uuid import UUID, uuid4
 
+from langgraph.errors import GraphDrained
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from melonclaw.core.agent import AgentContext
@@ -806,7 +807,8 @@ class ExecutionService:
             }
             yield {"type": "done", "message_id": saved["id"]}
             finished = True
-        except asyncio.CancelledError:
+        except (asyncio.CancelledError, GraphDrained) as exc:
+            drained = isinstance(exc, GraphDrained)
             if execution.environment_operation_id:
                 await cleanup_environment_operation(storage, execution.environment_operation_id, execution.user_id, execution.conversation_id)
             trace.close()
@@ -820,13 +822,14 @@ class ExecutionService:
                 execution,
                 expected_status=self._expected_assistant_status(execution),
                 status="cancelled",
-                error_code="request_cancelled",
+                error_code="server_shutdown" if drained else "request_cancelled",
                 display_metadata=display_events,
                 timings=trace.timings,
                 assistant_steps=transcript.terminal_snapshot(status="cancelled"),
                 execution_duration_ms=elapsed_duration_ms(),
             )
-            raise
+            if not drained:
+                raise
         except Exception as exc:  # noqa: BLE001 - 保存失败状态后发送安全错误
             trace.close()
             error_code = execution_error_code(exc)

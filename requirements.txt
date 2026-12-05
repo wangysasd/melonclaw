@@ -80,7 +80,7 @@ beartype==0.22.9
     # via py-key-value-aio
 bracex==3.0.1
     # via wcmatch
-bsdiff4==1.2.6
+bsdiff4==1.4.4
     # via langchain-quickjs
 cachetools==7.1.7
     # via py-key-value-aio
@@ -116,7 +116,7 @@ cyclopts==4.22.5
     # via fastmcp-slim
 darabonba-core==1.0.11
     # via alibabacloud-tea-openapi
-deepagents==0.7.43
+deepagents==0.7.44
     # via
     #   langchain-quickjs
     #   melonclaw
@@ -270,13 +270,13 @@ langchain-protocol==0.0.22
     # via
     #   langchain-core
     #   langgraph-sdk
-langchain-quickjs==0.3.5
+langchain-quickjs==0.4.0
     # via melonclaw
 langchain-text-splitters==1.1.3
     # via melonclaw
 langfuse==5.0.2
     # via melonclaw
-langgraph==1.2.24
+langgraph==1.2.25
     # via
     #   deepagents
     #   langchain
@@ -476,7 +476,7 @@ pyyaml==6.0.3
     #   jsonschema-path
     #   langchain-core
     #   melonclaw
-quickjs-rs==0.2.5
+quickjs-rs==0.3.0
     # via langchain-quickjs
 referencing==0.37.0
     # via

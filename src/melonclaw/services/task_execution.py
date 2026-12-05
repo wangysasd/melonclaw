@@ -8,9 +8,11 @@ from typing import Any
 from uuid import UUID
 
 from langchain_core.messages import AIMessage, HumanMessage
+from langgraph.errors import GraphDrained
 
 from melonclaw.core.agent import AgentContext
 from melonclaw.core.config import Settings
+from melonclaw.core.run_control import accepts_control_kwarg, track_run_control
 from melonclaw.core.task_policy import TaskExecutionError, TaskRunControl
 from melonclaw.core.task_snapshot import task_thread_id
 from melonclaw.core.tracing import trace_config
@@ -91,24 +93,37 @@ async def execute_task_agent(
     status, code, error = "succeeded", None, None
     try:
         control.check()
-        async with asyncio.timeout(settings.task_execution_timeout_seconds):
-            async for namespace, update in agent.astream(
-                {"messages": [HumanMessage(content=instruction.strip())]},
-                config,
-                context=context,
-                stream_mode="updates",
-                subgraphs=True,
-            ):
-                control.check()
-                progress.consume(namespace, update)
-            # 检查真实 checkpoint 状态；未知类型的中断也不视为成功。
-            state = await agent.aget_state(config)
-            if state.interrupts or state.next:
-                raise TaskExecutionError(
-                    "interaction_required", "任务需要人工交互，无法无人值守完成。"
-                )
-            if not progress.complete_answer or not progress.text.strip():
-                raise TaskExecutionError("empty_result", "任务未生成可用文字结果。")
+        stream_kwargs: dict[str, Any] = {
+            "context": context,
+            "stream_mode": "updates",
+            "subgraphs": True,
+        }
+        if accepts_control_kwarg(agent.astream):
+            stream_kwargs["control"] = control.graph_control
+        with track_run_control(control.graph_control):
+            async with asyncio.timeout(settings.task_execution_timeout_seconds):
+                async for namespace, update in agent.astream(
+                    {"messages": [HumanMessage(content=instruction.strip())]},
+                    config,
+                    **stream_kwargs,
+                ):
+                    control.check()
+                    progress.consume(namespace, update)
+                # 检查真实 checkpoint 状态；未知类型的中断也不视为成功。
+                state = await agent.aget_state(config)
+                if state.interrupts or state.next:
+                    raise TaskExecutionError(
+                        "interaction_required", "任务需要人工交互，无法无人值守完成。"
+                    )
+                if not progress.complete_answer or not progress.text.strip():
+                    raise TaskExecutionError("empty_result", "任务未生成可用文字结果。")
+    except GraphDrained:
+        control.stop()
+        status, code, error = (
+            "cancelled",
+            "cancelled",
+            "服务正在优雅停服，当前任务已在安全断点保存并停止。",
+        )
     except asyncio.CancelledError:
         control.stop()
         status, code, error = (

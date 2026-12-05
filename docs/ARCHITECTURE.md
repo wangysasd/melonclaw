@@ -141,9 +141,9 @@ Conversation 的主键是 `chat_conversations.id`，表内没有重复的 `conve
 
 ### Agent 运行控制
 
-`core/agent_controls.py` 是主/子 Agent 运行中间件组装入口，配置统一来自 `core/config.py`。模型窗口从 `model_configs.context_window` 进入 ResolvedModel，默认 1,000,000；压缩阈值为当前窗口乘 `.env` 的比例（默认 0.8），主/子 Agent 与上下文观测使用同一窗口。API 和资源管理 UI 支持创建/编辑，配置版本递增使缓存失效。`middleware/summarization.py` 按官方 SummarizationMiddleware 名称替换默认实例，在官方计数前复用工具池的请求过滤；摘要算法、offload 和溢出恢复仍由官方实现负责。官方 ModelRetryMiddleware、ModelCallLimitMiddleware、ToolCallLimitMiddleware 和 TodoListMiddleware 分别负责瞬时重试、调用限额和任务清单。Todo 关闭时由 `middleware/todo.py` 显式替换默认 Todo 插槽，不注入工具或提示词，并清空旧清单；主/子 Agent 均覆盖模型 profile 的自动注入。`middleware/task_budget.py` 用私有状态把官方 thread 计数按业务用户消息分段，审批恢复不重置。供应商 SDK 重试关闭，模型边界保留 ContextOverflowError 并禁止已输出流的重放。
+`core/agent_controls.py` 是主/子 Agent 运行中间件组装入口，配置统一来自 `core/config.py`。模型窗口从 `model_configs.context_window` 进入 ResolvedModel，默认 1,000,000；压缩阈值为当前窗口乘 `.env` 的比例（默认 0.8），主/子 Agent 与上下文观测使用同一窗口。API 和资源管理 UI 支持创建/编辑，配置版本递增使缓存失效。`middleware/summarization.py` 按官方 SummarizationMiddleware 名称替换默认实例，在官方计数前复用工具池的请求过滤，并可选经官方 `ContextEditingMiddleware`（`ClearToolUsesEdit`）在请求副本上先行清理早期工具输出；摘要算法、offload 和溢出恢复仍由官方实现负责。普通聊天主 Agent 按配置挂载 `SummarizationToolMiddleware` 提供 `compact_conversation` 主动压缩工具（免逐次审批、不进 PTC，子 Agent 与无人值守任务不挂载）。官方 ModelRetryMiddleware、ToolRetryMiddleware、ToolErrorMiddleware、ModelCallLimitMiddleware、ToolCallLimitMiddleware 和 TodoListMiddleware 分别负责模型瞬时重试、只读联网工具瞬时重试、可恢复工具异常脱敏收敛、调用限额和任务清单。Todo 关闭时由 `middleware/todo.py` 显式替换默认 Todo 插槽，不注入工具或提示词，并清空旧清单；主/子 Agent 均覆盖模型 profile 的自动注入。`middleware/task_budget.py` 用私有状态把官方 thread 计数按业务用户消息分段，审批恢复不重置。供应商 SDK 重试关闭，模型边界保留 ContextOverflowError 并禁止已输出流的重放。
 
-`middleware/usage_observation.py` 估算模型出站上下文；`core/model_usage.py` 以每次执行独立 callback 采集包括内部调用的 token 用量。`output/events.py` 负责安全事件输出，`services/execution_trace.py` 负责按调用 ID 合并并沿既有 display_metadata 持久化。没有新增表或业务数据旁路。详见 [运行控制设计](design-docs/agent-runtime-controls.md)。
+`middleware/usage_observation.py` 估算模型出站上下文；`core/model_usage.py` 以每次执行独立 callback 采集包括内部调用的 token 用量。`output/events.py` 负责安全事件输出，`services/execution_trace.py` 负责按调用 ID 合并并沿既有 display_metadata 持久化。没有新增表或业务数据旁路。活跃图执行通过 `core/run_control.py` 登记 `langgraph.runtime.RunControl`，服务停服时优先通知协作式排空（在 superstep 边界保存 Checkpoint 后抛出 `GraphDrained` 并按取消态收尾，超时再兜底取消）；`core/tracing.py` 在启用监控时同步注册框架级 `TracePolicy`（关闭正文采集时用 `omit_payload`，开启时复用 `redact_data` 在中间件源头脱敏）。详见 [运行控制设计](design-docs/agent-runtime-controls.md)。
 
 ## 5. 关键取舍与历史教训
 
@@ -307,7 +307,7 @@ ChatRuntime.task_configuration_provider 注入 services/task_configuration.py，
 
 `services/environment.py` 为环境资源的权限与合并入口，`repository/environment.py` 管理持久化及原子审批；业务值只由数据库解析后显式传入 Backend，不修改进程环境。管理列表在服务层生成 masked_value 脱敏预览，仅超过 8 字符显示前后各 4 字符，短值全部遮盖，完整值不返回浏览器。`services/environment_chat.py` 在消息持久化／模型／监控之前提取敏感值，工具只携带消息绑定的引用；聊天确认进入 HITL，不进入子 Agent/PTC。两张新增表通过 `20261017_environment` 保留数据升级。系统基础环境和禁止注入规则集中在 `core/defaults.py`，旧默认凭据名单与部署白名单透传已删除。
 
-`repository/resource_versions.py` 为显式资源写入口提供单进程提交—发布协议；共享全局版本，个人用户版本。取消保护事务完成并同步发布，发布失败阻止缓存读取。runtime 六因子键为工作区、租户、模型选择、能力、全局版本、用户版本；预热命中不进行资源检查 IO，未命中才解析模型和资源。构建前后核对版本、有界重试，保留 LRU、构建锁；仅存在 MCP 临时连接失败时不缓存 Agent，确定性配置错误仍允许缓存。未命中时经 `services/mcp_tool_cache.py` 跨会话复用相同配置与全局版本的 MCP 工具发现结果（成功 10 分钟、临时失败 30 秒，同键单次发现），并在 `api/lifespan.py` 启动后后台预热共享 MCP。QuickJS 解释器通过 `LazyCodeInterpreterMiddleware` 按需启动，未调用 `eval` 不写入堆快照；不可变 Skill 快照在实例内缓存元数据。仅单进程，离线 SQL／文件变更须重启。
+`repository/resource_versions.py` 为显式资源写入口提供单进程提交—发布协议；共享全局版本，个人用户版本。取消保护事务完成并同步发布，发布失败阻止缓存读取。runtime 六因子键为工作区、租户、模型选择、能力、全局版本、用户版本；预热命中不进行资源检查 IO，未命中才解析模型和资源。构建前后核对版本、有界重试，保留 LRU、构建锁；仅存在 MCP 临时连接失败时不缓存 Agent，确定性配置错误仍允许缓存。未命中时经 `services/mcp_tool_cache.py` 跨会话复用相同配置与全局版本的 MCP 工具发现结果（成功 10 分钟、临时失败 30 秒，同键单次发现），并在 `api/lifespan.py` 启动后后台预热共享 MCP。QuickJS 解释器使用 `langchain-quickjs>=0.4.0` 原生 `CodeInterpreterMiddleware` 按需启动，未调用 `eval` 不写入堆快照（不启用 `fs` 桥接）；不可变 Skill 快照在实例内缓存元数据。仅单进程，离线 SQL／文件变更须重启。
 
 API 先验签 JWT，再读取当前 active 用户及租户状态。业务请求在共享账户锁内拒绝停用租户，通过后复用该身份上下文。`services/preparation.py` 一次会话／项目归属联查后，在同次新消息、审批／问答准备与过期收尾复用上下文，不跨请求缓存。保留锁、幂等检查及副作用事务校验；两次主要身份／归属读取不代表整个消息只需两次 IO。准备计时覆盖认证依赖。范围、运行步骤与验收见[环境变量与聊天准备](design-docs/environment-and-preparation.md)。
 

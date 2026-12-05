@@ -13,7 +13,7 @@ from langchain.agents.middleware import ModelRetryMiddleware
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain.agents.middleware.tool_call_limit import ToolCallLimitExceededError
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
@@ -27,6 +27,12 @@ from melonclaw.core.config import Settings, load_settings
 class Model(FakeMessagesListChatModel):
     def bind_tools(self, tools, **kwargs):
         return self
+
+
+def _registered_tools(agent) -> set[str]:
+    if 'tools' not in agent.nodes:
+        return set()
+    return set(agent.nodes['tools'].bound.tools_by_name)
 
 
 def controls(**kwargs):
@@ -172,7 +178,7 @@ def test_official_todo_is_optional_and_updates_graph_state():
         assert result['todos'] == [{'content': 'Read data', 'status': 'in_progress'}]
         disabled = controls(agent_todo_enabled=False)
         disabled_agent = create_agent(Model(responses=[AIMessage(content='ready')]), middleware=disabled)
-        assert 'tools' not in disabled_agent.nodes
+        assert _registered_tools(disabled_agent) == set()
     asyncio.run(run())
 
 
@@ -181,7 +187,366 @@ def test_different_model_windows_compute_independent_thresholds():
     assert settings.summary_trigger_tokens(1_000_000) == 800_000
     assert settings.summary_trigger_tokens(128_000) == 102_400
     assert settings.summary_trigger_tokens(32_768) == 26_214
+    assert settings.context_editing_trigger_tokens(1_000_000) == 550_000
+    assert settings.context_editing_trigger_tokens(128_000) == 70_400
     with pytest.raises(ValueError, match='输出预留'):
         settings.summary_trigger_tokens(4096)
     with pytest.raises(ValueError, match='保留'):
         Settings(workspace_root=Path('/tmp'), agent_summary_keep_tokens=900_000).summary_trigger_tokens(1_000_000)
+    with pytest.raises(ValueError, match='清理触发比例'):
+        Settings(
+            workspace_root=Path('/tmp'),
+            agent_context_editing_trigger_ratio=0.8,
+            agent_summary_trigger_ratio=0.8,
+        )
+    with pytest.raises(ValueError, match='负数'):
+        Settings(workspace_root=Path('/tmp'), agent_context_editing_keep=-1)
+
+
+def test_context_editing_clears_old_tool_outputs_before_summary_and_keeps_checkpoint():
+    async def run():
+        seen = []
+
+        class RecordingModel(Model):
+            async def _agenerate(self, messages, **kwargs):
+                seen.append(list(messages))
+                return ChatResult(generations=[ChatGeneration(message=AIMessage(content='ok'))])
+
+        settings = Settings(
+            workspace_root=Path('/tmp'),
+            agent_usage_enabled=False,
+            agent_todo_enabled=False,
+            agent_output_reserve=512,
+            agent_summary_trigger_ratio=0.8,
+            agent_summary_keep_tokens=200,
+            agent_context_editing_enabled=True,
+            agent_context_editing_trigger_ratio=0.1,
+            agent_context_editing_keep=1,
+        )
+        model = RecordingModel(responses=[])
+        mw = build_agent_controls(model, StateBackend(), settings, context_window=10_000)
+        saver = InMemorySaver()
+        agent = create_deep_agent(model=model, middleware=mw, checkpointer=saver)
+        cfg = {'configurable': {'thread_id': 'ctx-edit'}}
+        old_payload = 'old-web-content ' * 400
+        recent_payload = 'recent-web-content ' * 40
+        messages = [
+            HumanMessage(content='start', id='u1'),
+            AIMessage(content='', tool_calls=[{'name': 'find_tools', 'args': {}, 'id': 't_find'}]),
+            ToolMessage(content='loaded: web_fetch', tool_call_id='t_find', name='find_tools'),
+            AIMessage(content='', tool_calls=[{'name': 'web_fetch', 'args': {}, 'id': 't_old'}]),
+            ToolMessage(content=old_payload, tool_call_id='t_old', name='web_fetch'),
+            AIMessage(content='', tool_calls=[{'name': 'web_fetch', 'args': {}, 'id': 't_recent'}]),
+            ToolMessage(content=recent_payload, tool_call_id='t_recent', name='web_fetch'),
+            HumanMessage(content='continue', id='u2'),
+        ]
+        result = await agent.ainvoke({'messages': messages}, cfg)
+        assert result['messages'][-1].content == 'ok'
+        assert len(seen) == 1
+        outbound_tools = {m.tool_call_id: m.content for m in seen[0] if isinstance(m, ToolMessage)}
+        assert outbound_tools['t_find'] == 'loaded: web_fetch'
+        assert outbound_tools['t_old'] == '[cleared]'
+        assert outbound_tools['t_recent'] == recent_payload
+        saved_tools = {
+            m.tool_call_id: m.content
+            for m in (await agent.aget_state(cfg)).values['messages']
+            if isinstance(m, ToolMessage)
+        }
+        assert saved_tools['t_old'] == old_payload
+
+    asyncio.run(run())
+
+
+def test_compact_tool_respects_scope_flag_and_executes():
+    from melonclaw.core.interpreter import INTERPRETER_PTC_TOOLS
+
+    assert 'compact_conversation' not in INTERPRETER_PTC_TOOLS
+
+    async def run():
+        settings = Settings(
+            workspace_root=Path('/tmp'),
+            agent_usage_enabled=False,
+            agent_todo_enabled=False,
+            agent_compact_tool_enabled=True,
+        )
+        default_mw = build_agent_controls(
+            Model(responses=[AIMessage(content='ok')]), StateBackend(), settings,
+        )
+        default_agent = create_agent(Model(responses=[AIMessage(content='ok')]), middleware=default_mw)
+        assert 'compact_conversation' not in _registered_tools(default_agent)
+
+        disabled_settings = Settings(
+            workspace_root=Path('/tmp'),
+            agent_usage_enabled=False,
+            agent_todo_enabled=False,
+            agent_compact_tool_enabled=False,
+        )
+        disabled_mw = build_agent_controls(
+            Model(responses=[AIMessage(content='ok')]),
+            StateBackend(),
+            disabled_settings,
+            allow_compact_tool=True,
+        )
+        disabled_agent = create_agent(Model(responses=[AIMessage(content='ok')]), middleware=disabled_mw)
+        assert 'compact_conversation' not in _registered_tools(disabled_agent)
+
+        model = Model(responses=[
+            AIMessage(content='', tool_calls=[{'name': 'compact_conversation', 'args': {}, 'id': 'c1'}]),
+            AIMessage(content='compacted'),
+        ])
+        enabled_mw = build_agent_controls(
+            model, StateBackend(), settings, allow_compact_tool=True,
+        )
+        agent = create_agent(model, middleware=enabled_mw)
+        result = await agent.ainvoke({'messages': [HumanMessage(content='compact now', id='u1')]})
+        assert result['messages'][-1].content == 'compacted'
+        tool_messages = [m for m in result['messages'] if isinstance(m, ToolMessage)]
+        assert len(tool_messages) == 1 and tool_messages[0].name == 'compact_conversation'
+
+    asyncio.run(run())
+
+
+def test_tool_retry_recovers_transient_error_on_allowlisted_read_only_tool():
+    from melonclaw.core.agent_errors import TransientToolError
+
+    async def run():
+        attempts = []
+
+        @tool("internet_search")
+        def internet_search(query: str) -> str:
+            """Simulated web search."""
+            attempts.append(query)
+            if len(attempts) < 3:
+                raise TransientToolError("网页搜索触发频率限制（QPS 超限），请稍后重试。")
+            return f"results for {query}"
+
+        model = Model(responses=[
+            AIMessage(content='', tool_calls=[{'name': 'internet_search', 'args': {'query': 'melon'}, 'id': 's1'}]),
+            AIMessage(content='found'),
+        ])
+        mw = controls(
+            agent_todo_enabled=False,
+            agent_tool_retry_max_retries=2,
+            agent_tool_retry_initial_delay=0,
+            agent_tool_retry_max_delay=0,
+        )
+        agent = create_agent(model, tools=[internet_search], middleware=mw)
+        result = await agent.ainvoke({'messages': [HumanMessage(content='search', id='u1')]})
+        assert result['messages'][-1].content == 'found'
+        assert len(attempts) == 3
+        tool_msgs = [m for m in result['messages'] if isinstance(m, ToolMessage)]
+        assert len(tool_msgs) == 1 and tool_msgs[0].content == 'results for melon'
+
+    asyncio.run(run())
+
+
+def test_tool_retry_skips_non_transient_and_non_allowlisted_tools():
+    async def run():
+        fetch_attempts = []
+        write_attempts = []
+
+        @tool("web_fetch")
+        def web_fetch(url: str) -> str:
+            """Simulated web fetch."""
+            fetch_attempts.append(url)
+            raise RuntimeError("无法获取该网页的可用正文内容（网页不可达、被站点策略拦截或无正文）。")
+
+        @tool("write_record")
+        def write_record(value: str) -> str:
+            """Simulated mutating tool."""
+            write_attempts.append(value)
+            raise httpx.ConnectTimeout("timed out")
+
+        model = Model(responses=[
+            AIMessage(content='', tool_calls=[{'name': 'web_fetch', 'args': {'url': 'https://example.com'}, 'id': 'f1'}]),
+            AIMessage(content='', tool_calls=[{'name': 'write_record', 'args': {'value': 'v'}, 'id': 'w1'}]),
+            AIMessage(content='graceful fallback'),
+        ])
+        mw = controls(
+            agent_todo_enabled=False,
+            agent_tool_retry_max_retries=2,
+            agent_tool_retry_initial_delay=0,
+            agent_tool_retry_max_delay=0,
+        )
+        agent = create_agent(model, tools=[web_fetch, write_record], middleware=mw)
+        result = await agent.ainvoke({'messages': [HumanMessage(content='run', id='u1')]})
+        assert result['messages'][-1].content == 'graceful fallback'
+        assert len(fetch_attempts) == 1
+        assert len(write_attempts) == 1
+        tool_msgs = {m.tool_call_id: m for m in result['messages'] if isinstance(m, ToolMessage)}
+        assert tool_msgs['f1'].status == 'error' and '无法获取该网页' in tool_msgs['f1'].content
+        assert tool_msgs['w1'].status == 'error' and '超时' in tool_msgs['w1'].content
+
+    asyncio.run(run())
+
+
+def test_tool_error_middleware_sanitizes_paths_and_propagates_hard_errors():
+    from langchain_core.tools import ToolException
+
+    from melonclaw.core.task_policy import TaskExecutionError
+
+    with pytest.raises(ValueError, match='工具最大重试间隔'):
+        Settings(workspace_root=Path('/tmp'), agent_tool_retry_initial_delay=5, agent_tool_retry_max_delay=1)
+
+    async def run():
+        @tool("leaky_tool")
+        def leaky_tool() -> str:
+            """Raises a ToolException containing a host path."""
+            raise ToolException("failed reading /Users/alice/secret.env")
+
+        @tool("hard_stop_tool")
+        def hard_stop_tool() -> str:
+            """Raises a TaskExecutionError that must propagate."""
+            raise TaskExecutionError("budget_exceeded", "stop")
+
+        mw = controls(
+            agent_todo_enabled=False,
+            agent_tool_retry_max_retries=0,
+            agent_tool_retry_initial_delay=0,
+            agent_tool_retry_max_delay=0,
+        )
+        agent1 = create_agent(
+            Model(responses=[
+                AIMessage(content='', tool_calls=[{'name': 'leaky_tool', 'args': {}, 'id': 'l1'}]),
+                AIMessage(content='handled'),
+            ]),
+            tools=[leaky_tool],
+            middleware=mw,
+        )
+        res1 = await agent1.ainvoke({'messages': [HumanMessage(content='leak', id='u1')]})
+        assert res1['messages'][-1].content == 'handled'
+        err_msg = next(m for m in res1['messages'] if isinstance(m, ToolMessage))
+        assert err_msg.status == 'error'
+        assert '/Users/alice' not in err_msg.content
+
+        agent2 = create_agent(
+            Model(responses=[
+                AIMessage(content='', tool_calls=[{'name': 'hard_stop_tool', 'args': {}, 'id': 'h1'}]),
+            ]),
+            tools=[hard_stop_tool],
+            middleware=mw,
+        )
+        with pytest.raises(TaskExecutionError):
+            await agent2.ainvoke({'messages': [HumanMessage(content='stop', id='u2')]})
+
+    asyncio.run(run())
+
+
+def test_run_control_drains_real_graph_and_preserves_checkpoint():
+    from langgraph.errors import GraphDrained
+
+    from melonclaw.core.run_control import request_drain_all
+    from melonclaw.output.events import iter_research_events
+
+    async def run():
+        @tool("trigger_drain")
+        def trigger_drain() -> str:
+            """Triggers cooperative shutdown drain during tool step."""
+            assert request_drain_all("shutdown") >= 1
+            return "tool finished cleanly"
+
+        model = Model(responses=[
+            AIMessage(content='', tool_calls=[{'name': 'trigger_drain', 'args': {}, 'id': 'd1'}]),
+            AIMessage(content='should not run after drain'),
+        ])
+        saver = InMemorySaver()
+        agent = create_agent(model, tools=[trigger_drain], checkpointer=saver)
+        cfg = {'configurable': {'thread_id': 'drain-test'}}
+        with pytest.raises(GraphDrained):
+            async for _ in iter_research_events(
+                agent, {'messages': [HumanMessage(content='go', id='u1')]}, cfg,
+            ):
+                pass
+        assert request_drain_all("shutdown") == 0
+        state = await agent.aget_state(cfg)
+        tool_msgs = [m for m in state.values['messages'] if isinstance(m, ToolMessage)]
+        assert len(tool_msgs) == 1 and tool_msgs[0].content == 'tool finished cleanly'
+
+    asyncio.run(run())
+
+
+def test_task_run_control_stop_drains_and_maps_graph_drained():
+    from uuid import uuid4
+
+    from langgraph.errors import GraphDrained
+
+    from melonclaw.core.agent import AgentContext
+    from melonclaw.core.task_policy import TaskRunControl
+    from melonclaw.services.task_execution import execute_task_agent
+
+    async def run():
+        ctrl = TaskRunControl(model_limit=5, tool_limit=5)
+        assert not ctrl.graph_control.drain_requested
+
+        class DrainingAgent:
+            async def astream(self, _input, _config, *, control=None, **_kwargs):
+                assert control is ctrl.graph_control
+                ctrl.stop("shutdown")
+                assert ctrl.graph_control.drain_requested
+                raise GraphDrained("shutdown")
+                yield  # pragma: no cover
+
+        outcome = await execute_task_agent(
+            DrainingAgent(),
+            run_id=uuid4(),
+            instruction="check status",
+            context=AgentContext(user_id="u1", tenant_id="t1", tenant_name="default"),
+            control=ctrl,
+            settings=Settings(workspace_root=Path('/tmp')),
+        )
+        assert outcome.status == "cancelled" and outcome.error_code == "cancelled"
+
+    asyncio.run(run())
+
+
+def test_tracing_configures_and_clears_trace_policy(monkeypatch):
+    from langchain.agents.middleware import configure_trace_policy, omit_payload
+
+    from melonclaw.core.tracing import Tracing
+
+    monkeypatch.setattr("melonclaw.core.tracing.configure_langfuse_environment", lambda: None)
+    policy_globals = configure_trace_policy.__globals__
+
+    class DummyLangfuse:
+        def __init__(self, **kwargs):
+            self.kwargs = kwargs
+
+        def shutdown(self):
+            pass
+
+    monkeypatch.setattr("langfuse.Langfuse", DummyLangfuse)
+    monkeypatch.setattr("melonclaw.core.trace_exporter.otlp_exporter", lambda _s: object())
+
+    async def run():
+        s_omit = Settings(
+            workspace_root=Path('/tmp'),
+            langfuse_enabled=True,
+            langfuse_public_key="pk-lf-test-12345678",
+            langfuse_secret_key="sk-lf-test-12345678",
+            langfuse_base_url="https://langfuse.example.com",
+            langfuse_capture_content=False,
+        )
+        t_omit = Tracing(s_omit)
+        assert policy_globals["_DEFAULT_TRACE_POLICY"] is not None
+        assert policy_globals["_DEFAULT_TRACE_POLICY"].process_inputs is omit_payload
+        assert policy_globals["_DEFAULT_TRACE_POLICY"].process_outputs is omit_payload
+        await t_omit.close()
+        assert policy_globals["_DEFAULT_TRACE_POLICY"] is None
+
+        s_redact = Settings(
+            workspace_root=Path('/tmp'),
+            langfuse_enabled=True,
+            langfuse_public_key="pk-lf-test-12345678",
+            langfuse_secret_key="sk-lf-test-12345678",
+            langfuse_base_url="https://langfuse.example.com",
+            langfuse_capture_content=True,
+        )
+        t_redact = Tracing(s_redact)
+        policy = policy_globals["_DEFAULT_TRACE_POLICY"]
+        assert policy is not None and policy.process_inputs is not None
+        redacted = policy.process_inputs({"api_key": "sk-lf-test-12345678", "text": "ok"})
+        assert redacted["api_key"] == "[REDACTED]" and redacted["text"] == "ok"
+        await t_redact.close()
+        assert policy_globals["_DEFAULT_TRACE_POLICY"] is None
+
+    asyncio.run(run())

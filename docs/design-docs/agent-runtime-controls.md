@@ -16,11 +16,18 @@
 | OUTPUT_RESERVE | 4096 | 输入预算之外预留的输出 tokens，同时限制请求输出 |
 | SUMMARY_TRIGGER_RATIO | 0.8 | 触发阈值比例：`model.context_window*ratio` |
 | SUMMARY_KEEP_TOKENS | 4096 | 摘要时保留的近期消息 token 预算 |
+| CONTEXT_EDITING_ENABLED | true | 达到阈值时先清理早期大体积工具输出 |
+| CONTEXT_EDITING_TRIGGER_RATIO | 0.55 | 旧工具输出清理比例（须小于 `SUMMARY_TRIGGER_RATIO`） |
+| CONTEXT_EDITING_KEEP | 3 | 清理时保留最近多少次工具调用的完整输出 |
+| COMPACT_TOOL_ENABLED | true | 向普通聊天主 Agent 暴露 `compact_conversation` 主动压缩工具 |
 | MODEL_CALL_LIMIT | 1000 | 每任务、每个 Agent 的成功模型步骤上限 |
 | TOOL_CALL_LIMIT | 5000 | 每任务、每个 Agent 的工具调用预算 |
 | RETRY_MAX_RETRIES | 2 | 初次请求以外的重试次数 |
 | RETRY_INITIAL_DELAY | 1 | 初始退避秒数 |
 | RETRY_MAX_DELAY | 10 | 最大退避秒数 |
+| TOOL_RETRY_MAX_RETRIES | 2 | 只读联网工具瞬时错误的额外重试次数（0 禁用） |
+| TOOL_RETRY_INITIAL_DELAY | 1 | 工具首次重试等待秒数 |
+| TOOL_RETRY_MAX_DELAY | 5 | 工具最大重试等待秒数 |
 | USAGE_ENABLED | true | 采集模型用量与上下文估算 |
 | TODO_ENABLED | true | 注入官方 write_todos |
 
@@ -30,13 +37,15 @@
 
 2026-10-16 将默认模型/工具预算从 30/100 提高到 1000/5000；已有环境文件需同步显式配置并重启 Web。`core/prompts.py` 的共用取数指引进入普通聊天主/子 Agent 和后台主/子 Agent：同一数据项、同一目标范围首次失败或为空后，核对工具说明与参数最多再尝试一次，仍缺失则说明日期、来源与原因并继续可交付部分；不以更换工具或参数继续试探，鉴权/权限不足直接说明。该指引由模型遵循，不增加程序强制的取数计数器，不改变有副作用工具或模型瞬时错误的重试边界；调用硬上限保持 error 行为。
 
-`core/agent_controls.py` 对主 Agent 和明确配置的通用子 Agent 分别创建官方摘要、调用限额、重试和 Todo 实例。`middleware/summarization.py` 在官方摘要算法前复用 `ToolPoolMiddleware.filter_request`，按 Checkpoint 中的工具池过滤目录；计数只包含当前可见工具，隐藏大目录不会提前触发摘要。该扩展沿用官方名称，原位替换框架默认摘要实例；不叠加第二套，也不靠调整传入列表顺序改变官方插槽位置。可见大工具和长历史仍按阈值压缩。摘要模型打 `nostream` 标签隐藏正文，执行 callback 仍记录用量。
+`core/agent_controls.py` 对主 Agent 和明确配置的通用子 Agent 分别创建官方摘要、调用限额、重试和 Todo 实例。`middleware/summarization.py` 在官方摘要算法前复用 `ToolPoolMiddleware.filter_request`，按 Checkpoint 中的工具池过滤目录，并在启用 `ContextEditingMiddleware`（`ClearToolUsesEdit`）时先在请求副本上折叠超过清理阈值的早期工具输出（保留最近若干次以及 `find_tools`/`write_todos`/`ask_user`/`compact_conversation` 等状态工具，不改写 Checkpoint）；清理后仍超 80% 阈值才触发官方整段摘要。该扩展沿用官方名称，原位替换框架默认摘要实例；不叠加第二套，也不靠调整传入列表顺序改变官方插槽位置。普通聊天主 Agent 在 `COMPACT_TOOL_ENABLED=true` 时额外挂载官方 `SummarizationToolMiddleware` 暴露 `compact_conversation` 主动压缩工具（复用同一摘要与 offload 实例）；子 Agent 与无人值守任务不挂载该工具。摘要模型打 `nostream` 标签隐藏正文，执行 callback 仍记录用量。
 
 Todo 开启时使用官方 TodoListMiddleware；关闭时以 `middleware/todo.py` 的 DisabledTodoMiddleware 按相同名称替换该插槽，避免 Codex 等模型 profile 再次注入 write_todos。关闭实例没有工具或提示词，保留官方清单状态定义并在每次执行开始清空旧清单；同一任务 ID 或审批恢复也不保留停用的清单。主／子 Agent 都通过同一组装入口执行此规则。启用 Todo 时仍由任务预算中间件只在新用户消息清理清单，审批恢复保留进度。
 
 `TaskBudgetMiddleware` 在新用户消息进入图时清零官方 thread 计数和旧 Todo；状态是 private，父子不复制。业务上下文 `user_message_id` 是任务边界，审批恢复沿用该 ID，独立图调用使用 HumanMessage ID。限额采用 error 行为，超额并行工具批次在工具执行前整体拒绝；执行保存 failed，错误码 `agent_call_limit_exceeded`。不同子 Agent 分别计数，**不是整个任务跨所有 Agent 的全局金额或请求次数上限**。模型限额不把摘要、工具选择和失败重试当成功模型步骤；重试另有有限预算，用量账本记录每次真实模型尝试。
 
 `ModelRetryMiddleware` 只重试网络/超时、429 和 500/502/503/504，使用指数退避与抖动；鉴权、参数、上下文超限、工具副作用不会重试。供应商 SDK 重试设为 0。`ProviderChatOpenAI` 标记任何已输出的正文、推理或工具参数片段，后续中断不重试，避免拼接重复回答。`ContextOverflowError` 在未输出时原样传给官方摘要兜底。内部摘要与选择器直接调用模型，不经过主模型重试 middleware，也没有 SDK 隐性重试。
+
+工具执行链路在外层挂 `ToolErrorMiddleware`、内层挂 `ToolRetryMiddleware`（`on_failure="error"`）。`ToolRetryMiddleware` 仅对只读联网白名单工具（`internet_search`、`web_fetch`）的瞬时网络/超时/429/5xx 错误做指数退避重试，绝不自动重试有副作用的写入、Shell 或第三方 MCP 工具。重试耗尽或遇到可恢复的工具执行异常时，由外层 `ToolErrorMiddleware` 转为脱敏的错误 `ToolMessage` 交回模型降级处理（不暴露宿主机路径、凭据或原始堆栈）；控制流信号（HITL/`ask_user` 中断）、限额异常（`ToolCallLimitExceededError`）和后台硬停止异常（`TaskExecutionError`）始终原样放行。
 
 `UsageObservationMiddleware` 在模型请求包装链内侧估算当前出站上下文（system、messages、可见工具 schema），发送 `context_usage`。摘要触发沿用官方 token counter 与历史消息策略，计数包含摘要插槽处的系统提示与可见工具；附件 hydration 和其他内层中间件仍可能补充请求内容，所以显示估算会与触发计数不同，不能视作精确剩余容量。附件图片/文件估算也不能代替供应商实际计费。
 
@@ -46,7 +55,7 @@ Todo 开启时使用官方 TodoListMiddleware；关闭时以 `middleware/todo.py
 
 ## 失败与安全边界
 
-不新增工具副作用；write_todos 只更新图状态，不进入逐次审批，也不加入 PTC。write_file、edit_file、delete 在原路径与权限范围内免逐次审批；Skill 安装、MCP 测试和安装继续 HITL，Shell 与已授权外部 MCP 沿用免逐次审批边界。官方摘要历史 offload 是受控框架操作，沿既有 backend 记录历史，并不把用户工具写权限扩大。
+不新增工具副作用；`write_todos` 与 `compact_conversation` 只更新图状态或复用官方摘要 offload，不进入逐次审批，也不加入 PTC。write_file、edit_file、delete 在原路径与权限范围内免逐次审批；Skill 安装、MCP 测试和安装继续 HITL，Shell 与已授权外部 MCP 沿用免逐次审批边界。官方摘要历史 offload 是受控框架操作，沿既有 backend 记录历史，并不把用户工具写权限扩大。
 
 输入很大、单条消息不可裁剪或估算低于服务端计数时，摘要仍可能无法满足窗口；最终错误会结束执行，不无限重试。摘要失败/历史 offload 失败沿官方行为处理，不能保证恢复所有媒体。当前 LocalShellBackend 仍不是安全沙箱。
 

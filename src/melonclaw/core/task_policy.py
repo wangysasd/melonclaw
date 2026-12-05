@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from threading import Event, Lock
 
+from langgraph.runtime import RunControl
+
 TASK_SEARCH_TOOL = "internet_search"
 TASK_REVIEWED_TOOLS = frozenset({
     TASK_SEARCH_TOOL, "write_todos", "task", "read_task_history", "complete_task",
@@ -28,6 +30,7 @@ class TaskRunControl:
     tool_limit: int
     _stopped: Event = field(default_factory=Event, init=False, repr=False)
     _lock: Lock = field(default_factory=Lock, init=False, repr=False)
+    graph_control: RunControl = field(default_factory=RunControl, init=False, repr=False)
     _model_calls: int = field(default=0, init=False)
     _tool_calls: int = field(default=0, init=False)
     _discoveries: set[str] = field(default_factory=set, init=False, repr=False)
@@ -37,8 +40,9 @@ class TaskRunControl:
         if self.model_limit < 1 or self.tool_limit < 1:
             raise ValueError("任务模型与工具调用预算必须为正数。")
 
-    def stop(self) -> None:
+    def stop(self, reason: str = "shutdown") -> None:
         self._stopped.set()
+        self.graph_control.request_drain(reason)
 
     def check(self) -> None:
         if self._stopped.is_set():

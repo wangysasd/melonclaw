@@ -26,6 +26,7 @@ export function KnowledgePicker({ bases, selectedIds, loading, error, onSearch, 
   return <Popover
     trigger="click"
     placement="topLeft"
+    align={{ overflow: { shiftX: true, adjustY: true } }}
     open={open}
     onOpenChange={changeOpen}
     afterOpenChange={(visible) => { if (visible) searchRef.current?.focus(); }}
@@ -56,10 +57,15 @@ export function KnowledgePicker({ bases, selectedIds, loading, error, onSearch, 
     </div>}
   >
     <Tooltip title={names || "选择知识库（可多选）"} placement="top" open={open ? false : undefined}>
-      <button type="button" className="composer-project-trigger composer-knowledge-trigger" aria-label="本轮使用知识库" aria-haspopup="dialog" aria-expanded={open}>
+      <button type="button" className="composer-project-trigger composer-knowledge-trigger" aria-label="本轮使用知识库" aria-description={selectedIds.length ? `已选 ${selectedIds.length} 个知识库` : undefined} aria-haspopup="dialog" aria-expanded={open}>
         <Icon name={selectedIds.length ? "knowledge-books-filled" : "knowledge-books"} size={14} />
-        <span className="composer-project-name">{selectedIds.length ? `知识库 · 已选 ${selectedIds.length}` : "选择知识库"}</span>
-        <Icon name="chevron-down" size={12} />
+        <span className="composer-project-name">
+          <span className="composer-knowledge-label">
+            {!selectedIds.length ? <span className="composer-knowledge-qualifier">选择</span> : null}知识库
+          </span>
+          {selectedIds.length ? <><span className="composer-knowledge-qualifier"> · 已选 </span><span className="composer-knowledge-count">{selectedIds.length}</span></> : null}
+        </span>
+        <span className="composer-knowledge-chevron"><Icon name="chevron-down" size={12} /></span>
       </button>
     </Tooltip>
   </Popover>;
