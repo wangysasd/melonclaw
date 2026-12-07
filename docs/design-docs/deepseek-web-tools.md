@@ -24,6 +24,10 @@
 
 - 聊天输入使用严格类型，拒绝布尔 count、数字字符串和字符串布尔值；
   query/ori_question 去除首尾空白后限 1–128 字符，提供空白原始问题时明确报错。
+- 聊天搜索可通过独立的 `after`、`before` 字段筛选网页发布日期，支持 `YYYY` 或 `YYYY-MM-DD`。
+  `build_web_tools` 校验日期并转为供应商支持的 `query` 操作符，例如 `中央政治局会议 after:2026-12-01`。
+  完整查询仍限 128 字符，非法日期、超长查询和未知字段在发送前报错。
+  聊天和后台任务均可直接在 `query` 中使用日期操作符。
 - 官方 count 支持 1–50；应用为控制模型上下文，聊天限制 1–20，后台限制 1–10，默认 5。
 - 搜索响应必须有 results 数组；每条结果必须有字符串 title、url、summary。
   可选元数据按显式类型校验，忽略未声明的供应商调试字段。URL 限 8192 字符并保留完整来源。
@@ -62,6 +66,7 @@
 自动验证：`uv run pytest -q tests/test_deepseek.py tests/test_task_search.py tests/test_agent_tool_assembly.py tests/test_task_agent.py`。
 覆盖严格输入、空凭据不回退、异常结构与空匹配、截断提示、完整 URL、重试上限、
 永久错误、Retry-After、同步/异步节流以及取消。完整检查使用 `scripts/check.sh`。
+`tests/test_task_search.py` 通过聊天工具入口验证独立日期字段转换和完整查询长度校验。
 真实外部验证依赖有效 DeepSeek Key 和网络，检查结果数量、正文长度和截断字段，
 不输出请求头或凭据。
 

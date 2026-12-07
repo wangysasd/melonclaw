@@ -35,12 +35,15 @@ class TaskRunControl:
     _tool_calls: int = field(default=0, init=False)
     _discoveries: set[str] = field(default_factory=set, init=False, repr=False)
     goal_complete: bool = field(default=False, init=False)
+    stop_reason: str | None = field(default=None, init=False)
 
     def __post_init__(self):
         if self.model_limit < 1 or self.tool_limit < 1:
             raise ValueError("任务模型与工具调用预算必须为正数。")
 
     def stop(self, reason: str = "shutdown") -> None:
+        if self.stop_reason is None:
+            self.stop_reason = reason
         self._stopped.set()
         self.graph_control.request_drain(reason)
 
@@ -62,6 +65,14 @@ class TaskRunControl:
                 return False
             self._discoveries.add(key)
             return True
+
+    def remaining(self, kind: str) -> int:
+        with self._lock:
+            if kind == "model":
+                return max(0, self.model_limit - self._model_calls)
+            if kind == "tool":
+                return max(0, self.tool_limit - self._tool_calls)
+            raise ValueError("未知调用预算类型。")
 
     def consume(self, kind: str) -> None:
         with self._lock:

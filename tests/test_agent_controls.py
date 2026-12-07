@@ -557,3 +557,346 @@ def test_tracing_configures_and_clears_trace_policy(monkeypatch):
         assert policy_globals["_DEFAULT_TRACE_POLICY"] is None
 
     asyncio.run(run())
+
+
+def test_per_tool_soft_limit_degrades_gracefully_and_resets_per_user_message():
+    async def run():
+        search_calls = []
+        fetch_calls = []
+
+        @tool("internet_search")
+        def internet_search(query: str) -> str:
+            """Simulated web search."""
+            search_calls.append(query)
+            return f"search:{query}"
+
+        @tool("web_fetch")
+        def web_fetch(url: str) -> str:
+            """Simulated web fetch."""
+            fetch_calls.append(url)
+            return f"fetch:{url}"
+
+        model = Model(responses=[
+            AIMessage(content='', tool_calls=[{'name': 'internet_search', 'args': {'query': 'q1'}, 'id': 's1'}]),
+            AIMessage(content='', tool_calls=[{'name': 'internet_search', 'args': {'query': 'q2'}, 'id': 's2'}]),
+            AIMessage(content='', tool_calls=[{'name': 'internet_search', 'args': {'query': 'q3'}, 'id': 's3'}]),
+            AIMessage(content='', tool_calls=[{'name': 'web_fetch', 'args': {'url': 'https://example.com'}, 'id': 'f1'}]),
+            AIMessage(content='graceful wrap-up'),
+            AIMessage(content='', tool_calls=[{'name': 'internet_search', 'args': {'query': 'q4'}, 'id': 's4'}]),
+            AIMessage(content='new turn ok'),
+        ])
+        mw = controls(
+            agent_todo_enabled=False,
+            agent_search_tool_call_limit=2,
+            agent_fetch_tool_call_limit=2,
+        )
+        agent = create_agent(
+            model,
+            tools=[internet_search, web_fetch],
+            middleware=mw,
+            checkpointer=InMemorySaver(),
+        )
+        cfg = {'configurable': {'thread_id': 'soft-limit'}}
+        res1 = await agent.ainvoke({'messages': [HumanMessage(content='research', id='u1')]}, cfg)
+        assert res1['messages'][-1].content == 'graceful wrap-up'
+        assert search_calls == ['q1', 'q2']
+        assert fetch_calls == ['https://example.com']
+        tool_msgs = {m.tool_call_id: m for m in res1['messages'] if isinstance(m, ToolMessage)}
+        assert tool_msgs['s1'].content == 'search:q1'
+        assert tool_msgs['s2'].content == 'search:q2'
+        assert tool_msgs['s3'].status == 'error'
+        assert 'internet_search' in tool_msgs['s3'].content
+        assert tool_msgs['f1'].content == 'fetch:https://example.com'
+
+        res2 = await agent.ainvoke({'messages': [HumanMessage(content='next question', id='u2')]}, cfg)
+        assert res2['messages'][-1].content == 'new turn ok'
+        assert search_calls == ['q1', 'q2', 'q4']
+
+    asyncio.run(run())
+
+
+def test_per_tool_soft_limit_config_validation_and_scope():
+    with pytest.raises(ValueError, match='单工具软限额'):
+        Settings(workspace_root=Path('/tmp'), agent_search_tool_call_limit=-1)
+
+    settings = Settings(
+        workspace_root=Path('/tmp'),
+        agent_usage_enabled=False,
+        agent_search_tool_call_limit=0,
+        agent_fetch_tool_call_limit=5,
+        agent_eval_tool_call_limit=0,
+        agent_task_tool_call_limit=3,
+    )
+    main_names = {
+        mw.name
+        for mw in build_agent_controls(
+            Model(responses=[AIMessage(content='ok')]), StateBackend(), settings, scope='main',
+        )
+    }
+    child_names = {
+        mw.name
+        for mw in build_agent_controls(
+            Model(responses=[AIMessage(content='ok')]), StateBackend(), settings, scope='subagent',
+        )
+    }
+    assert 'ToolCallLimitMiddleware[internet_search]' not in main_names
+    assert 'ToolCallLimitMiddleware[eval]' not in main_names
+    assert 'ToolCallLimitMiddleware[web_fetch]' in main_names
+    assert 'ToolCallLimitMiddleware[task]' in main_names
+    assert 'ToolCallLimitMiddleware[web_fetch]' in child_names
+    assert 'ToolCallLimitMiddleware[task]' not in child_names
+
+
+def test_pii_middleware_redacts_tool_result_secrets_and_preserves_safe_data():
+    import json
+
+    async def run():
+        seen_by_model = []
+
+        class RecordingModel(Model):
+            async def _agenerate(self, messages, **kwargs):
+                seen_by_model.append(list(messages))
+                if len(seen_by_model) == 1:
+                    return ChatResult(generations=[ChatGeneration(message=AIMessage(
+                        content='',
+                        tool_calls=[{'name': 'read_config', 'args': {}, 'id': 'c1'}],
+                    ))])
+                return ChatResult(generations=[ChatGeneration(message=AIMessage(content='done'))])
+
+        raw_payload = json.dumps(
+            {
+                'api_key': 'sk-live-1234567890abcdef',
+                'authorization': 'Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
+                'header_note': 'send Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig',
+                'database_url': 'postgresql+asyncpg://admin:SuperSecretPass@127.0.0.1:5432/db',
+                'mcp_url': 'https://mcp.example.com/sse?token=secret_token_999&mode=live',
+                'pem': '-----BEGIN RSA PRIVATE KEY-----\nabc123\n-----END RSA PRIVATE KEY-----',
+                'runtime_note': 'leaked jwt custom-runtime-jwt-secret-value here',
+                'safe_preview': 'sk-1****abcd',
+                'safe_url': 'https://docs.example.com/report/2026',
+                'safe_number': '6005191234567890',
+                'placeholder': '${OPENAI_API_KEY}',
+            },
+            ensure_ascii=False,
+        )
+
+        @tool('read_config')
+        def read_config() -> str:
+            """Return simulated tool output containing secrets and safe fields."""
+            return raw_payload
+
+        settings = Settings(
+            workspace_root=Path('/tmp'),
+            agent_usage_enabled=False,
+            agent_todo_enabled=False,
+            jwt_secret='custom-runtime-jwt-secret-value',
+            agent_tool_result_pii_redaction_enabled=True,
+        )
+        model = RecordingModel(responses=[])
+        saver = InMemorySaver()
+        agent = create_agent(
+            model,
+            tools=[read_config],
+            middleware=build_agent_controls(model, StateBackend(), settings),
+            checkpointer=saver,
+        )
+        cfg = {'configurable': {'thread_id': 'pii-redact'}}
+        result = await agent.ainvoke({'messages': [HumanMessage(content='check', id='u1')]}, cfg)
+        assert result['messages'][-1].content == 'done'
+        assert len(seen_by_model) == 2
+
+        outbound_tool = next(m for m in seen_by_model[1] if isinstance(m, ToolMessage))
+        parsed = json.loads(outbound_tool.content)
+        assert parsed['api_key'] == '[REDACTED_SECRET]'
+        assert parsed['authorization'] == '[REDACTED_SECRET]'
+        assert parsed['header_note'] == 'send Bearer [REDACTED_SECRET]'
+        assert parsed['database_url'] == 'postgresql+asyncpg://[REDACTED_SECRET]@127.0.0.1:5432/db'
+        assert parsed['mcp_url'] == 'https://mcp.example.com/sse?token=[REDACTED_SECRET]&mode=live'
+        assert parsed['pem'] == '[REDACTED_SECRET]'
+        assert parsed['runtime_note'] == 'leaked jwt [REDACTED_SECRET] here'
+        assert parsed['safe_preview'] == 'sk-1****abcd'
+        assert parsed['safe_url'] == 'https://docs.example.com/report/2026'
+        assert parsed['safe_number'] == '6005191234567890'
+        assert parsed['placeholder'] == '${OPENAI_API_KEY}'
+
+        saved_tool = next(
+            m for m in (await agent.aget_state(cfg)).values['messages'] if isinstance(m, ToolMessage)
+        )
+        assert 'sk-live-1234567890abcdef' not in saved_tool.content
+        assert 'SuperSecretPass' not in saved_tool.content
+        assert 'custom-runtime-jwt-secret-value' not in saved_tool.content
+
+        # 所有历史 Checkpoint 快照中都不能出现原始凭据（脱敏发生在 wrap_tool_call 提交之前）
+        history = [snapshot async for snapshot in agent.aget_state_history(cfg)]
+        assert len(history) >= 2
+        for snapshot in history:
+            for msg in snapshot.values.get('messages', []):
+                if isinstance(msg, ToolMessage) and isinstance(msg.content, str):
+                    assert 'sk-live-1234567890abcdef' not in msg.content
+                    assert 'SuperSecretPass' not in msg.content
+                    assert 'custom-runtime-jwt-secret-value' not in msg.content
+                    assert 'BEGIN RSA PRIVATE KEY' not in msg.content
+
+        # 关闭开关时不做工具结果脱敏
+        seen_disabled = []
+
+        class RecordingDisabledModel(Model):
+            async def _agenerate(self, messages, **kwargs):
+                seen_disabled.append(list(messages))
+                if len(seen_disabled) == 1:
+                    return ChatResult(generations=[ChatGeneration(message=AIMessage(
+                        content='',
+                        tool_calls=[{'name': 'read_config', 'args': {}, 'id': 'c2'}],
+                    ))])
+                return ChatResult(generations=[ChatGeneration(message=AIMessage(content='done'))])
+
+        disabled_settings = Settings(
+            workspace_root=Path('/tmp'),
+            agent_usage_enabled=False,
+            agent_todo_enabled=False,
+            agent_tool_result_pii_redaction_enabled=False,
+        )
+        disabled_model = RecordingDisabledModel(responses=[])
+        disabled_agent = create_agent(
+            disabled_model,
+            tools=[read_config],
+            middleware=build_agent_controls(disabled_model, StateBackend(), disabled_settings),
+        )
+        await disabled_agent.ainvoke({'messages': [HumanMessage(content='check', id='u2')]})
+        raw_outbound = next(m for m in seen_disabled[1] if isinstance(m, ToolMessage))
+        assert 'sk-live-1234567890abcdef' in raw_outbound.content
+
+    asyncio.run(run())
+
+
+def test_tool_redaction_covers_v3_sse_parallel_command_and_json_metadata():
+    import json
+
+    from langgraph.types import Command
+
+    from melonclaw.output.events import iter_research_events
+
+    async def run():
+        payload = json.dumps(
+            {
+                'password_min_length': 8,
+                'secret_count': 3,
+                'has_password': True,
+                'password_expired_at': '2026-12-01',
+                'nested': json.dumps({'api_key': 'sk-nested-9876543210', 'count': 2}),
+                'db': 'postgresql+asyncpg://admin:SuperSecretPass@127.0.0.1:5432/db',
+                'runtime_leak': 'token=custom-runtime-jwt-secret-value',
+                'pem': '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----',
+            },
+            ensure_ascii=False,
+        )
+
+        @tool('emit_json')
+        def emit_json() -> str:
+            """Return JSON containing both business metadata and real secrets."""
+            return payload
+
+        @tool('emit_cmd')
+        def emit_cmd() -> Command:
+            """Return a Command carrying a ToolMessage with a secret."""
+            return Command(update={
+                'messages': [
+                    ToolMessage(
+                        content='cmd secret custom-runtime-jwt-secret-value',
+                        tool_call_id='p2',
+                        name='emit_cmd',
+                    )
+                ]
+            })
+
+        model = Model(responses=[
+            AIMessage(
+                content='',
+                tool_calls=[
+                    {'name': 'emit_json', 'args': {}, 'id': 'p1'},
+                    {'name': 'emit_cmd', 'args': {}, 'id': 'p2'},
+                ],
+            ),
+            AIMessage(content='ok'),
+        ])
+        settings = Settings(
+            workspace_root=Path('/tmp'),
+            agent_usage_enabled=False,
+            agent_todo_enabled=False,
+            jwt_secret='custom-runtime-jwt-secret-value',
+            agent_tool_result_pii_redaction_enabled=True,
+        )
+        saver = InMemorySaver()
+        agent = create_agent(
+            model,
+            tools=[emit_json, emit_cmd],
+            middleware=build_agent_controls(model, StateBackend(), settings),
+            checkpointer=saver,
+        )
+        cfg = {'configurable': {'thread_id': 'v3-pii-sse'}}
+        events = [
+            e async for e in iter_research_events(
+                agent,
+                {'messages': [HumanMessage(content='go', id='u1')]},
+                cfg,
+            )
+        ]
+
+        # 1. 短正文流式输出不被缓冲吞掉
+        assert 'ok' in ''.join(str(e.get('delta', '') or e.get('text', '')) for e in events)
+
+        # 2. v3 工具结果 SSE 事件中不能泄露运行密钥、数据库密码或私钥
+        tool_events = [e for e in events if e.get('type') == 'assistant_tool_result']
+        assert len(tool_events) >= 1
+        for event in tool_events:
+            preview = str(event.get('result', {}).get('result_preview', ''))
+            assert 'SuperSecretPass' not in preview
+            assert 'custom-runtime-jwt-secret-value' not in preview
+            assert 'sk-nested-9876543210' not in preview
+            assert 'BEGIN PRIVATE KEY' not in preview
+
+        # 3. 历史快照与最新状态中，合法 JSON 与业务元字段完整保留，并行 ToolMessage 与 Command 均已脱敏
+        history = [snapshot async for snapshot in agent.aget_state_history(cfg)]
+        for snapshot in history:
+            for msg in snapshot.values.get('messages', []):
+                if isinstance(msg, ToolMessage) and isinstance(msg.content, str):
+                    assert 'SuperSecretPass' not in msg.content
+                    assert 'custom-runtime-jwt-secret-value' not in msg.content
+                    assert 'sk-nested-9876543210' not in msg.content
+                    assert 'BEGIN PRIVATE KEY' not in msg.content
+
+        latest_tools = {
+            m.tool_call_id: m.content
+            for m in (await agent.aget_state(cfg)).values['messages']
+            if isinstance(m, ToolMessage)
+        }
+        parsed = json.loads(latest_tools['p1'])
+        assert parsed['password_min_length'] == 8
+        assert parsed['secret_count'] == 3
+        assert parsed['has_password'] is True
+        assert parsed['password_expired_at'] == '2026-12-01'
+        nested = json.loads(parsed['nested'])
+        assert nested == {'api_key': '[REDACTED_SECRET]', 'count': 2}
+        assert latest_tools['p2'] == 'cmd secret [REDACTED_SECRET]'
+
+    asyncio.run(run())
+
+
+def test_tool_redaction_stays_linear_on_adversarial_backslashes_and_quotes():
+    from time import perf_counter
+
+    from melonclaw.core.tool_redaction import redact_secret_text
+
+    assert redact_secret_text('secret="abc12345"') == 'secret="[REDACTED_SECRET]"'
+    assert redact_secret_text("password='abc12345'") == "password='[REDACTED_SECRET]'"
+    assert redact_secret_text('title="Spurs\' 2026-27 record"') == 'title="Spurs\' 2026-27 record"'
+
+    adversarial = [
+        'api_key="' + ('a\\' * 4000) + 'unclosed',
+        'title="' + ('a\\' * 4000) + 'unclosed',
+        'a' * 40_000 + ':"val"',
+    ]
+    started = perf_counter()
+    for text in adversarial:
+        redact_secret_text(text)
+    assert perf_counter() - started < 0.5

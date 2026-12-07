@@ -225,3 +225,104 @@ def test_empty_final_answer_does_not_promote_intermediate_text(tmp_path):
     result = asyncio.run(execute(NoFinal(), settings_for(tmp_path)))
     assert result.status == "failed" and result.error_code == "empty_result"
     assert result.result_markdown == "还没完成" and result.result_is_partial
+
+
+def test_complete_task_uses_final_correction_or_preserves_on_empty_turn():
+    progress = TaskProgress(1000)
+    draft = "这是一份较长的初稿内容，后续可能会被精简更正。" * 6
+    progress.consume(
+        (),
+        {
+            "model": {
+                "messages": [
+                    AIMessage(
+                        content=draft,
+                        tool_calls=[{"name": "complete_task", "args": {}, "id": "done"}],
+                    )
+                ]
+            }
+        },
+    )
+    # 最终轮给出更正后的精简结论时，不机械拼接旧草稿。
+    progress.consume((), {"model": {"messages": [AIMessage(content="更正后的精简最终结论。")]}})
+    assert progress.complete_answer is True
+    assert progress.text == "更正后的精简最终结论。"
+
+    # 最终轮为空正文时，回退保留 complete_task 同轮已输出的完整正文。
+    progress_empty = TaskProgress(1000)
+    progress_empty.consume(
+        (),
+        {
+            "model": {
+                "messages": [
+                    AIMessage(
+                        content=draft,
+                        tool_calls=[{"name": "complete_task", "args": {}, "id": "done"}],
+                    )
+                ]
+            }
+        },
+    )
+    progress_empty.consume((), {"model": {"messages": [AIMessage(content="")]}})
+    assert progress_empty.complete_answer is True
+    assert progress_empty.text == draft
+
+    # 含畸形工具调用的消息绝不能标为完整答案。
+    progress_bad = TaskProgress(1000)
+    progress_bad.consume(
+        (),
+        {
+            "model": {
+                "messages": [
+                    AIMessage(
+                        content="中间草稿",
+                        invalid_tool_calls=[{"name": "internet_search", "args": "{bad", "id": "b1", "error": "parse"}],
+                    )
+                ]
+            }
+        },
+    )
+    assert progress_bad.complete_answer is False
+
+
+def test_graph_drained_distinguishes_user_cancel_from_shutdown(tmp_path):
+    from langgraph.errors import GraphDrained
+
+    class DrainedAgent:
+        async def astream(self, *args, **kwargs):
+            raise GraphDrained
+            yield  # pragma: no cover
+
+    user_control = TaskRunControl(10, 10)
+    user_control.stop("user_cancel")
+    # 模拟在进入 astream 后触发 GraphDrained（check 已被绕过或并发触发）
+    user_control._stopped.clear()
+    user_outcome = asyncio.run(execute(DrainedAgent(), settings_for(tmp_path), user_control))
+    assert user_outcome.status == "cancelled"
+    assert "优雅停服" not in user_outcome.error_message
+    assert "本地执行已确认停止" in user_outcome.error_message
+
+    shutdown_control = TaskRunControl(10, 10)
+    shutdown_control.stop("shutdown")
+    shutdown_control._stopped.clear()
+    shutdown_outcome = asyncio.run(execute(DrainedAgent(), settings_for(tmp_path), shutdown_control))
+    assert shutdown_outcome.status == "cancelled"
+    assert "优雅停服" in shutdown_outcome.error_message
+
+
+def test_execute_classifies_model_refusal_context_overflow_and_invocation_errors(tmp_path):
+    from langchain_core.exceptions import ContextOverflowError, ModelRefusalError
+
+    from melonclaw.core.chat_model import ModelInvocationError
+
+    def run_with_error(exc):
+        class Broken:
+            async def astream(self, *args, **kwargs):
+                raise exc
+                yield  # pragma: no cover
+
+        return asyncio.run(execute(Broken(), settings_for(tmp_path)))
+
+    assert run_with_error(ContextOverflowError("too long")).error_code == "context_limit"
+    assert run_with_error(ModelRefusalError("refused")).error_code == "model_refusal"
+    assert run_with_error(ModelInvocationError("failed")).error_code == "model_execution_failed"

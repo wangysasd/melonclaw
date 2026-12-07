@@ -22,6 +22,11 @@
 | COMPACT_TOOL_ENABLED | true | 向普通聊天主 Agent 暴露 `compact_conversation` 主动压缩工具 |
 | MODEL_CALL_LIMIT | 1000 | 每任务、每个 Agent 的成功模型步骤上限 |
 | TOOL_CALL_LIMIT | 5000 | 每任务、每个 Agent 的工具调用预算 |
+| SEARCH_TOOL_CALL_LIMIT | 20 | 单条消息 `internet_search` 软上限（0 禁用，超限温和降级） |
+| FETCH_TOOL_CALL_LIMIT | 20 | 单条消息 `web_fetch` 软上限（0 禁用，超限温和降级） |
+| EVAL_TOOL_CALL_LIMIT | 20 | 单条消息 `eval` 软上限（0 禁用，超限温和降级） |
+| TASK_TOOL_CALL_LIMIT | 10 | 单条消息主 Agent 子任务委派 `task` 软上限（0 禁用，超限温和降级） |
+| TOOL_RESULT_PII_REDACTION_ENABLED | true | 工具结果入模前脱敏常见凭据与已知应用密钥 |
 | RETRY_MAX_RETRIES | 2 | 初次请求以外的重试次数 |
 | RETRY_INITIAL_DELAY | 1 | 初始退避秒数 |
 | RETRY_MAX_DELAY | 10 | 最大退避秒数 |
@@ -41,7 +46,9 @@
 
 Todo 开启时使用官方 TodoListMiddleware；关闭时以 `middleware/todo.py` 的 DisabledTodoMiddleware 按相同名称替换该插槽，避免 Codex 等模型 profile 再次注入 write_todos。关闭实例没有工具或提示词，保留官方清单状态定义并在每次执行开始清空旧清单；同一任务 ID 或审批恢复也不保留停用的清单。主／子 Agent 都通过同一组装入口执行此规则。启用 Todo 时仍由任务预算中间件只在新用户消息清理清单，审批恢复保留进度。
 
-`TaskBudgetMiddleware` 在新用户消息进入图时清零官方 thread 计数和旧 Todo；状态是 private，父子不复制。业务上下文 `user_message_id` 是任务边界，审批恢复沿用该 ID，独立图调用使用 HumanMessage ID。限额采用 error 行为，超额并行工具批次在工具执行前整体拒绝；执行保存 failed，错误码 `agent_call_limit_exceeded`。不同子 Agent 分别计数，**不是整个任务跨所有 Agent 的全局金额或请求次数上限**。模型限额不把摘要、工具选择和失败重试当成功模型步骤；重试另有有限预算，用量账本记录每次真实模型尝试。
+`TaskBudgetMiddleware` 在新用户消息进入图时清零官方 thread 计数（含全局 `__all__` 与各单工具键）和旧 Todo；状态是 private，父子不复制。业务上下文 `user_message_id` 是任务边界，审批恢复沿用该 ID，独立图调用使用 HumanMessage ID。全局限额采用 error 行为，超额并行工具批次在工具执行前整体拒绝；执行保存 failed，错误码 `agent_call_limit_exceeded`。在此之下，对高频/易循环工具（`internet_search`、`web_fetch`、`eval` 以及主 Agent 的 `task`）叠加官方 `ToolCallLimitMiddleware(tool_name=..., thread_limit=..., exit_behavior="continue")` 单工具软限额（配置为 `0` 时禁用）：仅拒绝超限工具调用并返回错误 `ToolMessage`，不中断整轮执行，让模型基于已有信息顺滑收尾；被软拒的尝试仍计入全局 5000 硬上限（与 HITL 拒绝口径一致，防止模型反复无视拒绝提示死循环）；`eval` 内部触发的只读 PTC 仍受 `INTERPRETER_MAX_PTC_CALLS` 独立预算约束；无人值守分支移除全局模型/工具硬限流器（改由共享 `TaskRunControl` 控制总预算与错误码），但保留按单工具配置的软限额。不同子 Agent 分别计数，**不是整个任务跨所有 Agent 的全局金额或请求次数上限**。模型限额不把摘要、工具选择和失败重试当成功模型步骤；重试另有有限预算，用量账本记录每次真实模型尝试。
+
+工具结果在返回提交到 Checkpoint 之前及 v3 `tools` 事件流发出前，由 `core/tool_redaction.py` 的 `ToolResultRedactionMiddleware`（复用 `langchain.agents.middleware` 的 `PIIMatch` 与 `apply_strategy(..., "redact")`）统一脱敏（受 `MELONCLAW_AGENT_TOOL_RESULT_PII_REDACTION_ENABLED` 控制，默认开启）。之所以放在 `wrap_tool_call` + 仅作用于 `tools` 通道的 `StreamTransformer` 而非直接挂载官方 `PIIMiddleware`：一方面避免未脱敏工具原文先写入历史 Checkpoint 快照或大结果落盘文件，另一方面规避 `langchain==1.5.2` `PIIMiddleware` 的 `_PIIStreamTransformer` 按固定 lookback 缓冲 AI 正文/推理增量的问题。检测器覆盖常见 API Token 前缀、密钥/Authorization 赋值、含密 URL 凭据段、URL token 参数、PEM 私钥以及当前 `Settings` 中的已知应用密钥；合法 JSON 走结构化递归脱敏，不改写数值/布尔与非凭据元字段（如 `password_min_length`、`secret_count`、`has_password`、`password_expired_at`），并跳过已脱敏预览（`****`、`<redacted>`、`[REDACTED...]`、`${VAR}`）及普通 URL/金融长编号；`output/formatting.py` 的 `sanitize_text` 同步复用其通用检测器，保证 SSE、前端预览与 Checkpoint 口径一致。
 
 `ModelRetryMiddleware` 只重试网络/超时、429 和 500/502/503/504，使用指数退避与抖动；鉴权、参数、上下文超限、工具副作用不会重试。供应商 SDK 重试设为 0。`ProviderChatOpenAI` 标记任何已输出的正文、推理或工具参数片段，后续中断不重试，避免拼接重复回答。`ContextOverflowError` 在未输出时原样传给官方摘要兜底。内部摘要与选择器直接调用模型，不经过主模型重试 middleware，也没有 SDK 隐性重试。
 

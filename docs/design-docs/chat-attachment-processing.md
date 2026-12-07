@@ -13,12 +13,12 @@
 | PDF，含扫描版 | `.pdf` | 整份 OCR，`text_recognition` | 同左 |
 | Word | `.doc` `.docx` | 整份 OCR，`text_recognition` | 同左 |
 | PowerPoint | `.ppt` `.pptx` | 整份 OCR，`text_recognition` | 同左 |
-| PNG、JPEG | `.png` `.jpg` `.jpeg` | 用现有图片编码发送 `image_url`，按出站尺寸限制缩放 | 原件 OCR，`rich_layout_recognition` |
-| 静态 WebP、GIF、BMP、单页 TIFF | `.webp` `.gif` `.bmp` `.tif` `.tiff` | 本地转 PNG，再发送 `image_url` | 原件 OCR，`rich_layout_recognition` |
-| 动画 WebP、GIF | `.webp` `.gif` | 首帧转 PNG，再发送 `image_url` | 首帧转 PNG，再用 `rich_layout_recognition` |
+| PNG、JPEG | `.png` `.jpg` `.jpeg` | 按有效 EXIF 方向（2–8）校正并按出站尺寸限制缩放（可选 EXIF 损坏时容错保留像素与透明通道），以标准 `image` 内容块发送 | 原件 OCR，`rich_layout_recognition` |
+| 静态 WebP、GIF、BMP、单页 TIFF | `.webp` `.gif` `.bmp` `.tif` `.tiff` | 本地转 PNG，以标准 `image` 内容块发送 | 原件 OCR，`rich_layout_recognition` |
+| 动画 WebP、GIF | `.webp` `.gif` | 首帧转 PNG，以标准 `image` 内容块发送 | 首帧转 PNG，再用 `rich_layout_recognition` |
 | 多页 TIFF | `.tif` `.tiff` | 保留原页序转成一份 PDF，再用 `rich_layout_recognition` 识别 | 同左 |
 | 文本、Markdown | `.txt` `.md` | 本地读取 UTF-8 文本 | 同左 |
-| Excel | `.xlsx` | `openpyxl` 本地按工作表读取 | 同左 |
+| Excel | `.xlsx` | `openpyxl` 以只读文件句柄本地按工作表读取，按字符上限提前截停 | 同左 |
 | 旧版 Excel | `.xls` | `xlrd` 本地按工作表读取 | 同左 |
 | CSV | `.csv` | 本地解析，生成 Markdown 表格 | 同左 |
 | JSON | `.json` | 本地校验结构并格式化 | 同左 |
@@ -58,7 +58,7 @@ sequenceDiagram
 3. **切换模型。** 发送或加入队列时一起固定本次模型 ID、附件 ID 和顺序。若图片需要 OCR 且正文尚未准备，发送前用 `POST /api/attachments/{attachment_id}/parse` 同步处理该附件，传入同一模型 ID。优先复用已有结果。改选视觉模型后，从同一原件生成图片块，图片有效时可以发送，即使先前的 OCR 失败。队列实际发出时按该条消息的模型重新核对就绪状态。
 4. **绑定与出站。** 服务端以本次解析出的聊天模型和已验证附件决定输入形式，复核用户、当前会话或项目、数量、合计大小和状态后，在现有事务绑定消息与附件。可看图的模式以有效原件为就绪依据。需要读正文的模式以 `processed` 为依据。归档以容器校验完成为依据。将本轮实际使用 OCR 正文的图片 ID 随用户消息的现有 JSON 元数据落库。这样同一张图片可以在不同消息中使用两种表示，已绑定消息的重放沿用当时选择。
 
-模型请求中间件按绑定的表示加载附件。图片只在模型出站请求副本中生成 `image_url`。OCR 和本地文档通过 `/.attachments/<attachment_id>/derived/index.md` 及分片供 `read_file` 按需读取。归档提供文件名和附件 ID。恢复执行时使用已准备的内容，发现原件、正文或实际模型能力已不可用时，返回可见的附件不可用提示。OCR 由上传和显式解析请求触发。
+模型请求中间件按绑定的表示加载附件，过滤框架通知类合成消息，已知当前业务消息 ID 时仅匹配精确锚点或显式合并来源（绝不误挂到其他历史用户消息；若长工具循环触发摘要裁掉当前用户消息，则在摘要消息上附加不含原图字节的轻量附件提醒），并在单次运行上下文内只缓存不含 `base64` 的轻量附件描述符以避免多步工具循环重复查库。图片字节复用进程内 `OutboundImageEncoder` 缓存，仅在模型出站请求副本中生成 LangChain v1 标准 `image` 内容块（兼容 OpenAI 与 Anthropic 协议）。OCR 和本地文档通过 `/.attachments/<attachment_id>/derived/index.md` 供 `read_file` 按需读取：不超过 16,000 字符的短文档直接内联在 `index.md` 以省去目录→分片二次往返（行数超过 `read_file` 默认 1,000 行上限时仍按 `offset`/`limit` 分页读取），更长文档按 `part-NNN.md` 分片并在 `index.md` 列出目录。归档提供文件名和附件 ID。恢复执行时创建新运行上下文并重验已准备的内容，发现原件、正文或实际模型能力已不可用时，返回可见的附件不可用提示。OCR 由上传和显式解析请求触发，并发排队等待信号量时带独立超时并与失租事件竞态，获得执行名额后先复验数据库租约再发起远端 OCR 并启动解析超时计时。
 
 ## 校验与限额
 

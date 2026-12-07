@@ -470,3 +470,276 @@ def test_task_prompt_has_beijing_execution_and_schedule_time(monkeypatch, tmp_pa
     asyncio.run(run())
 
 
+def test_single_agent_hitting_settings_call_limit_reports_exact_error_code(monkeypatch, tmp_path):
+    @tool
+    async def internet_search(query: str) -> str:
+        """Offline search."""
+        return "ok"
+
+    monkeypatch.setattr(task_agent_module, "build_task_search_tool", lambda key: internet_search)
+
+    async def run():
+        # 生产路径：TaskRunControl 与 settings 使用完全相同的上限，不应被官方限流器掩盖为 execution_failed。
+        settings = settings_for(
+            tmp_path,
+            deepseek_api_key="offline",
+            agent_model_call_limit=2,
+            agent_tool_call_limit=10,
+        )
+        agent, control, _ = await build(
+            monkeypatch,
+            tmp_path,
+            Model(
+                responses=[
+                    AIMessage(content="", tool_calls=[{"name": "internet_search", "args": {"query": "1"}, "id": "s1"}]),
+                    AIMessage(content="", tool_calls=[{"name": "internet_search", "args": {"query": "2"}, "id": "s2"}]),
+                    AIMessage(content="never reached"),
+                ]
+            ),
+            settings=settings,
+            search_authorized=True,
+        )
+        outcome = await execute_task_agent(
+            agent,
+            run_id=uuid4(),
+            instruction="循环搜索",
+            context=AgentContext(user_id="u", tenant_id="t", tenant_name="租户"),
+            control=control,
+            settings=settings,
+        )
+        assert outcome.status == "failed" and outcome.error_code == "model_limit", outcome
+
+        tool_settings = settings_for(
+            tmp_path,
+            deepseek_api_key="offline",
+            agent_model_call_limit=10,
+            agent_tool_call_limit=1,
+        )
+        agent2, control2, _ = await build(
+            monkeypatch,
+            tmp_path,
+            Model(
+                responses=[
+                    AIMessage(content="", tool_calls=[{"name": "internet_search", "args": {"query": "1"}, "id": "s1"}]),
+                    AIMessage(content="", tool_calls=[{"name": "internet_search", "args": {"query": "2"}, "id": "s2"}]),
+                    AIMessage(content="never reached"),
+                ]
+            ),
+            settings=tool_settings,
+            search_authorized=True,
+        )
+        outcome2 = await execute_task_agent(
+            agent2,
+            run_id=uuid4(),
+            instruction="多次工具调用",
+            context=AgentContext(user_id="u", tenant_id="t", tenant_name="租户"),
+            control=control2,
+            settings=tool_settings,
+        )
+        assert outcome2.status == "failed" and outcome2.error_code == "tool_limit", outcome2
+
+    asyncio.run(run())
+
+
+def test_search_failure_is_recoverable_and_invalid_tool_calls_still_block_forbidden(monkeypatch, tmp_path):
+    from langchain_core.tools import ToolException
+
+    @tool
+    async def broken_search(query: str) -> str:
+        """Broken search."""
+        raise ToolException("公开搜索暂不可用，请跳过公开搜索环节并在结果中说明。")
+
+    monkeypatch.setattr(task_agent_module, "build_task_search_tool", lambda key: broken_search)
+
+    async def run():
+        settings = settings_for(tmp_path, deepseek_api_key="offline")
+        agent, control, _ = await build(
+            monkeypatch,
+            tmp_path,
+            Model(
+                responses=[
+                    AIMessage(content="", tool_calls=[{"name": "internet_search", "args": {"query": "news"}, "id": "s1"}]),
+                    AIMessage(content="公开搜索暂不可用，已跳过网络检索并完成其余说明。"),
+                ]
+            ),
+            settings=settings,
+            search_authorized=True,
+        )
+        outcome = await execute_task_agent(
+            agent,
+            run_id=uuid4(),
+            instruction="总结今日公开新闻",
+            context=AgentContext(user_id="u", tenant_id="t", tenant_name="租户"),
+            control=control,
+            settings=settings,
+        )
+        assert outcome.status == "succeeded", outcome
+        assert "公开搜索暂不可用" in outcome.result_markdown
+
+        # 禁用工具即便参数格式损坏也必须立即拒绝。
+        agent_bad, control_bad, _ = await build(
+            monkeypatch,
+            tmp_path,
+            Model(
+                responses=[
+                    AIMessage(
+                        content="",
+                        invalid_tool_calls=[{"name": "execute", "args": "{bad", "id": "b1", "error": "parse"}],
+                    )
+                ]
+            ),
+            settings=settings,
+        )
+        blocked = await execute_task_agent(
+            agent_bad,
+            run_id=uuid4(),
+            instruction="尝试坏参数调用禁用工具",
+            context=AgentContext(user_id="u", tenant_id="t", tenant_name="租户"),
+            control=control_bad,
+            settings=settings,
+        )
+        assert blocked.status == "failed" and blocked.error_code == "tool_not_allowed", blocked
+
+        # 允许工具仅返回畸形工具调用时（即使带中间文本），不能误落为 empty_result 或草稿成功，须报 tool_protocol_error。
+        agent_proto, control_proto, _ = await build(
+            monkeypatch,
+            tmp_path,
+            Model(
+                responses=[
+                    AIMessage(
+                        content="准备搜索...",
+                        invalid_tool_calls=[{"name": "internet_search", "args": "{bad", "id": "b2", "error": "parse"}],
+                    )
+                ]
+            ),
+            settings=settings,
+            search_authorized=True,
+        )
+        proto_outcome = await execute_task_agent(
+            agent_proto,
+            run_id=uuid4(),
+            instruction="坏参数调用允许工具",
+            context=AgentContext(user_id="u", tenant_id="t", tenant_name="租户"),
+            control=control_proto,
+            settings=settings,
+        )
+        assert proto_outcome.status == "failed" and proto_outcome.error_code == "tool_protocol_error", proto_outcome
+
+    asyncio.run(run())
+
+
+def test_context_editing_uses_two_chars_per_token_and_keeps_per_tool_limits(monkeypatch, tmp_path):
+    from langchain.agents.middleware import ContextEditingMiddleware, ToolCallLimitMiddleware
+
+    captured_middleware = []
+    original_create = task_agent_module.create_deep_agent
+    original_controls = task_agent_module.build_agent_controls
+
+    def patched_controls(*args, **kwargs):
+        items = list(original_controls(*args, **kwargs))
+        items.append(ToolCallLimitMiddleware(tool_name="custom_mcp_tool", run_limit=3, exit_behavior="continue"))
+        return items
+
+    def spy_create(*args, **kwargs):
+        captured_middleware.extend(kwargs["middleware"])
+        return original_create(*args, **kwargs)
+
+    monkeypatch.setattr(task_agent_module, "build_agent_controls", patched_controls)
+    monkeypatch.setattr(task_agent_module, "create_deep_agent", spy_create)
+
+    async def run():
+        await build(monkeypatch, tmp_path, Model(responses=[AIMessage(content="ok")]))
+        per_tool = [m for m in captured_middleware if isinstance(m, ToolCallLimitMiddleware)]
+        assert all(m.tool_name is not None for m in per_tool)
+        names = {m.tool_name for m in per_tool}
+        assert {"internet_search", "custom_mcp_tool"} <= names
+        editors = [m for m in captured_middleware if isinstance(m, ContextEditingMiddleware)]
+        assert len(editors) == 1
+        # 与 TaskContextLimitMiddleware 一致：100 个汉字按 chars_per_token=2.0 估算约为 50+ Token（非 25 Token）。
+        assert editors[0].token_counter([HumanMessage(content="汉" * 100)]) >= 50
+
+    asyncio.run(run())
+
+
+def test_subagent_does_not_receive_full_history_and_reuses_mcp_discovery(monkeypatch, tmp_path):
+    from melonclaw.tool.tools import McpDiscoveryResult
+
+    seen_prompts: dict[str, list[str]] = {"main": [], "child": []}
+
+    class FakeHistoryProvider:
+        async def hydrate(self, context, message_id):
+            return {
+                "history_messages": [AIMessage(content="历史正文：第1集完整内容")],
+                "completed_runs": 1,
+            }
+
+        async def read_history(self, context, **kwargs):
+            return {"text": "历史正文", "offset": 0, "next_offset": None, "total_chars": 4, "completed_runs": 1}
+
+    class SplitModel(Model):
+        async def _agenerate(self, messages, **kwargs):
+            text = "\n".join(str(m.content) for m in messages)
+            user = next(m for m in reversed(messages) if isinstance(m, HumanMessage))
+            if user.content == "只查一个指标":
+                seen_prompts["child"].append(text)
+                return ChatResult(generations=[ChatGeneration(message=AIMessage(content="子任务结果：42"))])
+            seen_prompts["main"].append(text)
+            if any(isinstance(m, ToolMessage) for m in messages):
+                return ChatResult(generations=[ChatGeneration(message=AIMessage(content="主任务汇总：42"))])
+            return ChatResult(
+                generations=[
+                    ChatGeneration(
+                        message=AIMessage(
+                            content="",
+                            tool_calls=[
+                                {
+                                    "name": "task",
+                                    "id": "sub1",
+                                    "args": {"description": "只查一个指标", "subagent_type": "general-purpose"},
+                                }
+                            ],
+                        )
+                    )
+                ]
+            )
+
+    async def forbidden_discover(*args, **kwargs):
+        raise AssertionError("传入预发现 mcp_discovery 时不应重新网络发现")
+
+    monkeypatch.setattr("melonclaw.tool.tools.discover_mcp_tools", forbidden_discover)
+
+    @tool("mcp__demo__ping")
+    def demo_ping() -> str:
+        """Demo MCP tool."""
+        return "pong"
+
+    demo_ping.metadata = {"mcp": True, "mcp_server": "demo"}
+    discovery = McpDiscoveryResult(
+        tools=(demo_ping,),
+        catalog={"demo": ("mcp__demo__ping",)},
+    )
+
+    async def run():
+        agent, control, settings = await build(
+            monkeypatch,
+            tmp_path,
+            SplitModel(responses=[]),
+            history_provider=FakeHistoryProvider(),
+            mcp_servers={"demo": {"transport": "streamable_http", "url": "https://example.invalid/mcp"}},
+            mcp_discovery=discovery,
+        )
+        outcome = await execute_task_agent(
+            agent,
+            run_id=uuid4(),
+            instruction="主任务请求",
+            context=AgentContext(user_id="u", tenant_id="t", tenant_name="租户"),
+            control=control,
+            settings=settings,
+        )
+        assert outcome.status == "succeeded", outcome
+        assert seen_prompts["main"] and "第1集完整内容" in seen_prompts["main"][0]
+        assert seen_prompts["child"] and "第1集完整内容" not in seen_prompts["child"][0]
+
+    asyncio.run(run())
+
+

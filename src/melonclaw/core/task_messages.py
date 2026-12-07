@@ -1,9 +1,6 @@
 """后台运行到普通会话的消息投影；无数据库、模型或凭据依赖。"""
 
-from datetime import datetime
 from uuid import UUID, uuid5
-
-from melonclaw.core.task_schedule import BEIJING
 
 
 def task_conversation(task):
@@ -58,18 +55,10 @@ def assistant_values(run):
 
 
 def task_setup_message(task, *, seq=1):
-    schedule = task["definition"]["schedule"]
-    plan = {"manual": "手动执行", "once": "指定时间一次", "daily": "每天", "weekly": "每周"}[schedule["kind"]]
-    if schedule["kind"] == "once":
-        plan += "：" + datetime.fromisoformat(schedule["run_at"]).astimezone(BEIJING).strftime("%Y-%m-%d %H:%M") + "（北京时间）"
-    elif schedule["kind"] in {"daily", "weekly"}:
-        plan += f" {schedule['local_time']}（北京时间）"
-        if schedule["kind"] == "weekly":
-            plan += f"，星期{['一','二','三','四','五','六','日'][schedule['weekday']]}"
     return {
         "id": uuid5(UUID(str(task["id"])), f"task-settings:{task['version']}"), "conversation_id": task["conversation_id"],
         "request_id": str(uuid5(UUID(str(task["id"])), f"task-settings-request:{task['version']}")), "seq": seq,
-        "role": "user", "content": f"{'创建任务' if task['version'] == 1 else '修改任务'}：{task['name']}\n执行计划：{plan}\n\n{task['definition']['instruction']}",
+        "role": "user", "content": task["definition"]["instruction"],
         "status": "completed", "display_metadata": {"task_setup": {"task_id": str(task["id"]) }},
         "created_at": task["created_at"], "updated_at": task["updated_at"],
     }

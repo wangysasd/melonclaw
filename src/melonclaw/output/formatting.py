@@ -7,6 +7,7 @@ import re
 from typing import Any
 
 from melonclaw.core.mcp_config import redact_mcp_sensitive_text
+from melonclaw.core.tool_redaction import redact_secret_text
 
 _SECRET_QUOTED_ASSIGNMENT = re.compile(
     r"(?i)(?P<key>\b(?:DEEPSEEK_API_KEY|TUSHARE_MCP_TOKEN|TAVILY_API_KEY|OPENAI_API_KEY|"
@@ -31,7 +32,7 @@ _TOKEN_PATTERN = re.compile(r"\b(?:sk|tvly)-[A-Za-z0-9_-]{8,}\b")
 
 
 def sanitize_text(value: str) -> str:
-    """隐藏常见环境变量、Token 和授权字段的值。"""
+    """隐藏常见环境变量、Token、授权字段、私钥与含密 URL。"""
 
     value = redact_mcp_sensitive_text(value)
     value = _SECRET_QUOTED_ASSIGNMENT.sub(
@@ -47,7 +48,8 @@ def sanitize_text(value: str) -> str:
         r"\g<key>\g<key_quote>\g<separator><redacted>",
         value,
     )
-    return _TOKEN_PATTERN.sub("<redacted-token>", value)
+    value = _TOKEN_PATTERN.sub("<redacted-token>", value)
+    return redact_secret_text(value)
 
 
 def _preview(value: Any, limit: int = 4000) -> str:

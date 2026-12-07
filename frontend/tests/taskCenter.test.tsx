@@ -175,13 +175,21 @@ it("keeps each task's action pending independently when requests finish out of o
 
 it("lets system admin archive or delete any task and keeps other actions with the owner", async () => {
   sessionState.userId = "admin";
-  const task = (id: string, name: string, owner: string, status: Task["status"] = "enabled"): Task => ({
+  const task = (id: string, name: string, owner: string, status: Task["status"] = "enabled", overrides: Partial<Task> = {}): Task => ({
     id, conversation_id: `chat-${id}`, owner_user_id: owner, name, version: 3, status,
     definition: { name, instruction: "整理报告", model_id: "custom:test", schedule: { kind: "manual" } },
     latest_run: { id: `run-${id}`, task_id: id, status: "succeeded", result_is_partial: false, created_at: "2026-10-14T00:00:00Z" } as TaskRun,
+    ...overrides,
   });
   vi.mocked(taskApi.list).mockResolvedValue({
-    items: [task("mine", "我的任务", "admin"), task("other", "他人日报", "alice"), task("old", "已归档他人任务", "bob", "archived")],
+    items: [
+      task("mine", "我的任务", "admin"),
+      task("other", "他人日报", "alice", "enabled", {
+        model_display_name: "爱丽丝个人模型",
+        definition: { name: "他人日报", instruction: "整理报告", model_id: "custom:alice-personal", schedule: { kind: "manual" } },
+      }),
+      task("old", "已归档他人任务", "bob", "archived"),
+    ],
     total: 3,
   });
   vi.mocked(taskApi.remove).mockResolvedValue({ deleted: true, id: "other" });
@@ -189,6 +197,7 @@ it("lets system admin archive or delete any task and keeps other actions with th
   render(<App><TaskCenter onClose={vi.fn()} onOpenConversation={open} /></App>);
   const mine = (await screen.findByRole("button", { name: "我的任务" })).closest("tr")!;
   const other = screen.getByText("他人日报").closest("tr")!;
+  expect(within(other).getAllByRole("cell")[1].textContent).toBe("爱丽丝个人模型");
   expect(within(other).queryByRole("button", { name: "他人日报" })).toBeNull();
   expect(within(other).getByText("他人日报").getAttribute("title")).toBe("他人日报（alice）");
   expect((within(other).getByRole("button", { name: /^运\s*行$/ }) as HTMLButtonElement).disabled).toBe(true);

@@ -15,6 +15,7 @@ export interface Task {
   id: string; conversation_id: string; owner_user_id?: string; name: string; version: number; status: "enabled" | "paused" | "archived";
   has_active_run?: boolean;
   next_run_at?: string | null;
+  model_display_name?: string | null;
   definition: TaskDefinition; latest_run?: TaskRun; updated_at: string; pause_reason?: string;
 }
 export interface TaskStatus { executor: { ready: boolean; running: number; last_scan_at: string | null; error: string | null }; search_available: boolean }

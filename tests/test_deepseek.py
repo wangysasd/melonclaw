@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from langchain_core.tools import ToolException
 from pydantic import ValidationError
 
-from melonclaw.core.task_policy import TaskExecutionError
 from melonclaw.tool import deepseek
 from melonclaw.tool.search import build_web_tools
 from melonclaw.tool.task_search import build_task_search_tool
@@ -103,7 +103,7 @@ def test_transient_failure_retries_then_succeeds(network, mode, status):
 def test_permanent_errors_do_not_retry(network, mode, status):
     state, calls, sleeps = network
     state['responses'] = [httpx.Response(status, text='secret-provider-body')]
-    with pytest.raises((RuntimeError, TaskExecutionError)) as caught:
+    with pytest.raises((RuntimeError, ToolException)) as caught:
         if mode == 'sync':
             build_web_tools('fixture')[0].invoke({'query': 'x'})
         else:
@@ -117,7 +117,7 @@ def test_permanent_errors_do_not_retry(network, mode, status):
 def test_retry_exhaustion_is_bounded(network, mode):
     state, calls, sleeps = network
     state['responses'] = [httpx.ReadTimeout('private-key')] * 3
-    with pytest.raises((RuntimeError, TaskExecutionError)) as caught:
+    with pytest.raises((RuntimeError, ToolException)) as caught:
         if mode == 'sync':
             build_web_tools('fixture')[0].invoke({'query': 'x'})
         else:
@@ -146,7 +146,7 @@ def test_long_retry_after_is_not_retried_early(network):
 def test_invalid_json_not_retried_and_redacted(network, mode):
     state, calls, sleeps = network
     state['responses'] = [httpx.Response(200, text='not-json-private')]
-    with pytest.raises((RuntimeError, TaskExecutionError)) as caught:
+    with pytest.raises((RuntimeError, ToolException)) as caught:
         if mode == 'sync':
             build_web_tools('fixture')[1].invoke({'url': 'https://example.org'})
         else:
@@ -229,6 +229,6 @@ def test_schema_errors_reach_both_tool_paths(network):
                           httpx.Response(200, json={'unexpected': 'private'})]
     with pytest.raises(RuntimeError, match='响应格式异常'):
         build_web_tools('fixture')[0].invoke({'query': 'x'})
-    with pytest.raises(TaskExecutionError, match='响应格式异常'):
+    with pytest.raises(ToolException, match='响应格式异常'):
         asyncio.run(build_task_search_tool('fixture').ainvoke({'query': 'x'}))
     assert len(calls) == 2

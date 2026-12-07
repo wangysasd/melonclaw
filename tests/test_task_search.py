@@ -2,13 +2,14 @@ import asyncio
 
 import httpx
 import pytest
+from langchain_core.tools import ToolException
 from pydantic import ValidationError
 
-from melonclaw.core.task_policy import TaskExecutionError
 from melonclaw.tool import deepseek as search_module
 from melonclaw.tool.search import (
     DEEPSEEK_FETCH_URL,
     DEEPSEEK_SEARCH_URL,
+    build_web_tools,
     internet_search,
     validate_public_http_url,
     web_fetch,
@@ -113,10 +114,10 @@ def test_remote_exception_is_safe_and_cancellation_is_not_swallowed(monkeypatch)
 
     monkeypatch.setattr(search_module.httpx, "AsyncClient", FakeAsyncClient)
     search = build_task_search_tool("fixture-key")
-    with pytest.raises(TaskExecutionError) as caught:
+    with pytest.raises(ToolException) as caught:
         asyncio.run(search.ainvoke({"query": "x"}))
     assert "private" not in str(caught.value)
-    assert caught.value.code == "search_failed"
+    assert "跳过公开搜索" in str(caught.value)
     FakeAsyncClient.mode = "cancel"
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(search.ainvoke({"query": "x"}))
@@ -211,6 +212,57 @@ def test_chat_search_and_fetch_tools_execute_and_redact_credentials(monkeypatch)
     assert fetch_result["title"] == "DeepSeek Fetch"
     assert fetch_result["content_truncated"] is True
     assert len(fetch_result["content"]) == 32_000
+
+
+@pytest.mark.parametrize(
+    ("date_filters", "operators"),
+    [
+        ({"after": "2026-12-01"}, "after:2026-12-01"),
+        ({"before": "2027"}, "before:2027"),
+        ({"after": "2026-12-01", "before": "2027"}, "after:2026-12-01 before:2027"),
+    ],
+)
+def test_chat_search_tool_sends_date_filters_in_query(monkeypatch, date_filters, operators):
+    requests = []
+
+    def fake_request(endpoint, payload, api_key):
+        requests.append((endpoint, payload))
+        return {"results": []}
+
+    monkeypatch.setattr("melonclaw.tool.search.request_json", fake_request)
+    search, _ = build_web_tools("fixture-key")
+    query = "中央政治局会议 2026年12月 分析研究2027年经济工作"
+    question = "中央政治局会议 2026年12月 召开 中央经济工作会议"
+
+    assert search.invoke({
+        "query": query, "count": 8, "ori_question": question, **date_filters,
+    }) == {"results": []}
+    assert requests == [(DEEPSEEK_SEARCH_URL, {
+        "query": f"{query} {operators}",
+        "count": 8,
+        "ori_question": question,
+        "need_content": False,
+    })]
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"query": "news", "after": "2026-02-29"},
+        {"query": "news", "before": "2027 site:example.org"},
+        {"query": "news", "after": 2026},
+        {"query": "x" * 113, "after": "2026-12-01"},
+        {"query": "news", "days": 3},
+    ],
+)
+def test_chat_search_tool_rejects_invalid_date_filter_calls(monkeypatch, payload):
+    def unexpected_request(*args):
+        pytest.fail("Invalid search arguments must be rejected before sending a request")
+
+    monkeypatch.setattr("melonclaw.tool.search.request_json", unexpected_request)
+    search, _ = build_web_tools("fixture-key")
+    with pytest.raises(ValidationError):
+        search.invoke(payload)
 
 
 @pytest.mark.parametrize(

@@ -204,6 +204,24 @@ def test_cancel_ack_completion_race_and_current_configuration_rerun(monkeypatch,
             assert (
                 await service.cancel("admin", UUID(next_run["id"]), idempotency_key=str(uuid4()))
             )["status"] == "succeeded"
+
+            # 取消请求先提交，随后的成功终态不能覆盖取消，且不得因 goal_complete 暂停计划。
+            raced = await service.run(
+                "admin", tid, expected_version=1, idempotency_key=str(uuid4())
+            )
+            owned_raced = await claim(queue)
+            cancel_ack = await service.cancel(
+                "admin", UUID(raced["id"]), idempotency_key=str(uuid4())
+            )
+            assert cancel_ack["status"] == "running" and cancel_ack["cancel_requested_at"]
+            assert await queue.finish(
+                owned_raced, status="succeeded", result="已完成草稿", goal_complete=True
+            )
+            raced_row = await service.get_run("admin", UUID(raced["id"]))
+            assert raced_row["status"] == "cancelled" and raced_row["result_is_partial"] is True
+            assert raced_row["result_markdown"] == "已完成草稿"
+            task_after_race = await service.repository.get_task("admin", tid)
+            assert task_after_race["status"] == "enabled" and task_after_race["pause_reason"] is None
             failed = await service.run(
                 "admin", tid, expected_version=1, idempotency_key=str(uuid4())
             )

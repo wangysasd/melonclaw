@@ -22,8 +22,17 @@ logger = logging.getLogger(__name__)
 
 
 class TaskScheduler:
-    def __init__(self, settings, storage, checkpointer, *, tracing: Tracing | None = None):
+    def __init__(
+        self,
+        settings,
+        storage,
+        checkpointer,
+        *,
+        tracing: Tracing | None = None,
+        mcp_tool_cache=None,
+    ):
         self.tracing = tracing
+        self.mcp_tool_cache = mcp_tool_cache
         self.settings = settings
         self.service = TaskService(settings, storage)
         self.queue = TaskQueueRepository(storage.engine)
@@ -36,6 +45,7 @@ class TaskScheduler:
         self.last_scan_at = None
         self.error = None
         self.next_cleanup = 0.0
+        self._cleanup_task: asyncio.Task | None = None
 
     def status(self):
         return {
@@ -64,12 +74,34 @@ class TaskScheduler:
             await self.queue.close()
             raise
 
+    async def _run_cleanup(self):
+        loop = asyncio.get_running_loop()
+        try:
+            await self.service.cleanup_checkpoints(self.checkpointer)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "任务保留数据清理未完成，稍后重试 error_type=%s",
+                type(exc).__name__,
+            )
+            self.next_cleanup = loop.time() + min(60, self.settings.task_cleanup_interval_seconds)
+        else:
+            self.next_cleanup = loop.time() + self.settings.task_cleanup_interval_seconds
+
+    async def _cancel_cleanup(self):
+        task, self._cleanup_task = self._cleanup_task, None
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
     async def close(self):
         self.stopping = True
         self.started = False
         if self.scheduler.running:
             self.scheduler.pause()
         async with self.scan_lock:
+            await self._cancel_cleanup()
             jobs = tuple(self.jobs)
             for job in jobs:
                 job.cancel()
@@ -78,8 +110,11 @@ class TaskScheduler:
                 try:
                     # 协程可能在首次运行前就被取消；它来不及自行写终态。
                     await self.queue.interrupt_running("service_shutdown")
-                except Exception:
-                    logger.warning("任务停服状态未提交，重启时将按中断处理。")
+                except Exception as exc:
+                    logger.warning(
+                        "任务停服状态未提交，重启时将按中断处理 error_type=%s",
+                        type(exc).__name__,
+                    )
             if self.scheduler.running:
                 self.scheduler.shutdown(wait=False)
                 await asyncio.sleep(0)
@@ -93,12 +128,11 @@ class TaskScheduler:
                 await self.queue.expire_queued(self.settings.task_queue_timeout_seconds)
                 await self.service.dispatch_due()
                 loop = asyncio.get_running_loop()
-                if loop.time() >= self.next_cleanup:
-                    try:
-                        await self.service.cleanup_checkpoints(self.checkpointer)
-                    except Exception:
-                        logger.warning("任务保留数据清理未完成，下轮重试。")
+                if loop.time() >= self.next_cleanup and (
+                    self._cleanup_task is None or self._cleanup_task.done()
+                ):
                     self.next_cleanup = loop.time() + self.settings.task_cleanup_interval_seconds
+                    self._cleanup_task = asyncio.create_task(self._run_cleanup())
                 while not self.stopping and len(self.jobs) < self.settings.task_global_concurrency:
                     run = await self.queue.claim(
                         global_limit=self.settings.task_global_concurrency,
@@ -110,18 +144,19 @@ class TaskScheduler:
                     self.jobs.add(job)
                     job.add_done_callback(self.jobs.discard)
                 self.last_scan_at = datetime.now(UTC)
-            except Exception:
+            except Exception as exc:
                 # 失去数据库会话后不能让旧执行继续，也不自动重连并接管新实例的运行。
                 self.error = "任务调度已停止，请检查数据库并重启 Web。"
                 self.started = False
                 self.stopping = True
                 self.scheduler.pause()
+                await self._cancel_cleanup()
                 jobs = tuple(self.jobs)
                 for job in jobs:
                     job.cancel()
                 await asyncio.gather(*jobs, return_exceptions=True)
                 await self.queue.close()
-                logger.warning(self.error)
+                logger.warning("%s error_type=%s", self.error, type(exc).__name__)
 
     async def execute(self, run):
         logger.info(
@@ -141,7 +176,7 @@ class TaskScheduler:
         async def invoke(deadline):
             user, definition, model = await self.service.execution_input(run)
             if self.tracing is None:
-                return await invoke_agent(user, definition, model)
+                return await invoke_agent(user, definition, model, deadline)
             with self.tracing.run(
                 feature="task-run", user_id=user.user_id, tenant_id=user.tenant_id,
                 conversation_id=str(run["config_snapshot"]["history"]["conversation_id"]), run_id=str(run["id"]),
@@ -149,7 +184,7 @@ class TaskScheduler:
                 metadata={"task_id": str(run["task_id"]), "model_id": definition.model_id},
             ) as trace:
                 try:
-                    outcome = await invoke_agent(user, definition, model)
+                    outcome = await invoke_agent(user, definition, model, deadline)
                 except asyncio.CancelledError:
                     trace.finish(
                         output=progress.text,
@@ -166,14 +201,21 @@ class TaskScheduler:
                                  error_code=outcome.error_code)
                 return outcome
 
-        async def invoke_agent(user, definition, model):
+        async def invoke_agent(user, definition, model, deadline):
             await self.queue.save_model_display_name(run, model.display_name)
             resources = await load_task_resources(self.service.storage, settings, user.user_id)
-            async with self.queue.transaction() as conn:
+            async with self.service.storage.engine.connect() as conn:
                 rows = await load_history(conn, user.user_id, run["config_snapshot"]["history"])
             snapshot = await prepare_history(run["config_snapshot"]["history"], rows, model, settings, content=definition.instruction, control=control)
             await self.queue.save_history(run, snapshot)
             history = RunHistoryProvider(self.service.storage.engine, user.user_id, user.tenant_id, snapshot, rows)
+            mcp_discovery = (
+                await self.mcp_tool_cache.get_or_discover(
+                    resources.mcp_servers, resources.mcp_tool_allowlists
+                )
+                if self.mcp_tool_cache is not None and resources.mcp_servers
+                else None
+            )
             agent = await build_research_agent(
                 settings,
                 workspace_dir=settings.workspace_root,
@@ -188,7 +230,14 @@ class TaskScheduler:
                     skill_mounts=resources.skill_mounts,
                     mcp_servers=resources.mcp_servers,
                     mcp_tool_allowlists=resources.mcp_tool_allowlists,
+                    mcp_discovery=mcp_discovery,
                 ),
+            )
+            when = deadline.when()
+            remaining = (
+                max(0.01, when - asyncio.get_running_loop().time())
+                if when is not None
+                else float(settings.task_execution_timeout_seconds)
             )
             return await execute_task_agent(
                 agent,
@@ -197,6 +246,7 @@ class TaskScheduler:
                 control=control,
                 settings=settings,
                 progress=progress,
+                timeout_seconds=remaining,
                 context=AgentContext(
                     user_id=user.user_id,
                     tenant_id=user.tenant_id,
@@ -218,11 +268,13 @@ class TaskScheduler:
             execution = asyncio.create_task(invoke_with_timeout())
             while not execution.done():
                 await asyncio.wait({execution}, timeout=settings.task_poll_seconds)
+                if execution.done():
+                    break
                 state = await self.queue.execution_status(run)
                 owned = state["running"]
                 if not owned or state["cancel_requested"]:
                     user_cancelled = state["cancel_requested"] and not execution.done()
-                    control.stop()
+                    control.stop("user_cancel" if user_cancelled else "shutdown")
                     execution.cancel()
                     await asyncio.gather(execution, return_exceptions=True)
                     if not owned:
@@ -257,7 +309,13 @@ class TaskScheduler:
                 getattr(exc, "error_code", None) or exc.code,
                 str(exc),
             )
-        except Exception:
+        except Exception as exc:
+            logger.warning(
+                "task_id=%s run_id=%s stage=execute error_type=%s",
+                run["task_id"],
+                run["id"],
+                type(exc).__name__,
+            )
             # 数据库异常也不得把连接地址、模型响应或凭据写进终态。
             outcome = TaskOutcome(
                 "failed",

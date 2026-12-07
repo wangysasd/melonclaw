@@ -5,7 +5,11 @@ import httpx
 import openai
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain.agents.middleware.tool_call_limit import ToolCallLimitExceededError
-from langchain_core.exceptions import ContextOverflowError, ModelRefusalError
+from langchain_core.exceptions import (
+    ContextOverflowError,
+    ModelInvalidRequestError,
+    ModelRefusalError,
+)
 from langchain_core.tools import ToolException
 
 from melonclaw.core.chat_model import (
@@ -58,7 +62,7 @@ def execution_error_code(exc: Exception) -> str:
         return "anthropic_message_format_error"
     if isinstance(exc, (ModelCallLimitExceededError, ToolCallLimitExceededError)):
         return "agent_call_limit_exceeded"
-    if isinstance(exc, (ModelInvocationError, ContextOverflowError)):
+    if isinstance(exc, (ModelInvocationError, ContextOverflowError, ModelInvalidRequestError)):
         return "model_execution_failed"
     return "tool_execution_failed" if isinstance(exc, ToolException) else "agent_execution_failed"
 

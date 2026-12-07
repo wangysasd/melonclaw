@@ -7,12 +7,15 @@ from melonclaw.database.schema import chat_conversations, chat_messages, tasks
 
 
 async def conversation_task(conn, user, conversation_id, message_id, request_id, *,
-                            require_pending=False):
-    conversation = (await conn.execute(select(chat_conversations).where(
+                            require_pending=False, for_update=True):
+    conv_query = select(chat_conversations).where(
         chat_conversations.c.id == conversation_id,
         chat_conversations.c.user_id == user.user_id,
         chat_conversations.c.status == "active",
-    ).with_for_update())).mappings().first()
+    )
+    if for_update:
+        conv_query = conv_query.with_for_update()
+    conversation = (await conn.execute(conv_query)).mappings().first()
     if conversation is None:
         raise task_not_found()
     if conversation["project_id"] is not None:
@@ -32,9 +35,10 @@ async def conversation_task(conn, user, conversation_id, message_id, request_id,
         ))
         if pending is None:
             raise TaskError("request_finished", "本轮聊天已结束，请重新发送配置要求。")
-    current = (await conn.execute(select(tasks).where(
-        tasks.c.conversation_id == conversation_id,
-    ).with_for_update())).mappings().first()
+    task_query = select(tasks).where(tasks.c.conversation_id == conversation_id)
+    if for_update:
+        task_query = task_query.with_for_update()
+    current = (await conn.execute(task_query)).mappings().first()
     if current and (current["owner_user_id"] != user.user_id or current["tenant_id"] != user.tenant_id):
         raise task_not_found()
     return dict(current) if current else None

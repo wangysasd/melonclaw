@@ -17,7 +17,7 @@ from test_task_postgres import claim, database_fixture, enqueue, install_model
 from melonclaw.core import task_agent
 from melonclaw.core.agent import AgentContext
 from melonclaw.core.task_errors import TaskError
-from melonclaw.core.task_history import history_messages, merge_text_messages
+from melonclaw.core.task_history import history_messages, merge_text_messages, source_digest
 from melonclaw.database.schema import users
 from melonclaw.middleware.task_context import TaskContextMiddleware
 from melonclaw.repository.task_history import capture_history, load_history
@@ -69,7 +69,7 @@ def test_three_runs_continue_from_history_and_publish_only_assistants(monkeypatc
             _, rows, _ = await storage.list_messages(cid, "admin", limit=100, before_seq=None)
             assert [row["role"] for row in rows] == ["user", "assistant", "assistant", "assistant"]
             assert all(row["status"] == "completed" for row in rows)
-            assert "创建任务" in rows[0]["content"]
+            assert rows[0]["content"] == "写一部30集小说，每次继续写一集，主角林舟。"
             assert "第1集" in str(model.seen[2]) and "第2集" in str(model.seen[2])
             assert "已成功交付 2 次" in str(model.seen[2])
             assistant_history = [m for m in model.seen[2] if isinstance(m, AIMessage)]
@@ -121,7 +121,7 @@ def test_long_history_is_summarized_without_deleting_recent_or_original(monkeypa
     model = RecordingModel(responses=[AIMessage(content="前文摘要：主角林舟得到钥匙，尚未打开暗门。来源消息 #1。")])
     monkeypatch.setattr("melonclaw.services.task_history.build_chat_model", lambda *a, **k: model)
     now = datetime.now(UTC)
-    rows = [{"id": uuid4(), "seq": index + 1, "role": "assistant", "content": "旧剧情钥匙" * 700 if index == 0 else "最近一集：来到暗门。", "status": "completed", "display_metadata": {}, "created_at": now} for index in range(2)]
+    rows = [{"id": uuid4(), "seq": index + 1, "role": "assistant", "content": "旧剧情钥匙" * 2000 if index == 0 else "最近一集：来到暗门。", "status": "completed", "display_metadata": {}, "created_at": now} for index in range(2)]
     snapshot = {"sources": [], "completed_runs": 2, "summary": "", "summary_until": 0}
 
     async def run():
@@ -129,9 +129,116 @@ def test_long_history_is_summarized_without_deleting_recent_or_original(monkeypa
         assert result["summary_until"] == 1 and "林舟" in result["summary"]
         messages = history_messages(rows, result)
         assert "最近一集" in str(messages)
-        assert rows[0]["content"] == "旧剧情钥匙" * 700
+        assert rows[0]["content"] == "旧剧情钥匙" * 2000
         assert snapshot["summary"] == ""
         assert model.seen
+
+    asyncio.run(run())
+
+
+def test_history_budget_handles_long_chinese_instruction_and_beijing_time_and_digest(tmp_path):
+    now = datetime(2026, 10, 14, 1, 0, tzinfo=UTC)
+    row_base = {
+        "id": uuid4(),
+        "seq": 1,
+        "role": "user",
+        "content": "每日追踪总结",
+        "status": "completed",
+        "display_metadata": {"task_setup": {"task_id": "t1"}},
+        "created_at": now,
+    }
+    row_with_nested = {
+        **row_base,
+        "display_metadata": {
+            "task_setup": {"task_id": "t1"},
+            "task_history": {"sources": [{"id": "x", "seq": 1, "sha256": "abc"}], "summary": "nested"},
+        },
+    }
+    # 剥离嵌套 task_history，防止 O(N^2) 哈希耦合。
+    assert source_digest(row_base) == source_digest(row_with_nested)
+    projected = history_messages([row_base], {"summary_until": 0})
+    assert "2026-10-14T09:00:00+08:00" in projected[0].content
+
+    async def run():
+        snapshot = {"sources": [], "completed_runs": 0, "summary": "", "summary_until": 0}
+        # 32K 窗口 + 10,000 中文字符要求：Token 估算下不应误报 history_context_limit。
+        result = await prepare_history(
+            snapshot,
+            [row_base],
+            SimpleNamespace(context_window=32768),
+            settings_for(tmp_path),
+            content="研" * 10000,
+        )
+        assert result["summary_until"] == 0
+
+    asyncio.run(run())
+
+
+def test_run_history_provider_hydrate_uses_lightweight_verify_and_cached_messages(monkeypatch):
+    verify_calls = []
+
+    class FakeConn:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    class FakeEngine:
+        def connect(self):
+            return FakeConn()
+
+    async def fake_verify(conn, user_id, snap, *, expected_digests=None):
+        verify_calls.append((user_id, snap["task_id"], expected_digests))
+
+    async def forbidden_load(*args, **kwargs):
+        raise AssertionError("hydrate 不应全量调用 load_history")
+
+    monkeypatch.setattr("melonclaw.services.task_history.verify_history_access", fake_verify)
+    monkeypatch.setattr("melonclaw.services.task_history.load_history", forbidden_load)
+    now = datetime(2026, 10, 14, 1, 0, tzinfo=UTC)
+    rows = [{"id": uuid4(), "seq": 1, "role": "assistant", "content": "第1集", "status": "completed", "display_metadata": {}, "created_at": now}]
+    snap = {"task_id": "t1", "conversation_id": str(uuid4()), "sources": [], "completed_runs": 1, "summary": "", "summary_until": 0}
+    provider = RunHistoryProvider(FakeEngine(), "admin", "system", snap, rows)
+    ctx = AgentContext(user_id="admin", tenant_id="system", tenant_name="系统")
+
+    async def run():
+        first = await provider.hydrate(ctx, "")
+        second = await provider.hydrate(ctx, "")
+        assert first["history_messages"] == second["history_messages"]
+        assert len(verify_calls) == 2
+
+    asyncio.run(run())
+
+
+@pg
+def test_hydrate_detects_midrun_same_id_content_mutation(monkeypatch, tmp_path):
+    from melonclaw.database.schema import chat_messages
+
+    install_model(monkeypatch)
+
+    async def run():
+        async with database_fixture() as storage:
+            service = TaskScheduler(settings_for(tmp_path), storage, InMemorySaver()).service
+            saved = await enqueue(service)
+            cid = UUID(saved["task"]["conversation_id"])
+            await storage.task_queue.finish(await claim(storage.task_queue), status="succeeded", result="第一集原文")
+            async with storage.engine.connect() as conn:
+                snap = await capture_history(conn, "admin", cid)
+                rows = await load_history(conn, "admin", snap)
+            provider = RunHistoryProvider(storage.engine, "admin", "system", snap, rows)
+            ctx = AgentContext(user_id="admin", tenant_id="system", tenant_name="系统")
+            assert (await provider.hydrate(ctx, ""))["completed_runs"] == 1
+            # 模拟运行期间同 ID 消息正文被篡改：轻量校验须在 DB 侧检测 md5 变化并拒绝。
+            async with storage.engine.begin() as conn:
+                await conn.execute(
+                    update(chat_messages)
+                    .where(chat_messages.c.id == rows[-1]["id"])
+                    .values(content="被篡改的正文")
+                )
+            with pytest.raises(TaskError) as caught:
+                await provider.hydrate(ctx, "")
+            assert caught.value.error_code == "history_changed"
 
     asyncio.run(run())
 
@@ -168,7 +275,7 @@ def test_summary_is_reused_when_prior_sources_are_unchanged(monkeypatch, tmp_pat
         async with database_fixture() as storage:
             service = TaskScheduler(settings_for(tmp_path), storage, InMemorySaver()).service
             saved = await enqueue(service)
-            await storage.task_queue.finish(await claim(storage.task_queue), status="succeeded", result="林舟得到钥匙" * 700)
+            await storage.task_queue.finish(await claim(storage.task_queue), status="succeeded", result="林舟得到钥匙" * 2000)
             tid = UUID(saved["task"]["id"])
             await service.run("admin", tid, expected_version=1, idempotency_key=str(uuid4()))
             second = await claim(storage.task_queue)

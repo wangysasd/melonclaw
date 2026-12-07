@@ -113,7 +113,7 @@ export default function TaskCenter({ onClose, onOpenConversation }: { onClose: (
               ? <Button type="link" className="task-name-link" title={title} onClick={() => onOpenConversation?.(task.conversation_id)}>{v}</Button>
               : <span className="task-name-text" title={title}>{v}</span>;
           } },
-          { title: "任务模型", className: "task-cell-muted", ellipsis: true, width: 180, render: (_, task) => session.modelOptions.find(m => m.id === task.definition.model_id)?.display_name ?? task.definition.model_id },
+          { title: "任务模型", className: "task-cell-muted", ellipsis: true, width: 180, render: (_, task) => session.modelOptions.find(m => m.id === task.definition.model_id)?.display_name ?? task.model_display_name ?? task.definition.model_id },
           { title: "执行计划", className: "task-cell-muted", ellipsis: true, width: 180, render: (_, task) => <div>{task.definition.schedule.kind === "once" ? <>一次 {task.definition.schedule.run_at ? zonedLocal(task.definition.schedule.run_at).replace("T", " ") : "—"}</> : scheduleLabel(task.definition.schedule)}</div> },
           { title: "状态", dataIndex: "status", width: 90, render: v => <StatusTag status={v} /> },
           { title: "最近一次运行", width: 240, render: (_, task) => {

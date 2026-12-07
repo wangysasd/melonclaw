@@ -44,3 +44,11 @@ find_tools 是内部状态请求，不执行外部工具、不改变授权，不
 验证：真实 Deep Agents 图覆盖语义／精确两条路径，同一条用户消息内收到最终回执并调用离线工具，精确加载零选择模型调用；同时覆盖无匹配、失败回执、未知名称整批拒绝、超容量、并行预算与跨消息池复用。真实外部 MCP 返回仍需部署环境验证。
 
 本次验证结果：定向工具链 30 项通过，`scripts/check.sh` 全部通过（后端编译、全量测试、lint、锁文件及前端 lint／类型／测试、文档链接与空白检查）。
+
+## Skill 关联工具按需披露（2026-12-06）
+
+基于 `deepagents==0.7.44` 的 `SkillsMiddleware` `SkillToolResolver`（`metadata.include_tools` + `_tool_disclosure`），主 Agent、子 Agent 与无人值守分支统一将 `ToolPoolMiddleware` 置于 `StaticSkillsMiddleware` 之前，普通聊天主/子 Agent 均在 `StaticSkillsMiddleware` 之前挂载 `SkillFilterMiddleware`，并为 `StaticSkillsMiddleware` 注入 `middleware/skill_refresh.py` 的 `build_authorized_skill_tool_resolver`。
+
+当模型通过 `read_file` 读取声明了 `metadata.include_tools`（空格分隔的精确工具名）的可见 `SKILL.md` 后，官方 `SkillsMiddleware` 在下一次模型调用自动经 resolver 披露对应工具，无需额外调用 `find_tools` 或触发选择器模型；支持 `mid_conversation_tools` 的模型走内联披露以保住前缀缓存，其余模型追加至工具列表末尾。摘要外层计数仍仅按 `ToolPoolMiddleware.filter_request` 估算（不提前放行 Skill 工具以避免干扰官方内联披露语义），实际出站工具 schema 由最内侧 `UsageObservationMiddleware` 统计，溢出仍由 `ContextOverflowError` 兜底。
+
+安全边界：resolver 仅索引当前 Agent 已授权的 `BaseTool`（子 Agent 显式剔除 `configure_task` 与环境变量管理工具，无人值守分支与 `scope_allowed` 求交集），严格精确匹配，不猜测前缀、不扩大授权、不绕过 HITL 或 `TaskPolicyMiddleware`；主/子 Agent 被 `SkillFilterMiddleware` 排除的 Skill 不会触发披露，且 `_skill_tools_disclosed` 私有状态不向子 Agent 传播。

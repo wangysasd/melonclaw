@@ -9,7 +9,7 @@ from melonclaw.core.task_errors import TaskError
 from melonclaw.core.task_schedule import BEIJING
 from melonclaw.core.task_snapshot import TaskDefinition
 from melonclaw.repository.task_configuration import conversation_task
-from melonclaw.repository.tasks import TaskTransaction, json_value, task_lock
+from melonclaw.repository.tasks import TaskTransaction, json_value
 from melonclaw.services.tasks import TaskService
 
 
@@ -28,11 +28,13 @@ class TaskConfigurationService:
             storage = self.runtime.require_ready()
             service = TaskService(self.runtime.settings, storage)
             if action == "inspect":
-                async with storage.engine.begin() as conn:
-                    await task_lock(conn)
+                async with storage.engine.connect() as conn:
                     user = await storage.get_user_context(context.user_id, connection=conn)
                     self.identity(context, user)
-                    current = await conversation_task(conn, user, conversation_id, message_id, context.request_id)
+                    current = await conversation_task(
+                        conn, user, conversation_id, message_id, context.request_id,
+                        for_update=False,
+                    )
                     timestamp = await TaskTransaction(conn, user).current_time()
                 models = await self.runtime.models(context.user_id)
                 return {"status": "ready", "version": current["version"] if current else 0,

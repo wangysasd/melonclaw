@@ -25,7 +25,7 @@ from melonclaw.database.schema import (
     task_runs,
     tasks,
 )
-from melonclaw.database.update_runner import apply_schema_updates
+from melonclaw.database.update_runner import apply_schema_updates, record_initialized_schema
 from melonclaw.database.updates.task_center import TASK_TABLE_NAMES
 from melonclaw.repository import BusinessRepository, seed_demo_data
 from melonclaw.repository.accounts import AccountConflict
@@ -54,6 +54,13 @@ async def database_fixture():
                 lambda sync: metadata.create_all(
                     sync,
                     tables=[t for t in metadata.sorted_tables if t.name not in TASK_TABLE_NAMES],
+                )
+            )
+            await record_initialized_schema(conn)
+            await conn.execute(
+                text(
+                    "DELETE FROM melonclaw_schema_updates "
+                    "WHERE update_id IN ('20261010_task_center', '20261015_task_reliability')"
                 )
             )
         await seed_demo_data(database)
@@ -493,10 +500,38 @@ def test_task_list_owner_scope_and_admin_overview(monkeypatch, tmp_path):
             await accounts.save_tenant("team", "测试租户", True, create=True)
             await accounts.save_user("alice", "用户甲", "team", password="alice-pass")
             await accounts.save_user("bob", "用户乙", "team", password="bob-pass")
+            await storage.create_provider_row(
+                provider_key="alice-provider",
+                scope="global",
+                source_type="manual",
+                display_name="爱丽丝供应商",
+                provider_type="openai_compatible",
+                base_url="https://example.invalid/v1",
+                api_key="alice-placeholder",
+                models_endpoint=None,
+                created_by="admin",
+            )
+            await storage.create_model_row(
+                model_key="alice-personal",
+                provider_key="alice-provider",
+                scope="user",
+                source_type="manual",
+                display_name="爱丽丝个人模型",
+                model_name="alice-model",
+                created_by="alice",
+            )
             service = TaskService(settings_for(tmp_path), storage)
-            for owner, enabled in (("admin", True), ("alice", True), ("bob", False)):
-                await service.save(owner, definition=definition(name=owner + "任务"),
-                                   enabled=enabled, idempotency_key=str(uuid4()))
+            for owner, enabled, model_id in (
+                ("admin", True, "custom:offline"),
+                ("alice", True, "custom:alice-personal"),
+                ("bob", False, "custom:offline"),
+            ):
+                await service.save(
+                    owner,
+                    definition=definition(name=owner + "任务", model_id=model_id),
+                    enabled=enabled,
+                    idempotency_key=str(uuid4()),
+                )
             repository = service.repository
             for owner in ("alice", "bob"):
                 result = await repository.list_tasks(owner)
@@ -505,6 +540,8 @@ def test_task_list_owner_scope_and_admin_overview(monkeypatch, tmp_path):
             result = await repository.list_tasks("admin")
             assert result["total"] == 3
             assert {item["owner_user_id"] for item in result["items"]} == {"admin", "alice", "bob"}
+            alice_item = next(item for item in result["items"] if item["owner_user_id"] == "alice")
+            assert alice_item["model_display_name"] == "爱丽丝个人模型"
             assert (await repository.list_tasks("admin", name="alice"))["total"] == 1
             assert (await repository.list_tasks("admin", status="paused"))["total"] == 1
             pages = [await repository.list_tasks("admin", page=i, page_size=1)

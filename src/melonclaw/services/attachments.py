@@ -390,16 +390,53 @@ class AttachmentService:
         if record is None:
             return
         semaphore = self._parse_semaphore or asyncio.Semaphore(1)
+        lease_lost = asyncio.Event()
         lease_task = asyncio.create_task(
-            self._renew_parse_lease(attachment_id, attempt_id, settings.attachment_parse_lease_seconds)
+            self._renew_parse_lease(
+                attachment_id,
+                attempt_id,
+                settings.attachment_parse_lease_seconds,
+                lease_lost=lease_lost,
+            )
         )
         temp_dir = None
+        acquired = False
         try:
             local = LocalAttachmentStorage(await self._workspace_for_record(record))
             source = local.original_path(attachment_id)
             temp_dir = local.create_parse_temp_dir(attachment_id)
             timeout = settings.attachment_parse_timeout_seconds if on_request else None
-            async with asyncio.timeout(timeout), semaphore:
+            # 排队等待使用独立超时并与失租事件竞态，避免无界积压或失租后重复发起远端 OCR。
+            async with asyncio.timeout(timeout):
+                acquire_task = asyncio.create_task(semaphore.acquire())
+                lost_task = asyncio.create_task(lease_lost.wait())
+                try:
+                    done, pending = await asyncio.wait(
+                        {acquire_task, lost_task},
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    for task in pending:
+                        task.cancel()
+                    await asyncio.gather(*pending, return_exceptions=True)
+                    if acquire_task in done and not acquire_task.cancelled() and acquire_task.exception() is None:
+                        acquired = True
+                    if lease_lost.is_set():
+                        return
+                except BaseException:
+                    for task in (acquire_task, lost_task):
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(acquire_task, lost_task, return_exceptions=True)
+                    if acquire_task.done() and not acquire_task.cancelled() and acquire_task.exception() is None:
+                        acquired = True
+                    raise
+            if not await storage.renew_attachment_parse_lease(
+                attachment_id,
+                attempt_id,
+                lease_seconds=settings.attachment_parse_lease_seconds,
+            ):
+                return
+            async with asyncio.timeout(timeout):
                 if on_request:
                     if attachment is None:
                         attachment = await self._validate_source(
@@ -441,12 +478,21 @@ class AttachmentService:
         except Exception:
             await storage.fail_attachment_parse(attachment_id, attempt_id, "attachment_parse_failed")
         finally:
+            if acquired:
+                semaphore.release()
             lease_task.cancel()
             await asyncio.gather(lease_task, return_exceptions=True)
             if temp_dir is not None and temp_dir.exists():
                 local.remove_path(temp_dir)
 
-    async def _renew_parse_lease(self, attachment_id: UUID, attempt_id: str, lease_seconds: int) -> None:
+    async def _renew_parse_lease(
+        self,
+        attachment_id: UUID,
+        attempt_id: str,
+        lease_seconds: int,
+        *,
+        lease_lost: asyncio.Event | None = None,
+    ) -> None:
         interval = max(1, lease_seconds // 2)
         try:
             while True:
@@ -456,36 +502,83 @@ class AttachmentService:
                     attempt_id,
                     lease_seconds=lease_seconds,
                 ):
+                    if lease_lost is not None:
+                        lease_lost.set()
                     return
         except asyncio.CancelledError:
             raise
         except Exception:
-            # 续租瞬时失败时让当前解析完成或超时，最终 CAS 会拒绝过期 claim。
+            # 续租瞬时失败时让当前解析完成或超时；获取信号量前的复验与最终 CAS 会拒绝失租尝试。
             return
 
-    async def hydration_provider(self, user_message_id: str) -> dict[str, Any]:
+    async def hydration_provider(
+        self,
+        user_message_id: str,
+        *,
+        run_cache: dict[str, list[dict[str, Any]]] | None = None,
+        include_image_bytes: bool = True,
+    ) -> dict[str, Any]:
         """按业务消息 ID 查附件，供请求期中间件构造模型内容块。
 
         历史重放、附件被清理或租户变化后的旧消息都可能引用已不可用的附件。
         这里对不可用附件降级为提示块，避免单个坏附件让整轮执行失败；真正的
         ``attachment_unavailable`` 错误只在发送前的绑定阶段抛出。
+        非业务 UUID 的消息 ID（如框架合成消息自动生成的 ``lc_<uuid4>``）直接返回空。
+
+        当传入 ``run_cache`` 时，只缓存不含 ``base64`` 的轻量附件描述符，图片字节
+        复用进程内 ``OutboundImageEncoder`` 缓存，避免工具循环重复查库且不把图片
+        字节写入运行上下文。
         """
 
-        message_id = UUID(str(user_message_id))
-        records = await self._repository().attachment_records_for_message(message_id)
+        try:
+            message_id = UUID(str(user_message_id))
+        except (TypeError, ValueError):
+            return {"attachments": []}
+        cache_key = str(message_id)
+        if run_cache is not None and cache_key in run_cache:
+            descriptors = run_cache[cache_key]
+        else:
+            records = await self._repository().attachment_records_for_message(message_id)
+            workspace_cache: dict[tuple[str, Any, Any], Path | None] = {}
+            descriptors = []
+            for record in records:
+                descriptors.append(
+                    await self._hydration_descriptor(record, workspace_cache=workspace_cache)
+                )
+            if run_cache is not None:
+                run_cache[cache_key] = descriptors
         blocks: list[dict[str, Any]] = []
-        for record in records:
-            block = await self._hydration_block(record)
-            if block is not None:
-                blocks.append(block)
+        for descriptor in descriptors:
+            blocks.append(
+                await self._materialize_hydration_block(
+                    descriptor, include_image_bytes=include_image_bytes
+                )
+            )
         return {"attachments": blocks}
 
-    async def _hydration_block(self, record: dict[str, Any]) -> dict[str, Any]:
+    async def _hydration_descriptor(
+        self,
+        record: dict[str, Any],
+        *,
+        workspace_cache: dict[tuple[str, Any, Any], Path | None] | None = None,
+    ) -> dict[str, Any]:
         if record["status"] in {"deleted", "expired"}:
             return self._unavailable_block(record)
-        try:
-            workspace = await self._workspace_for_record(record)
-        except AttachmentNotFoundError:
+        scope_key = (
+            str(record["user_id"]),
+            record["project_id"],
+            record["owner_conversation_id"],
+        )
+        if workspace_cache is not None and scope_key in workspace_cache:
+            workspace = workspace_cache[scope_key]
+        else:
+            try:
+                workspace = await self._workspace_for_record(record)
+            except AttachmentNotFoundError:
+                workspace = None
+            if workspace_cache is not None:
+                workspace_cache[scope_key] = workspace
+        if workspace is None:
             return self._unavailable_block(record)
         local = LocalAttachmentStorage(workspace)
         if record["kind"] == "archive":
@@ -509,20 +602,49 @@ class AttachmentService:
         path = local.original_path(record["id"])
         if not path.is_file():
             return self._unavailable_block(record)
-        try:
-            encoded, media_type = await self._image_encoder_instance().encode(
-                record["id"], path, record["media_type"]
-            )
-        except Exception:
-            # 图片解码失败同样降级，不让整轮执行带上不可恢复的附件错误。
-            return self._unavailable_block(record)
         return {
             "type": "image",
             "attachment_id": str(record["id"]),
-            "base64": encoded,
-            "mime_type": media_type,
+            "media_type": record["media_type"],
             "file_name": record["original_name"],
             "first_frame_only": first_frame_only,
+            "workspace": str(workspace),
+        }
+
+    async def _materialize_hydration_block(
+        self,
+        descriptor: dict[str, Any],
+        *,
+        include_image_bytes: bool,
+    ) -> dict[str, Any]:
+        if descriptor["type"] != "image":
+            return {**descriptor}
+        if not include_image_bytes:
+            return {
+                "type": "image",
+                "attachment_id": descriptor["attachment_id"],
+                "file_name": descriptor["file_name"],
+                "first_frame_only": descriptor["first_frame_only"],
+            }
+        path = LocalAttachmentStorage(Path(descriptor["workspace"])).original_path(
+            descriptor["attachment_id"]
+        )
+        if not path.is_file():
+            return {"type": "unavailable", "file_name": descriptor["file_name"]}
+        try:
+            encoded, media_type = await self._image_encoder_instance().encode(
+                descriptor["attachment_id"], path, descriptor["media_type"]
+            )
+        except Exception:
+            # 图片解码失败同样降级，不让整轮执行带上不可恢复的附件错误。
+            return {"type": "unavailable", "file_name": descriptor["file_name"]}
+        return {
+            "type": "image",
+            "attachment_id": descriptor["attachment_id"],
+            "base64": encoded,
+            "mime_type": media_type,
+            "file_name": descriptor["file_name"],
+            "first_frame_only": descriptor["first_frame_only"],
         }
 
     @staticmethod

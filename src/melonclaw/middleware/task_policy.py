@@ -56,13 +56,16 @@ class TaskPolicyMiddleware(AgentMiddleware):
         self.control.check()
         value = response.model_response if isinstance(response, ExtendedModelResponse) else response
         messages = [value] if isinstance(value, AIMessage) else value.result
-        # 整批预检，避免同一响应中合法搜索先执行、随后才发现危险工具。
+        # 整批预检，避免同一响应中合法搜索先执行、随后才发现危险工具；
+        # 仅含畸形工具调用时框架不会进入 ToolNode，须显式拒绝以免误落成空答案或草稿成功。
         for message in messages:
             if isinstance(message, AIMessage):
-                if message.invalid_tool_calls:
-                    raise TaskExecutionError("tool_protocol_error", "模型工具参数无法解析。")
+                for bad in message.invalid_tool_calls:
+                    self._check_tool(bad.get("name"))
                 for call in message.tool_calls:
                     self._check_tool(call.get("name"))
+                if message.invalid_tool_calls:
+                    raise TaskExecutionError("tool_protocol_error", "模型工具参数无法解析。")
         return response
 
     def _check_tool(self, name):

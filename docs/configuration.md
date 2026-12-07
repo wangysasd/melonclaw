@@ -37,6 +37,8 @@
 | `MELONCLAW_SMS_ENABLED` | 短信验证总开关，默认 false。关闭时不要求阿里云凭据，密码登录不受影响 |
 | `MELONCLAW_REGISTRATION_ENABLED` | 自助注册开关，默认 false，且必须同时开启短信。关闭时已绑定用户仍可短信登录 |
 | `MELONCLAW_AGENT_INTERPRETER_ENABLED` | 普通聊天主 Agent 是否启用 QuickJS 解释器（`eval` 与只读联网 PTC），默认 false。关闭时省去解释器系统提示与 `eval` 工具，修改后重启后端生效 |
+| `MELONCLAW_AGENT_SEARCH_TOOL_CALL_LIMIT` / `MELONCLAW_AGENT_FETCH_TOOL_CALL_LIMIT` / `MELONCLAW_AGENT_EVAL_TOOL_CALL_LIMIT` / `MELONCLAW_AGENT_TASK_TOOL_CALL_LIMIT` | 单条消息各高频工具软上限，默认 20/20/20/10（`0` 禁用；`task` 仅主 Agent）；超限温和拒止而不中断整轮，`eval` 内部 PTC 仍走独立预算，无人值守保留单工具软限额并由 `TaskRunControl` 控制总预算，详见[运行控制](design-docs/agent-runtime-controls.md) |
+| `MELONCLAW_AGENT_TOOL_RESULT_PII_REDACTION_ENABLED` | 工具结果落入 Checkpoint、发往外部 LLM 与 v3 工具事件前是否脱敏常见凭据与已知应用密钥，默认 true |
 | `MELONCLAW_MCP_DISCOVERY_TIMEOUT_SECONDS` | 单个 MCP 服务冷发现超时（秒），默认 15，须为正整数 |
 | `MELONCLAW_MCP_FAILURE_COOLDOWN_SECONDS` | 单个 MCP 服务瞬时失败后的冷却时间（秒），默认 60，须为正整数；冷却期内不重复阻塞重试 |
 | `MELONCLAW_HOST` | Web 监听地址，默认 `127.0.0.1`。由 `core/config.py` 的 `web_bind()` 解析，不进入 Settings |

@@ -33,5 +33,5 @@ def build_task_completion_tool(control):
     def complete_task() -> dict:
         """仅当用户明确设定的有限目标已全部完成时调用，例如完成全部30集小说。成功交付本轮最终正文后系统将暂停未来计划；本轮结束、失败、预算不足和普通每日循环均不能视为整体任务完成。"""
         control.complete()
-        return {"completion_requested": True, "note": "请交付本轮完整最终正文；仅在正文成功提交且任务配置未改变时停止后续计划。"}
+        return {"completion_requested": True, "note": "请在本轮最终回复中直接交付完整最终正文（不要把正文拆到前一步而本轮只回复确认语）；仅在正文成功提交且任务配置未改变时停止后续计划。"}
     return complete_task

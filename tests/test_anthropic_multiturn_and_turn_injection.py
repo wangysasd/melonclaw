@@ -433,7 +433,11 @@ def test_tool_loop_dedup_turn_note_and_attachment_hydration_order(monkeypatch, t
                 msg = AIMessage(content="全部完成。")
             return ChatResult(generations=[ChatGeneration(message=msg)])
 
+    hydrate_calls = 0
+
     async def hydrate(user_message_id: str) -> dict:
+        nonlocal hydrate_calls
+        hydrate_calls += 1
         assert user_message_id == "u-attach"
         return {
             "attachments": [
@@ -468,6 +472,7 @@ def test_tool_loop_dedup_turn_note_and_attachment_hydration_order(monkeypatch, t
             context=ctx,
         )
         assert len(captured_requests) == 3
+        assert hydrate_calls == 1
         for call_messages in captured_requests:
             notes = [m for m in call_messages if is_turn_note(m)]
             assert len(notes) == 1

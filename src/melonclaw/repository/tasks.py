@@ -17,6 +17,7 @@ from melonclaw.core.task_snapshot import task_thread_id
 from melonclaw.database.schema import (
     chat_conversations,
     chat_messages,
+    model_configs,
     task_operations,
     task_runs,
     tasks,
@@ -425,21 +426,47 @@ class TaskRepository:
                     )
                 ).mappings()
             ]
-            latest = (
-                await conn.execute(
-                    select(*run_summary_columns())
-                    .where(
-                        task_runs.c.task_id.in_([r["id"] for r in rows]),
+            lookup = {}
+            model_names = {}
+            if rows:
+                latest = (
+                    await conn.execute(
+                        select(*run_summary_columns())
+                        .where(
+                            task_runs.c.task_id.in_([r["id"] for r in rows]),
+                        )
+                        .distinct(task_runs.c.task_id)
+                        .order_by(
+                            task_runs.c.task_id, task_runs.c.created_at.desc(), task_runs.c.id.desc()
+                        )
                     )
-                    .distinct(task_runs.c.task_id)
-                    .order_by(
-                        task_runs.c.task_id, task_runs.c.created_at.desc(), task_runs.c.id.desc()
-                    )
-                )
-            ).mappings()
-            lookup = {r["task_id"]: dict(r) for r in latest}
+                ).mappings()
+                lookup = {r["task_id"]: dict(r) for r in latest}
+                model_keys = sorted({
+                    str(r["definition"]["model_id"]).removeprefix("custom:")
+                    for r in rows
+                    if isinstance(r.get("definition"), dict)
+                    and str(r["definition"].get("model_id", "")).startswith("custom:")
+                })
+                if model_keys:
+                    model_rows = (
+                        await conn.execute(
+                            select(model_configs.c.model_key, model_configs.c.display_name).where(
+                                model_configs.c.model_key.in_(model_keys)
+                            )
+                        )
+                    ).mappings()
+                    model_names = {
+                        f"custom:{row['model_key']}": row["display_name"] for row in model_rows
+                    }
             for row in rows:
                 row["latest_run"] = lookup.get(row["id"])
+                model_id = (
+                    row["definition"].get("model_id")
+                    if isinstance(row.get("definition"), dict)
+                    else None
+                )
+                row["model_display_name"] = model_names.get(model_id) if model_id else None
         return {"items": rows, "total": total}
 
     async def runs(self, user_id, task_id, *, page=1, page_size=20):

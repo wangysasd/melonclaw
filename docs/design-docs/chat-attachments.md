@@ -13,13 +13,13 @@ base64。附件必须经过当前用户唯一有效租户归属、工作区和�
 浏览器以 multipart 调用 Project 的 `POST /api/projects/{project_id}/attachments` 或普通会话的
 `POST /api/conversations/{conversation_id}/attachments`。服务端流式计算 SHA-256、校验内容，
 把原件写入当前工作区的 `.attachments/<attachment_id>/original/blob`。需要 OCR 的文件在上传请求中调用 DeepSeek。
-本地文本与表格由附件解析子进程读取。派生正文统一存为 `derived/index.md` 与分片。
+本地文本与表格由附件解析子进程读取（`.xlsx` / `.xls` / `.csv` 通过文件句柄流式读取并在行渲染阶段按字符上限提前截停）。派生正文统一存为 `derived/index.md`（不超过 16,000 字符直接内联以省去目录→分片二次往返，但行数超过 `read_file` 默认 1,000 行时仍分页读取；超长文档拆分为 `part-NNN.md` 分片）。
 发送消息时提交 `attachment_ids`，Repository 在同一事务中锁定 Conversation 和附件，写入消息关系，
 并把 staged 附件转为 attached。
 
-视觉模型请求由 `AttachmentHydrationMiddleware` 生成标准图片块。出站图片由
-`services/attachment_images.py` 按附件版本缓存，最长边超过
-`MELONCLAW_ATTACHMENT_IMAGE_MAX_EDGE` 时等比缩放。
+视觉模型请求由 `AttachmentHydrationMiddleware` 生成 LangChain v1 标准 `image` 内容块（兼容 OpenAI 与 Anthropic），在单次运行上下文内只缓存不含 `base64` 的轻量附件描述符、跳过框架通知类合成消息，已知当前业务消息 ID 时仅匹配精确锚点或显式合并来源（当前消息被摘要裁掉时在摘要消息上附加轻量文本提醒，不重塞原图）。出站图片由
+`services/attachment_images.py` 按附件版本在进程内有界 LRU 缓存，先按有效 EXIF 方向（2–8）校正方向（可选 EXIF 元数据损坏时容错保留像素与透明通道），最长边超过
+`MELONCLAW_ATTACHMENT_IMAGE_MAX_EDGE` 时等比缩放（无旋转且未超限的 PNG/JPEG 保持原始字节）。
 文本模型读取图片的 OCR 正文，文档正文也经受控虚拟路径提供。历史界面展示附件摘要和下载入口。
 
 ## 关键设计选择
@@ -43,8 +43,8 @@ base64。附件必须经过当前用户唯一有效租户归属、工作区和�
 
 ## 模型能力与请求副本
 
-`core/model_catalog.py` 读取数据库中的 `input_modalities` 声明，`core/chat_model.py` 按声明注入模型 profile。
-发送准备复核实际模型能力。`AttachmentHydrationMiddleware` 在请求副本中加入图片块或已绑定的派生正文路径。
+`core/model_catalog.py` 读取数据库中的 `input_modalities` 声明，`core/chat_model.py` 将 `openai_compatible` 显式固定为 Chat Completions 协议（`use_responses_api=False`），按声明与适配器协议注入完整模型 profile（`image_inputs`、`pdf_inputs`、`audio_inputs`、`video_inputs` 及 `image_tool_message`、`pdf_tool_message`），在四种推理格式下统一保留非流式与流式 OpenAI `refusal` 标准块供 `ModelRefusalMiddleware` 识别为 `model_refusal`，并向框架安全透传脱敏且剥离上游异常链（`from None`）的 `ModelInvalidRequestError`（用于支持 DeepAgents `FilesystemMiddleware` 对工作区 `read_file` 媒体的自动降级重试；用户直传图片若遭远端拒绝则直接返回脱敏错误，不自动丢图静默重试）与 `ModelRefusalError`。
+发送准备复核实际模型能力。`AttachmentHydrationMiddleware` 在请求副本中加入标准图片块或已绑定的派生正文路径，单次运行复用不含 `base64` 的轻量元数据缓存、单消息多附件复用同工作区归属查询，且对非业务 UUID 的消息 ID 安全返回空。
 业务消息和图历史只保存正文与附件引用。
 
 当前控制点见 core/chat_model.py、services/attachment_images.py、middleware/attachment_hydration.py 与 backend/factory.py；tests/test_attachments.py、tests/test_result_hydration.py、tests/test_model_configs.py 覆盖相应边界。框架版本升级时仍须复核这些行为，旧依赖源码行号不能作为当前保证。
@@ -56,7 +56,7 @@ base64。附件必须经过当前用户唯一有效租户归属、工作区和�
 点「确认」将 staged 附件交给输入区，点「取消」删除本次已登记的暂存。输入区按附件 ID 轮询未完成的
 解析状态。发送前按本次模型准备图片文字，服务端验证附件并在事务中绑定。`message_started` 和历史消息返回附件摘要。
 
-`chat_messages.content` 仍只保存用户正文；base64 只存在于当前模型出站请求。上传失败、
+`chat_messages.content`、Checkpoint 状态与 `AgentContext` 运行缓存均只保存正文或轻量附件元数据，不保存图片 `base64`；图片字节仅存在于进程内有界 `OutboundImageEncoder` LRU 缓存与当前模型出站请求副本中，Langfuse 监控链路在采样与导出前统一脱敏且禁用媒体上传。上传失败、
 解析失败或准备阶段绑定失败不会创建半条消息对；执行阶段失败不会删除已绑定附件。
 
 ## 失败与安全边界

@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import ipaddress
-from typing import Any
+from datetime import date
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 import httpx
 from langchain_core.tools import BaseTool, StructuredTool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from melonclaw.core.agent_errors import TRANSIENT_HTTP_STATUS_CODES, TransientToolError
 from melonclaw.tool.deepseek import (
@@ -20,6 +21,7 @@ from melonclaw.tool.deepseek import (
 )
 
 FETCH_MAX_CONTENT_CHARS = 32_000
+_SearchDate = Annotated[str, StringConstraints(pattern=r"^[0-9]{4}(-[0-9]{2}-[0-9]{2})?$")]
 
 
 class InternetSearchInput(BaseModel):
@@ -28,7 +30,7 @@ class InternetSearchInput(BaseModel):
     query: str = Field(
         min_length=1, max_length=128,
         description=(
-            "搜索查询词（1~128 个字符，不能为空白）。支持操作符，可在同一个 query 中组合："
+            "搜索查询词（不能为空白，加入日期筛选后的完整查询最多 128 个字符）。支持组合操作符："
             "site:domain、-site:domain、-排除词、-\"排除短语\"、\"精确短语\"、"
             "lang:zh,en、after:YYYY-MM-DD 或 after:YYYY、before:YYYY-MM-DD 或 before:YYYY。"
         ),
@@ -37,11 +39,19 @@ class InternetSearchInput(BaseModel):
         default=5, ge=1, le=20,
         description="返回结果条数，介于 1 和 20 之间，默认 5。",
     )
+    after: _SearchDate | None = Field(
+        default=None,
+        description="仅搜索在该日期之后发布的网页，格式 YYYY-MM-DD 或 YYYY。",
+    )
+    before: _SearchDate | None = Field(
+        default=None,
+        description="仅搜索在该日期之前发布的网页，格式 YYYY-MM-DD 或 YYYY。",
+    )
     ori_question: str | None = Field(
         default=None, min_length=1, max_length=128,
         description=(
             "查询词经过改写，或包含 site:、-site:、-排除词、-\"排除短语\"、\"精确短语\"、"
-            "lang:、after:、before: 时，填入用户原问题的简短表述，不超过 128 个字符。"
+            "lang:、after:、before: 等操作符或使用日期筛选时，填入用户原问题的简短表述，不超过 128 个字符。"
             "查询词已是用户原话时省略。"
         ),
     )
@@ -49,6 +59,13 @@ class InternetSearchInput(BaseModel):
         default=False,
         description="是否直接附带网页正文 content；默认 false（返回 summary 摘要，需精读单页全文时优先调用 web_fetch）。",
     )
+
+    @field_validator("after", "before")
+    @classmethod
+    def validate_date_filter(cls, value: str | None) -> str | None:
+        if value is not None:
+            date.fromisoformat(f"{value}-01-01" if len(value) == 4 else value)
+        return value
 
 
 class WebFetchInput(BaseModel):
@@ -233,7 +250,13 @@ def build_web_tools(api_key: str | None = None) -> list[BaseTool]:
         count: int = 5,
         ori_question: str | None = None,
         need_content: bool = False,
+        after: str | None = None,
+        before: str | None = None,
     ) -> dict[str, Any]:
+        if after is not None:
+            query += f" after:{after}"
+        if before is not None:
+            query += f" before:{before}"
         return internet_search(
             query=query,
             count=count,
@@ -252,7 +275,8 @@ def build_web_tools(api_key: str | None = None) -> list[BaseTool]:
             description=(
                 "使用 DeepSeek 搜索引擎检索互联网公开网页，返回标题、链接、发布时间、"
                 "权威度、相关性分及摘要（summary）。支持 site:、-site:、-排除词、"
-                "-\"排除短语\"、\"精确短语\"、lang:、after:、before:，可组合使用，query 最长 128 字符。"
+                "-\"排除短语\"、\"精确短语\"、lang: 等查询操作符。日期筛选可用 after、before 字段，"
+                "也可在 query 中写 after:、before:。完整查询最长 128 字符。"
                 "truncated_fields 标记被截断的字段；需全文时调用 web_fetch。"
             ),
             args_schema=InternetSearchInput,

@@ -13,23 +13,26 @@ from melonclaw.repository.tasks import ACTIVE, TaskRepository, TaskTransaction, 
 
 class TaskScheduleRepository(TaskRepository):
     @asynccontextmanager
-    async def due(self, *, at=None):
+    async def due(self, *, at=None, exclude_ids=()):
         async with self.engine.begin() as conn:
             await task_lock(conn)
             timestamp = at or await conn.scalar(select(func.clock_timestamp()))
+            conditions = [
+                tasks.c.status == "enabled",
+                tasks.c.next_run_at <= timestamp,
+                users.c.tenant_id == tasks.c.tenant_id,
+                users.c.tenant_status == "active",
+                tenants.c.enabled.is_(True),
+            ]
+            if exclude_ids:
+                conditions.append(tasks.c.id.not_in(exclude_ids))
             row = (
                 (
                     await conn.execute(
                         select(tasks)
                         .join(users, tasks.c.owner_user_id == users.c.user_id)
                         .join(tenants, tenants.c.tenant_id == tasks.c.tenant_id)
-                        .where(
-                            tasks.c.status == "enabled",
-                            tasks.c.next_run_at <= timestamp,
-                            users.c.tenant_id == tasks.c.tenant_id,
-                            users.c.tenant_status == "active",
-                            tenants.c.enabled.is_(True),
-                        )
+                        .where(*conditions)
                         .order_by(tasks.c.next_run_at, tasks.c.id)
                         .limit(1)
                         .with_for_update(of=tasks)

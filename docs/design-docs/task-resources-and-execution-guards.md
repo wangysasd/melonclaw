@@ -37,7 +37,9 @@
 
 沿用现有调用预算、工具发现额度、超时和取消机制：
 
-- 主 Agent、子 Agent 共用本次运行的模型/工具总预算和停止标志；委派不能重置总预算。
+- 主 Agent、子 Agent 共用本次运行的模型/工具总预算和停止标志；无人值守分支统一由 `TaskRunControl` + `TaskPolicyMiddleware` 控制总调用上限（仅移除全局 `ModelCallLimitMiddleware` 与无 `tool_name` 的全局 `ToolCallLimitMiddleware`，保留未来按单工具配置的软限额），确保单 Agent 与主/子协同均准确返回 `model_limit`/`tool_limit`，且委派不能重置总预算。
+- 移除落盘摘要的同时，后台显式保留纯内存 `ContextEditingMiddleware`（`ClearToolUsesEdit`）并与 `TaskContextLimitMiddleware` 共用 `chars_per_token=2.0` 口径，回收早期工具输出减轻多步 MCP/搜索任务提前触发 `context_limit`；公开搜索远端失败返回脱敏 `ToolException` 由模型按收尾规则跳过或改用 MCP；禁用工具无论参数是否可解析均立即拒绝（`tool_not_allowed`），畸形工具调用统一报 `tool_protocol_error` 防止未入工具节点误判为完成。
+- 执行器与执行核心明确区分 `user_cancel` 与 `shutdown` 停止原因，并细化 `context_limit`、`model_refusal`、`model_execution_failed` 等工程错误码，兜底异常仅记录脱敏异常类型。
 - 工具发现次数有限。后台主/子 Agent 共用整次运行的发现额度，并行申请在同一控制对象内加锁预留。额度耗尽后不再执行实际选择请求，并返回“使用当前能力或说明能力不足”的明确提示；重复请求仍消耗运行预算，不能无限续期。
 - 工具选择内部模型调用同样扣减共享模型预算，并受发现额度和选择超时限制；空目录不调用选择模型。历史准备、摘要、发现、构建和正式执行都受整次运行总时限约束，取消继续传播。
 - 触达模型/工具调用上限或总时限时，由程序停止本次执行，不依赖模型主动结束。用户取消沿用停止标志和协程取消流程。
@@ -70,7 +72,7 @@
 
 ## 装配与安全边界
 
-`services/task_resources.py` 复用现有 Skill 有效状态、文件操作锁和 MCP 来源/凭据/启用/白名单规则，前后核对进程内资源版本并最多重试 3 次。`backend/task_skills.py` 仅映射有效的单个 Skill，逐层 O_NOFOLLOW、普通文件类型和 10 MiB 上限保护读取；只读目录与正文/引用资料，不暴露整个共享或个人目录，也不生成普通聊天所用的 Skill 派生副本。MCP 通过共用的 `tool/tools.py:build_mcp_tools` 复用发现、参数校验、命名隔离和错误脱敏，单个服务不可用不阻断其余能力。
+`services/task_resources.py` 复用现有 Skill 有效状态、文件操作锁和 MCP 来源/凭据/启用/白名单规则，前后核对进程内资源版本并最多重试 3 次。`backend/task_skills.py` 仅映射有效的单个 Skill，逐层 O_NOFOLLOW、普通文件类型和 10 MiB 上限保护读取；只读目录与正文/引用资料，不暴露整个共享或个人目录，也不生成普通聊天所用的 Skill 派生副本。MCP 复用运行时的按单服务配置与白名单指纹隔离的进程内 `McpToolCache`，并通过共用的 `tool/tools.py:build_mcp_tools` 复用发现、参数校验、命名隔离和错误脱敏，单个服务不可用不阻断其余能力。
 
 后台资源装配经过 `core/agent.py` 的无人值守分支、`core/task_agent.py`、`core/task_policy.py` 和 `middleware/task_policy.py`，保留路径约束、主/子权限一致及共享停止保护。MCP 授权名称来自本次通过白名单的真实装配结果，不根据名称前缀放行。主/子私有工具池各自维护可见性，整次运行共用 TaskRunControl。未知工具与越权不能因为缺少资源而自动放行。模型、MCP、配置和业务数据继续经过现有固定入口，不新增持久化表或资源快照字段。
 

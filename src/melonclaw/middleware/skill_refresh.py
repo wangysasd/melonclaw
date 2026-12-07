@@ -1,11 +1,13 @@
 """每轮刷新已授权快照的 Skill 摘要，并以精简模板在静态前缀区渲染 Skill 列表。"""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
+from typing import Any
 
 from deepagents.backends.protocol import BackendProtocol
-from deepagents.middleware.skills import SkillsMiddleware, SkillsState
+from deepagents.middleware.skills import SkillsMiddleware, SkillsState, SkillToolResolver
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.runnables import RunnableConfig
+from langchain_core.tools import BaseTool
 from langgraph.runtime import Runtime
 
 COMPACT_SKILLS_SYSTEM_PROMPT = """## Skills System
@@ -16,6 +18,33 @@ COMPACT_SKILLS_SYSTEM_PROMPT = """## Skills System
 {skills_list}
 
 使用规则：任务匹配某技能时，先用 `read_file` 读取该技能的完整 `SKILL.md`（截断时用 `offset`/`limit` 读完）再按步骤执行；引用附带脚本或参考文件时使用清单中的绝对路径。"""
+
+
+def build_authorized_skill_tool_resolver(
+    authorized_tools: Sequence[Any],
+    *,
+    allowed_names: Collection[str] | None = None,
+) -> SkillToolResolver:
+    """构造严格限于当前已授权工具目录的 SkillToolResolver。
+
+    仅按精确名称返回当前 Agent 已授权且允许暴露的 ``BaseTool``：
+    不猜测前缀、不模糊回退、绝不扩大用户/子 Agent/无人值守权限边界。
+    """
+
+    allowed = frozenset(allowed_names) if allowed_names is not None else None
+    by_name: dict[str, BaseTool] = {}
+    for tool in authorized_tools:
+        if not isinstance(tool, BaseTool):
+            continue
+        if allowed is not None and tool.name not in allowed:
+            continue
+        by_name.setdefault(tool.name, tool)
+
+    def resolve(name: str, runtime: Runtime) -> list[BaseTool]:  # noqa: ARG001
+        tool = by_name.get(name)
+        return [tool] if tool is not None else []
+
+    return resolve
 
 
 class StaticSkillsMiddleware(SkillsMiddleware):
@@ -31,8 +60,14 @@ class StaticSkillsMiddleware(SkillsMiddleware):
         backend: BackendProtocol,
         sources: Sequence[str],
         system_prompt: str = COMPACT_SKILLS_SYSTEM_PROMPT,
+        tools: Sequence[BaseTool | Callable[..., Any]] | SkillToolResolver | None = None,
     ) -> None:
-        super().__init__(backend=backend, sources=list(sources), system_prompt=system_prompt)
+        super().__init__(
+            backend=backend,
+            sources=list(sources),
+            system_prompt=system_prompt,
+            tools=tools,
+        )
 
 
 class SkillRefreshMiddleware(AgentMiddleware):

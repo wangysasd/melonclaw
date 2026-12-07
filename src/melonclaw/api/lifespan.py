@@ -41,7 +41,13 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             await knowledge.start()
         except Exception:
             logger.warning("知识库执行器未就绪，请检查数据库和实例占用。")
-        executor = TaskScheduler(manager.settings, manager.storage, manager.checkpointer, tracing=manager.runtime.tracing)
+        executor = TaskScheduler(
+            manager.settings,
+            manager.storage,
+            manager.checkpointer,
+            tracing=manager.runtime.tracing,
+            mcp_tool_cache=getattr(manager.runtime, "mcp_tool_cache", None),
+        )
         application.state.task_scheduler = executor
         try:
             await executor.start()

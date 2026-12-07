@@ -36,8 +36,15 @@ async def run():
     async def close():
         await engine.dispose()
 
+    async def warmup_shared_mcp_cache():
+        pass
+
     manager = SimpleNamespace(
-        runtime=SimpleNamespace(tracing=None),
+        runtime=SimpleNamespace(
+            tracing=None,
+            mcp_tool_cache=None,
+            warmup_shared_mcp_cache=warmup_shared_mcp_cache,
+        ),
         storage=storage,
         settings=settings,
         ready=True,

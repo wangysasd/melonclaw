@@ -49,6 +49,7 @@ from melonclaw.middleware import (
 from melonclaw.middleware.skill_refresh import (
     SkillRefreshMiddleware,
     StaticSkillsMiddleware,
+    build_authorized_skill_tool_resolver,
 )
 from melonclaw.middleware.task_context import TaskContextMiddleware
 from melonclaw.middleware.tool_name_guard import ToolNameGuardMiddleware
@@ -68,6 +69,12 @@ from melonclaw.tool.tools import (
 )
 
 TOOL_NAMES_PREVIEW_LIMIT = 12
+SUBAGENT_EXCLUDED_TOOLS = frozenset({
+    "configure_task",
+    "inspect_environment",
+    "prepare_environment_change",
+    "confirm_environment_change",
+})
 
 
 @dataclass(frozen=True)
@@ -99,6 +106,9 @@ class AgentContext:
     has_environment_draft: bool = False
     has_mcp_draft: bool = False
     knowledge_search_counts: dict[str, int] = field(default_factory=dict)
+    attachment_hydration_cache: dict[str, dict[str, Any]] = field(
+        default_factory=dict, repr=False, compare=False,
+    )
 
 
 def _tool_name(tool: object) -> str:
@@ -264,20 +274,37 @@ async def build_research_agent(
         )
         print("动态工具选择器: ToolPoolMiddleware")
 
+    main_skill_tool_resolver = build_authorized_skill_tool_resolver(
+        tool_selector.catalog_tools
+    )
+    subagent_tools = [
+        tool for tool in tools if _tool_name(tool) not in SUBAGENT_EXCLUDED_TOOLS
+    ]
+    subagent_skill_tool_resolver = build_authorized_skill_tool_resolver(
+        tool_selector.catalog_tools,
+        allowed_names={_tool_name(tool) for tool in subagent_tools},
+    )
+
     middleware: list[AgentMiddleware] = [
         KnowledgeTurnNoteMiddleware(),
+        ToolNameGuardMiddleware(),
+        tool_selector,
         SkillRefreshMiddleware(backend, skill_sources, cache_snapshot=immutable_skills),
         SkillFilterMiddleware(),
         *(
-            [StaticSkillsMiddleware(backend=backend, sources=skill_sources)]
+            [
+                StaticSkillsMiddleware(
+                    backend=backend,
+                    sources=skill_sources,
+                    tools=main_skill_tool_resolver,
+                )
+            ]
             if skill_sources
             else []
         ),
         # 提问工具和它的批次护栏必须成对出现：有工具没护栏，模型就能把
         # ask_user 和副作用工具放在同一批里执行。
         *([UserInputMiddleware(), UserInputGuardMiddleware()] if user_input_enabled else []),
-        ToolNameGuardMiddleware(),
-        tool_selector,
         FileOperationOrderingMiddleware(),
         *([] if interpreter is None else [interpreter]),
         RuntimePromptTailMiddleware(resolved_mcp_servers),
@@ -310,8 +337,15 @@ async def build_research_agent(
         m for m in child_controls if not isinstance(m, UsageObservationMiddleware)
     ] + [
         tool_selector,
+        SkillFilterMiddleware(),
         *(
-            [StaticSkillsMiddleware(backend=backend, sources=skill_sources)]
+            [
+                StaticSkillsMiddleware(
+                    backend=backend,
+                    sources=skill_sources,
+                    tools=subagent_skill_tool_resolver,
+                )
+            ]
             if skill_sources
             else []
         ),
@@ -324,7 +358,7 @@ async def build_research_agent(
         middleware=middleware,
         subagents=[{
             **GENERAL_PURPOSE_SUBAGENT,
-            "tools": [tool for tool in tools if _tool_name(tool) not in {"configure_task", "inspect_environment", "prepare_environment_change", "confirm_environment_change"}],
+            "tools": subagent_tools,
             "middleware": child_middleware,
             "skills": None,
             "system_prompt": GENERAL_PURPOSE_SUBAGENT["system_prompt"] + (

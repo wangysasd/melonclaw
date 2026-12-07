@@ -167,6 +167,21 @@ class TaskQueueRepository(TaskRepository):
         if status not in {"succeeded", "failed", "cancelled"} or len(result) > max_chars:
             raise ValueError("无效任务终态或结果超过上限。")
         async with self.transaction() as conn:
+            current = (
+                await conn.execute(
+                    select(task_runs.c.cancel_requested_at)
+                    .where(task_runs.c.id == run["id"], task_runs.c.status == "running")
+                    .with_for_update()
+                )
+            ).first()
+            if current is None:
+                return False
+            if status == "succeeded" and current[0] is not None:
+                # 终态提交前已落库取消请求：尊重取消，保留已生成正文作为部分结果，不暂停后续计划。
+                status = "cancelled"
+                error_code = "cancelled"
+                error_message = "本地执行已确认停止；已发出的远端请求可能仍在处理。"
+                goal_complete = False
             updated = await conn.execute(
                 update(task_runs)
                 .where(task_runs.c.id == run["id"], task_runs.c.status == "running")

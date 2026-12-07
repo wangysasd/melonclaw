@@ -3,10 +3,9 @@
 import asyncio
 from typing import Any
 
-from langchain_core.tools import tool
+from langchain_core.tools import ToolException, tool
 from pydantic import BaseModel, ConfigDict, Field
 
-from melonclaw.core.task_policy import TaskExecutionError
 from melonclaw.tool.deepseek import DEEPSEEK_SEARCH_URL, request_json_async, validate_response
 
 
@@ -73,6 +72,6 @@ def build_task_search_tool(api_key: str):
         except asyncio.CancelledError:
             raise
         except Exception:
-            raise TaskExecutionError("search_failed", "公开搜索失败（服务不可用或响应格式异常）。") from None
+            raise ToolException("公开搜索暂不可用（服务不可用或响应格式异常），请跳过公开搜索环节并在结果中说明。") from None
 
     return internet_search

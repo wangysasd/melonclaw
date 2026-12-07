@@ -16,7 +16,11 @@ from langchain.agents.middleware import (
 )
 from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
 from langchain.agents.middleware.tool_call_limit import ToolCallLimitExceededError
-from langchain_core.exceptions import ContextOverflowError, ModelRefusalError
+from langchain_core.exceptions import (
+    ContextOverflowError,
+    ModelInvalidRequestError,
+    ModelRefusalError,
+)
 from langchain_core.runnables import RunnableConfig
 from langchain_core.tools import ToolException
 from langgraph.constants import TAG_NOSTREAM
@@ -30,6 +34,7 @@ from melonclaw.core.chat_model import ModelInvocationError
 from melonclaw.core.config import Settings
 from melonclaw.core.model_catalog import DEFAULT_CONTEXT_WINDOW
 from melonclaw.core.task_policy import TaskExecutionError
+from melonclaw.core.tool_redaction import build_tool_result_pii_middleware
 from melonclaw.middleware.summarization import ToolPoolSummarizationMiddleware
 from melonclaw.middleware.task_budget import TaskBudgetMiddleware
 from melonclaw.middleware.todo import DisabledTodoMiddleware
@@ -67,6 +72,7 @@ def _format_recoverable_tool_error(exc: Exception, request) -> str | None:
             ToolCallLimitExceededError,
             TaskExecutionError,
             ContextOverflowError,
+            ModelInvalidRequestError,
             ModelRefusalError,
             ModelInvocationError,
         ),
@@ -103,6 +109,28 @@ def _format_recoverable_tool_error(exc: Exception, request) -> str | None:
     return None
 
 
+def _per_tool_soft_limit_middlewares(
+    settings: Settings, *, scope: str
+) -> list[ToolCallLimitMiddleware]:
+    """为高频/易循环工具构造单工具软限额，超限温和拒绝而不中断整轮执行。"""
+    configured: list[tuple[str, int]] = [
+        ("internet_search", settings.agent_search_tool_call_limit),
+        ("web_fetch", settings.agent_fetch_tool_call_limit),
+        ("eval", settings.agent_eval_tool_call_limit),
+    ]
+    if scope == "main":
+        configured.append(("task", settings.agent_task_tool_call_limit))
+    return [
+        ToolCallLimitMiddleware(
+            tool_name=tool_name,
+            thread_limit=limit,
+            exit_behavior="continue",
+        )
+        for tool_name, limit in configured
+        if limit > 0
+    ]
+
+
 def build_agent_controls(
     model, backend, settings: Settings, *,
     context_window: int = DEFAULT_CONTEXT_WINDOW, scope: str = "main",
@@ -135,6 +163,12 @@ def build_agent_controls(
         TaskBudgetMiddleware(reset_todos=settings.agent_todo_enabled),
         ModelCallLimitMiddleware(thread_limit=settings.agent_model_call_limit, exit_behavior="error"),
         ToolCallLimitMiddleware(thread_limit=settings.agent_tool_call_limit, exit_behavior="error"),
+        *_per_tool_soft_limit_middlewares(settings, scope=scope),
+        *(
+            [build_tool_result_pii_middleware(settings)]
+            if settings.agent_tool_result_pii_redaction_enabled
+            else []
+        ),
         # ToolErrorMiddleware 必须位于 ToolRetryMiddleware 外层，接住重试耗尽及可恢复工具异常。
         ToolErrorMiddleware(on_error=_format_recoverable_tool_error),
         ToolRetryMiddleware(

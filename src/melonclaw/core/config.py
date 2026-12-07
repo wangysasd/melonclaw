@@ -190,6 +190,11 @@ class Settings:
     agent_compact_tool_enabled: bool = True
     agent_model_call_limit: int = 1000
     agent_tool_call_limit: int = 5000
+    agent_search_tool_call_limit: int = 20
+    agent_fetch_tool_call_limit: int = 20
+    agent_eval_tool_call_limit: int = 20
+    agent_task_tool_call_limit: int = 10
+    agent_tool_result_pii_redaction_enabled: bool = True
     agent_retry_max_retries: int = 2
     agent_retry_initial_delay: int = 1
     agent_retry_max_delay: int = 10
@@ -269,6 +274,13 @@ class Settings:
             raise ValueError("工具重试次数与初始间隔不能为负数。")
         if self.agent_tool_retry_max_delay < self.agent_tool_retry_initial_delay:
             raise ValueError("工具最大重试间隔不能小于初始间隔。")
+        if min(
+            self.agent_search_tool_call_limit,
+            self.agent_fetch_tool_call_limit,
+            self.agent_eval_tool_call_limit,
+            self.agent_task_tool_call_limit,
+        ) < 0:
+            raise ValueError("单工具软限额不能为负数。")
         if min(self.task_execution_timeout_seconds, self.task_result_max_chars) < 1:
             raise ValueError("任务时限和结果上限必须为正数。")
         if (
@@ -456,6 +468,21 @@ def load_settings() -> Settings:
         agent_compact_tool_enabled=_bool_setting("MELONCLAW_AGENT_COMPACT_TOOL_ENABLED", True),
         agent_model_call_limit=_int_setting("MELONCLAW_AGENT_MODEL_CALL_LIMIT", 1000),
         agent_tool_call_limit=_int_setting("MELONCLAW_AGENT_TOOL_CALL_LIMIT", 5000),
+        agent_search_tool_call_limit=_int_setting(
+            "MELONCLAW_AGENT_SEARCH_TOOL_CALL_LIMIT", 20, minimum=0
+        ),
+        agent_fetch_tool_call_limit=_int_setting(
+            "MELONCLAW_AGENT_FETCH_TOOL_CALL_LIMIT", 20, minimum=0
+        ),
+        agent_eval_tool_call_limit=_int_setting(
+            "MELONCLAW_AGENT_EVAL_TOOL_CALL_LIMIT", 20, minimum=0
+        ),
+        agent_task_tool_call_limit=_int_setting(
+            "MELONCLAW_AGENT_TASK_TOOL_CALL_LIMIT", 10, minimum=0
+        ),
+        agent_tool_result_pii_redaction_enabled=_bool_setting(
+            "MELONCLAW_AGENT_TOOL_RESULT_PII_REDACTION_ENABLED", True
+        ),
         agent_retry_max_retries=_int_setting("MELONCLAW_AGENT_RETRY_MAX_RETRIES", 2, minimum=0),
         agent_retry_initial_delay=_int_setting("MELONCLAW_AGENT_RETRY_INITIAL_DELAY", 1, minimum=0),
         agent_retry_max_delay=_int_setting("MELONCLAW_AGENT_RETRY_MAX_DELAY", 10, minimum=0),

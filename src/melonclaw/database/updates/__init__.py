@@ -26,6 +26,7 @@ from melonclaw.database.updates.sms_auth import upgrade as sms_auth
 from melonclaw.database.updates.sms_reset_password import upgrade as sms_reset_password
 from melonclaw.database.updates.task_center import upgrade as task_center
 from melonclaw.database.updates.task_reliability import upgrade as task_reliability
+from melonclaw.database.updates.task_setup_instruction import upgrade as task_setup_instruction
 
 
 @dataclass(frozen=True)
@@ -71,4 +72,5 @@ UPDATES = (
         "保留手机号绑定验证编号",
         phone_binding_verification_id,
     ),
+    SchemaUpdate("20261207_task_setup_instruction", "任务设置消息仅保留任务要求", task_setup_instruction),
 )

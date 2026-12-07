@@ -1,7 +1,11 @@
 """表单与聊天共用的任务保存、当前配置运行与北京时间调度。"""
 
 import logging
+import time
 from uuid import UUID
+
+from pydantic import ValidationError
+from sqlalchemy.exc import IntegrityError
 
 from melonclaw.core.task_errors import TaskError
 from melonclaw.core.task_schedule import due_decision
@@ -11,6 +15,7 @@ from melonclaw.repository.tasks import is_system_admin, json_value
 from melonclaw.services.model_resolution import ModelResolutionMixin
 
 logger = logging.getLogger(__name__)
+DISPATCH_BAD_TASK_COOLDOWN_SECONDS = 60.0
 
 
 def public_run(row):
@@ -21,6 +26,7 @@ class TaskService(ModelResolutionMixin):
     def __init__(self, settings, storage):
         self.settings, self.storage = settings, storage
         self.repository = TaskScheduleRepository(storage.engine, operation_retention_days=settings.task_operation_retention_days)
+        self._dispatch_backoff: dict[UUID, float] = {}
 
     def require_ready(self):
         return self.storage
@@ -218,37 +224,62 @@ class TaskService(ModelResolutionMixin):
     async def get_run(self, user_id, run_id: UUID):
         return public_run(await self.repository.get_run(user_id, run_id))
 
-    async def dispatch_due(self, *, at=None, limit=100):
+    async def dispatch_due(self, *, at=None, limit=100, max_skips=None):
         dispatched = 0
-        for _ in range(limit):
-            async with self.repository.due(at=at) as item:
-                if item is None:
-                    break
-                tx, task, timestamp, active = item
-                definition = TaskDefinition.model_validate(task["definition"])
-                decision = due_decision(
-                    definition.schedule,
-                    next_run_at=task["next_run_at"],
-                    now=timestamp,
-                    active_run=active,
-                )
-                if decision is None:
-                    break
-                if decision.skip_reason:
-                    logger.info("task_id=%s schedule_skipped=%s", task["id"], decision.skip_reason)
-                else:
-                    # 模型可用性在领取后统一检查；入队和推进计划仍在同一事务。
-                    await tx.enqueue(
-                        task,
-                        {
-                            "definition": definition.model_dump(mode="json"),
-                            "task_version": task["version"],
-                            "model_display_name": definition.model_id,
-                        },
-                        scheduled_for=decision.scheduled_for,
+        skipped = 0
+        skip_budget = max(limit * 5, 500) if max_skips is None else max_skips
+        now_mono = time.monotonic()
+        self._dispatch_backoff = {
+            tid: until for tid, until in self._dispatch_backoff.items() if until > now_mono
+        }
+        excluded: set[UUID] = set(self._dispatch_backoff)
+        while dispatched < limit and skipped < skip_budget:
+            task_id = None
+            try:
+                async with self.repository.due(at=at, exclude_ids=excluded) as item:
+                    if item is None:
+                        break
+                    tx, task, timestamp, active = item
+                    task_id = task["id"]
+                    definition = TaskDefinition.model_validate(task["definition"])
+                    decision = due_decision(
+                        definition.schedule,
+                        next_run_at=task["next_run_at"],
+                        now=timestamp,
+                        active_run=active,
                     )
-                await tx.advance_schedule(task["id"], decision.next_run_at)
-                dispatched += 1
+                    if decision is None:
+                        excluded.add(task_id)
+                        self._dispatch_backoff[task_id] = now_mono + DISPATCH_BAD_TASK_COOLDOWN_SECONDS
+                        skipped += 1
+                        continue
+                    if decision.skip_reason:
+                        logger.info("task_id=%s schedule_skipped=%s", task["id"], decision.skip_reason)
+                    else:
+                        # 模型可用性在领取后统一检查；入队和推进计划仍在同一事务。
+                        await tx.enqueue(
+                            task,
+                            {
+                                "definition": definition.model_dump(mode="json"),
+                                "task_version": task["version"],
+                                "model_display_name": definition.model_id,
+                            },
+                            scheduled_for=decision.scheduled_for,
+                        )
+                    await tx.advance_schedule(task["id"], decision.next_run_at)
+                    self._dispatch_backoff.pop(task_id, None)
+                    dispatched += 1
+            except (TaskError, ValidationError, ValueError, IntegrityError) as exc:
+                if task_id is None:
+                    raise
+                excluded.add(task_id)
+                self._dispatch_backoff[task_id] = now_mono + DISPATCH_BAD_TASK_COOLDOWN_SECONDS
+                skipped += 1
+                logger.warning(
+                    "task_id=%s dispatch_skipped error_type=%s",
+                    task_id,
+                    type(exc).__name__,
+                )
         return dispatched
 
     async def cleanup_checkpoints(self, checkpointer, *, at=None):
