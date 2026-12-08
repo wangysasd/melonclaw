@@ -419,10 +419,43 @@ export function ChatView({
       : session.conversationId ? session.projectId : null;
   const projectName = session.projects.find((project) => project.id === conversationProjectId)?.name;
   const topbarTitle = projectName ? `${projectName}/${conversationTitle}` : conversationTitle;
+  const workspaceProjectId = currentConversation
+    ? (currentConversation.project_id ?? "")
+    : (chatMatchesSelection && chat.state.conversationProjectId
+        ? chat.state.conversationProjectId
+        : (session.projectId || ""));
+  // 空白页首次因拖拽/粘贴/发送取得 draftConversationId 时仍属同一会话槽位，
+  // 保持 ArtifactWorkspace 的 key 稳定，避免卸载 Composer 和 AttachmentDialog。
+  const [workspaceSlot, setWorkspaceSlot] = useState({
+    userId: session.userId,
+    projectId: workspaceProjectId,
+    conversationId: session.conversationId,
+    slot: 0,
+  });
+  let currentWorkspaceSlot = workspaceSlot.slot;
+  if (
+    workspaceSlot.userId !== session.userId ||
+    workspaceSlot.projectId !== workspaceProjectId ||
+    workspaceSlot.conversationId !== session.conversationId
+  ) {
+    const promotedDraft =
+      workspaceSlot.userId === session.userId &&
+      workspaceSlot.projectId === workspaceProjectId &&
+      workspaceSlot.conversationId === null &&
+      Boolean(session.conversationId) &&
+      session.conversationId === session.draftConversationId;
+    currentWorkspaceSlot = promotedDraft ? workspaceSlot.slot : workspaceSlot.slot + 1;
+    setWorkspaceSlot({
+      userId: session.userId,
+      projectId: workspaceProjectId,
+      conversationId: session.conversationId,
+      slot: currentWorkspaceSlot,
+    });
+  }
 
   return (
     <KnowledgeCitationProvider>
-    <ArtifactWorkspace key={`${session.userId}:${session.conversationId ?? "new"}:${conversationProjectId ?? ""}`} userId={session.userId} conversationId={session.conversationId} projectId={conversationProjectId ?? null} projectName={projectName} messages={chatMatchesSelection ? chat.state.messages : []} onLocateMessage={chat.loadMessage}>
+    <ArtifactWorkspace key={currentWorkspaceSlot} userId={session.userId} conversationId={session.conversationId} projectId={conversationProjectId ?? null} projectName={projectName} messages={chatMatchesSelection ? chat.state.messages : []} onLocateMessage={chat.loadMessage}>
     <div className={showWelcome ? "chat-view is-empty" : "chat-view"}>
       <header className="topbar">
         <div className="topbar-leading">

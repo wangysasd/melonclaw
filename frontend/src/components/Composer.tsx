@@ -163,9 +163,13 @@ export function Composer({
   const [knowledgeBasesError, setKnowledgeBasesError] = useState("");
   const [selectedKnowledgeBaseIds, setSelectedKnowledgeBaseIds] = useState<string[]>([]);
   const selectedKnowledgeBaseIdsRef = useRef<string[]>([]);
+  const isDraftPromotion = Boolean(session.conversationId && session.conversationId === session.draftConversationId);
   const selectionContextKey = `${session.epoch ?? 0}:${session.userId ?? ""}:${session.conversationId ?? "new"}:${session.projectId ?? ""}`;
   const [selectionContextKeyState, setSelectionContextKeyState] = useState(selectionContextKey);
-  const activeKnowledgeBaseIds = selectionContextKeyState === selectionContextKey ? selectedKnowledgeBaseIds : [];
+  const activeKnowledgeBaseIds =
+    selectionContextKeyState === selectionContextKey || isDraftPromotion
+      ? selectedKnowledgeBaseIds
+      : [];
   const knowledgeIdentityKey = `${session.epoch ?? 0}:${session.userId ?? ""}`;
   const [knowledgeIdentityKeyState, setKnowledgeIdentityKeyState] = useState(knowledgeIdentityKey);
 
@@ -203,8 +207,11 @@ export function Composer({
 
   useEffect(() => {
     setSelectionContextKeyState(selectionContextKey);
+    if (session.conversationId && session.conversationId === session.draftConversationId) return;
     selectedKnowledgeBaseIdsRef.current = [];
     setSelectedKnowledgeBaseIds([]);
+    // draftConversationId 清除于首条消息落库，不代表切换聊天。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectionContextKey]);
   const availableKnowledgeBases = knowledgeIdentityKeyState === knowledgeIdentityKey ? knowledgeBases : [];
   const updateSelectedKnowledgeBaseIds = (ids: string[]) => {
@@ -222,6 +229,7 @@ export function Composer({
   const [preview, setPreview] = useState<ComposerAttachment | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogFiles, setDialogFiles] = useState<File[]>([]);
+  const [dialogConversationId, setDialogConversationId] = useState<string | null>(null);
   const [dialogSessionId, setDialogSessionId] = useState(0);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
@@ -311,6 +319,7 @@ export function Composer({
       setPreview(null);
       setDragging(false);
       setDialogOpen(false);
+      setDialogConversationId(null);
       setPlusMenuOpen(false);
       dragDepthRef.current = 0;
     }
@@ -492,6 +501,7 @@ export function Composer({
     }
     if (!conversationId && !session.projectId) return;
     setPlusMenuOpen(false);
+    setDialogConversationId(conversationId);
     setDialogFiles(files);
     setDialogSessionId((current) => current + 1);
     setDialogOpen(true);
@@ -909,12 +919,15 @@ export function Composer({
         capabilities={capabilities}
         userId={session.userId}
         projectId={session.projectId || null}
-        conversationId={session.conversationId ?? ""}
+        conversationId={session.conversationId ?? dialogConversationId ?? ""}
         modelId={selectedModel?.id}
         modelSupportsImage={selectedModel ? modelSupportsImage : undefined}
         existingCount={attachments.length}
         existingTotalBytes={attachments.reduce((sum, item) => sum + item.size_bytes, 0)}
-        onClose={() => setDialogOpen(false)}
+        onClose={() => {
+          setDialogOpen(false);
+          setDialogConversationId(null);
+        }}
         onConfirm={handleDialogConfirm}
       />
     </div>

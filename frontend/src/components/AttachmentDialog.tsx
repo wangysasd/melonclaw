@@ -249,12 +249,16 @@ export function AttachmentDialog({
       openedSessionRef.current = sessionId;
       resetLocal();
     }
-    if (capabilities.items.length && initialFilesSessionRef.current !== sessionId) {
+    if (
+      (projectId || conversationId) &&
+      capabilities.items.length &&
+      initialFilesSessionRef.current !== sessionId
+    ) {
       initialFilesSessionRef.current = sessionId;
       if (initialFiles?.length) addFiles(initialFiles);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, sessionId, capabilities.items.length]);
+  }, [open, sessionId, capabilities.items.length, projectId, conversationId]);
 
   const handleCancel = () => {
     purgeStaged();

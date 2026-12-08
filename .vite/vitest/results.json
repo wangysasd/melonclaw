@@ -1,0 +1,1 @@
+{"version":"2.1.9","results":[[":frontend/tests/composer.test.tsx",{"duration":8.467416000000185,"failed":true}],[":frontend/tests/chatview-draft.test.tsx",{"duration":0,"failed":true}],[":frontend/tests/artifacts.test.tsx",{"duration":0,"failed":true}],[":frontend/tests/attachment-dialog.test.tsx",{"duration":5.073249999999916,"failed":true}]]}

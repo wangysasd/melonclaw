@@ -8,7 +8,7 @@ import type { ConversationSummary, Project } from "../src/types/api";
 
 vi.mock("../src/api/client", () => ({
   attachmentContentUrl: (id: string) => `/api/attachments/${id}/content`,
-  deleteAttachment: vi.fn(),
+  deleteAttachment: vi.fn().mockResolvedValue(undefined),
   fetchAuthorizedBlob: vi.fn().mockResolvedValue(new Blob()),
   getAttachment: vi.fn(),
   getAttachmentCapabilities: vi.fn(),
@@ -52,7 +52,8 @@ const session = {
   users: [],
   userId: "u1",
   projectId: "",
-  conversationId: "c1",
+  conversationId: "c1" as string | null,
+  draftConversationId: null as string | null,
   contextReady: true,
   status: { status: "ready" },
   busy: false,
@@ -68,6 +69,7 @@ const session = {
   modelOptions: [],
   selectedModelId: "",
   selectModel: vi.fn(),
+  ensureConversation: vi.fn(async () => ({ id: "c-draft", project_id: null })),
   runningConversationIds: [],
 };
 vi.mock("../src/state/session", async (importOriginal) => {
@@ -132,10 +134,12 @@ vi.stubGlobal("AudioContext", FakeAudioContext);
 
 beforeEach(() => {
   session.conversationId = "c1";
+  session.draftConversationId = null;
   session.projectId = "";
   session.projects = [];
   session.conversations = [];
   session.recents = [];
+  session.ensureConversation = vi.fn(async () => ({ id: "c-draft", project_id: null }));
   chatState.conversationId = "c1";
   chatState.conversationTitle = "新会话";
   chatState.conversationProjectId = null;
@@ -280,6 +284,67 @@ describe("chatview draft", () => {
     await flush();
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("");
     expect(chatStub.clearRestoreDraft).toHaveBeenCalled();
+    view.unmount();
+  });
+
+  it("空白新会话首次拖拽附件创建草稿会话时不卸载输入区并直接弹出上传框", async () => {
+    session.conversationId = null;
+    session.draftConversationId = null;
+    chatState.conversationId = null;
+    vi.mocked(client.deleteAttachment).mockResolvedValue(undefined);
+    vi.mocked(client.uploadAttachment).mockResolvedValue({
+      attachment_id: "att-1",
+      file_name: "first.txt",
+      kind: "text",
+      media_type: "text/plain",
+      size_bytes: 5,
+      status: "staged",
+      parse_status: "processed",
+      first_frame_only: false,
+    });
+    const view = render(<ChatView />);
+    await flush();
+
+    // 模拟真实 SessionProvider：ensureConversation 创建草稿会话并触发 ChatView 重渲染。
+    session.ensureConversation = vi.fn(async () => {
+      session.conversationId = "c-draft";
+      session.draftConversationId = "c-draft";
+      view.rerender(<ChatView />);
+      return { id: "c-draft", project_id: null };
+    });
+
+    const composer = view.container.querySelector(".composer") as HTMLElement;
+    const dropped = new File(["hello"], "first.txt", { type: "text/plain" });
+    fireEvent.drop(composer, { dataTransfer: { files: [dropped] } });
+    await flush(5);
+
+    expect(session.ensureConversation).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("点击选择文件，或把文件拖到这里")).toBeTruthy();
+    expect(client.uploadAttachment).toHaveBeenCalledWith(
+      { conversationId: "c-draft" },
+      expect.objectContaining({ userId: "u1", file: dropped }),
+      expect.anything(),
+    );
+
+    // 确认添加到输入区后，首条消息落库清掉 draftConversationId 也不会卸载 Composer。
+    fireEvent.click(screen.getByRole("button", { name: "确认" }));
+    await flush();
+    expect(view.container.querySelector(".composer-attachments")?.textContent).toContain("first.txt");
+
+    session.draftConversationId = null;
+    view.rerender(<ChatView />);
+    await flush();
+    expect(view.container.querySelector(".composer-attachments")?.textContent).toContain("first.txt");
+
+    // 真正切到另一个会话时，右侧文件栏与输入区附件按预期重置。
+    fireEvent.click(screen.getByRole("button", { name: "查看会话或项目文件" }));
+    expect(screen.getByLabelText("文件浏览器")).toBeTruthy();
+    session.conversationId = "c-other";
+    chatState.conversationId = "c-other";
+    view.rerender(<ChatView />);
+    await flush();
+    expect(screen.queryByLabelText("文件浏览器")).toBeNull();
+    expect(view.container.querySelector(".composer-attachments")).toBeNull();
     view.unmount();
   });
 });

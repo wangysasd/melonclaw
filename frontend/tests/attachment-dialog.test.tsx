@@ -203,4 +203,50 @@ describe("attachment dialog", () => {
     await flush();
     expect(client.uploadAttachment).toHaveBeenCalledTimes(1);
   });
+
+  it("waits for a conversation or project scope before auto-uploading initial files", async () => {
+    const file = makeFile("pending.txt", 3, "text/plain");
+    const onClose = vi.fn();
+    const onConfirm = vi.fn();
+    const view = render(
+      <AttachmentDialog
+        open
+        sessionId={1}
+        initialFiles={[file]}
+        capabilities={capabilities}
+        userId="u1"
+        projectId={null}
+        conversationId=""
+        existingCount={0}
+        existingTotalBytes={0}
+        onClose={onClose}
+        onConfirm={onConfirm}
+      />,
+    );
+    await flush();
+    expect(client.uploadAttachment).not.toHaveBeenCalled();
+
+    view.rerender(
+      <AttachmentDialog
+        open
+        sessionId={1}
+        initialFiles={[file]}
+        capabilities={capabilities}
+        userId="u1"
+        projectId={null}
+        conversationId="c-ready"
+        existingCount={0}
+        existingTotalBytes={0}
+        onClose={onClose}
+        onConfirm={onConfirm}
+      />,
+    );
+    await flush();
+    expect(client.uploadAttachment).toHaveBeenCalledTimes(1);
+    expect(client.uploadAttachment).toHaveBeenCalledWith(
+      { conversationId: "c-ready" },
+      expect.objectContaining({ file }),
+      expect.anything(),
+    );
+  });
 });
