@@ -39,6 +39,7 @@ export function sendMessageStream(
       user_id: input.userId,
       request_id: input.requestId,
       content: input.content,
+      ...(input.uiAction ? { ui_action: input.uiAction } : {}),
       model_id: input.modelId ?? null,
       skill_id: input.skillId ?? null,
       attachment_ids: input.attachmentIds ?? [],

@@ -17,6 +17,7 @@ from melonclaw.backend import build_agent_backend
 from melonclaw.core.agent_controls import build_agent_controls
 from melonclaw.core.chat_model import build_chat_model
 from melonclaw.core.config import Settings
+from melonclaw.core.genui_catalog import GENUI_TOOL_NAMES
 from melonclaw.core.hitl import SENSITIVE_TOOL_INTERRUPTS
 from melonclaw.core.interpreter import (
     INTERPRETER_MAX_PTC_CALLS,
@@ -74,6 +75,7 @@ SUBAGENT_EXCLUDED_TOOLS = frozenset({
     "inspect_environment",
     "prepare_environment_change",
     "confirm_environment_change",
+    *GENUI_TOOL_NAMES,
 })
 
 
@@ -85,6 +87,7 @@ class AgentContext:
     tenant_id: str
     tenant_name: str
     user_message_id: str = ""
+    assistant_message_id: str = ""
     conversation_id: str = ""
     project_id: str = ""
     project_name: str = ""
@@ -109,6 +112,7 @@ class AgentContext:
     attachment_hydration_cache: dict[str, dict[str, Any]] = field(
         default_factory=dict, repr=False, compare=False,
     )
+    genui_budget: Any = field(default=None, repr=False, compare=False)
 
 
 def _tool_name(tool: object) -> str:
@@ -280,8 +284,11 @@ async def build_research_agent(
     subagent_tools = [
         tool for tool in tools if _tool_name(tool) not in SUBAGENT_EXCLUDED_TOOLS
     ]
+    subagent_tool_selector = _build_tool_selector_middleware(
+        chat_model, subagent_tools, settings
+    )
     subagent_skill_tool_resolver = build_authorized_skill_tool_resolver(
-        tool_selector.catalog_tools,
+        subagent_tool_selector.catalog_tools,
         allowed_names={_tool_name(tool) for tool in subagent_tools},
     )
 
@@ -331,12 +338,12 @@ async def build_research_agent(
     ]
     child_controls = build_agent_controls(
         chat_model, backend, settings, context_window=resolved_model.context_window,
-        scope="subagent", tool_pool=tool_selector,
+        scope="subagent", tool_pool=subagent_tool_selector,
     )
     child_middleware = [
         m for m in child_controls if not isinstance(m, UsageObservationMiddleware)
     ] + [
-        tool_selector,
+        subagent_tool_selector,
         SkillFilterMiddleware(),
         *(
             [

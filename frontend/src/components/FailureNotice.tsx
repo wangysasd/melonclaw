@@ -3,10 +3,16 @@ import type { AgentRun } from "../lib/agentRun";
 import { stoppedRunSummary } from "../lib/runActivity";
 
 export function FailureNotice({ message, run, onSync, syncDisabled = false }: { message: ChatMessage; run: AgentRun; onSync: () => void; syncDisabled?: boolean }) {
-  const summary = stoppedRunSummary(run, message.events);
   const failed = message.status === "failed";
-  if (!failed && message.errorCode !== "network_disconnected" && !summary.failed.length) return null;
   const network = message.errorCode === "network_disconnected";
+  if (run.status === "unconfirmed" && !network && !message.taskContext?.task_run) {
+    return <div className="stopped-run-notice">
+      <button type="button" onClick={onSync} disabled={syncDisabled}>重新同步会话，核对结果</button>
+    </div>;
+  }
+  if (message.status === "completed" || (!failed && !network)) return null;
+
+  const summary = stoppedRunSummary(run, message.events);
   const model = message.errorCode === "model_execution_failed";
   const refusal = message.errorCode === "model_refusal";
   const anthropicFormat = message.errorCode === "anthropic_message_format_error";

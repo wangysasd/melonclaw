@@ -308,12 +308,13 @@ describe("agent step grouping", () => {
       progressStep({
         id: "run:step:0",
         status: "failed",
-        tool_calls: [{ call_id: "c1", name: "execute", batch_index: 0, status: "failed", error: "命令失败" }],
+        tool_calls: [{ call_id: "c1", name: "execute", batch_index: 0, status: "failed", result_preview: "命令失败", error: "命令失败" }],
       }),
     ];
     const { container } = render(
       <AgentExecution run={buildAgentRun(assistant({ status: "failed", assistantSteps: steps }))} />,
     );
+    expect(screen.getAllByText("命令失败")).toHaveLength(1);
 
     expect(container.querySelector(".agent-tool.is-failed")).not.toBeNull();
     expect(container.querySelectorAll(".agent-tool")).toHaveLength(1);

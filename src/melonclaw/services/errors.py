@@ -10,6 +10,8 @@ class InvalidUserError(ValueError):
 class RequestInProgressError(RuntimeError):
     """同一个 request_id 已经在执行中。"""
 
+    error_code = "request_in_progress"
+
 
 class AgentExecutionError(RuntimeError):
     """Agent 没有产生可以持久化的最终回复。

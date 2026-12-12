@@ -68,6 +68,8 @@ def execution_error_code(exc: Exception) -> str:
 
 
 def execution_error_message(error_code: str) -> str | None:
+    if error_code == "assistant_snapshot_save_failed":
+        return "回复保存失败，正在核对会话历史。"
     if error_code == "model_refusal":
         return "模型拒绝了本次请求，请调整输入内容后重试。"
     if error_code == "anthropic_message_format_error":

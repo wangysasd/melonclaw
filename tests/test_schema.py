@@ -35,6 +35,7 @@ def test_user_has_one_required_tenant():
 
 def test_assistant_steps_are_embedded_in_chat_messages():
     assert "assistant_steps" in chat_messages.c
+    assert "ui_specs" in chat_messages.c
     assert "execution_duration_ms" in chat_messages.c
 
 

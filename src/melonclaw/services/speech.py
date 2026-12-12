@@ -12,6 +12,8 @@ from typing import Any
 import httpx
 from anyio import CancelScope
 
+from melonclaw.core.genui_text import readable_genui_text
+
 ASR_URL = "https://api.deepseek.com/v1/tools/asr"
 MAX_AUDIO_BYTES = 8 * 1024 * 1024
 MAX_DURATION_SECONDS = 120
@@ -279,8 +281,9 @@ def prepare_speech_text(message: dict[str, Any] | None, voice: str) -> str:
         raise SpeechError("回复尚未结束，暂时不能朗读。", 400)
     if not isinstance(content, str) or not content.strip():
         raise SpeechError("没有可朗读的文本。", 400)
-    ensure_speakable(content, voice)
-    return content
+    text = readable_genui_text(content, message.get("ui_specs"))
+    ensure_speakable(text, voice)
+    return text
 
 
 def _tts_upstream_error(status_code: int) -> SpeechError:

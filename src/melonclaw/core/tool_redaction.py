@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 
 from langchain.agents.middleware import AgentMiddleware, PIIMatch
 from langchain.agents.middleware._redaction import apply_strategy
-from langchain.agents.middleware.types import ToolCallRequest
-from langchain_core.messages import BaseMessage, ToolMessage
+from langchain.agents.middleware.types import ModelRequest, ModelResponse, ToolCallRequest
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langgraph.stream import ProtocolEvent, StreamTransformer
 from langgraph.types import Command
 
@@ -163,7 +163,7 @@ _SINGLE_QUOTED_SECRET_ASSIGNMENT = re.compile(
 )
 _UNQUOTED_SECRET_ASSIGNMENT = re.compile(
     rf"(?i)\b(?P<key>{_CANDIDATE_SECRET_KEY})\b[\"']?\s*[:=]\s*"
-    r"(?P<secret>[^\"'\s,;}\]\r\n]+)"
+    r"(?P<secret>[^\"'\s,;}\]\r\n&#]+)"
 )
 _UNQUOTED_AUTH_HEADER = re.compile(
     r"(?i)\b(?P<key>authorization)\b[\"']?\s*[:=]\s*"
@@ -184,7 +184,7 @@ def is_secret_field_name(key: str) -> bool:
         return False
     if parts[-1] in _NON_SECRET_SUFFIXES:
         return False
-    if parts[-1] in _SECRET_CORE_TOKENS:
+    if parts[-1] in _SECRET_CORE_TOKENS or parts == ["token"]:
         return True
     if len(parts) >= 2 and (parts[-2], parts[-1]) in _SECRET_TWO_WORD_PAIRS:
         return True
@@ -193,7 +193,7 @@ def is_secret_field_name(key: str) -> bool:
     return False
 
 
-def _is_placeholder_value(value: str) -> bool:
+def is_placeholder_value(value: str) -> bool:
     """跳过已脱敏占位符、掩码预览（如 ****）、环境变量引用与布尔空值。"""
     stripped = value.strip()
     if not stripped:
@@ -285,18 +285,18 @@ def build_tool_result_secret_detector(
         if "://" in content and "@" in content:
             for match in _CREDENTIAL_URL.finditer(content):
                 value = match.group("secret")
-                if not _is_placeholder_value(value):
+                if not is_placeholder_value(value):
                     spans.append((match.start("secret"), match.end("secret")))
 
         for pattern in (_URL_SECRET_PARAM, _AUTH_SCHEME_TOKEN):
             for match in pattern.finditer(content):
                 value = match.group("secret")
-                if not _is_placeholder_value(value):
+                if not is_placeholder_value(value):
                     spans.append((match.start("secret"), match.end("secret")))
 
         for match in _KNOWN_TOKEN_PREFIX.finditer(content):
             value = match.group(0)
-            if not _is_placeholder_value(value):
+            if not is_placeholder_value(value):
                 spans.append((match.start(), match.end()))
 
         for pattern in (
@@ -307,7 +307,7 @@ def build_tool_result_secret_detector(
                 if not is_secret_field_name(match.group("key")):
                     continue
                 value = match.group("secret")
-                if not _is_placeholder_value(value):
+                if not is_placeholder_value(value):
                     spans.append((match.start("secret"), match.end("secret")))
 
         for pattern in (_UNQUOTED_AUTH_HEADER, _UNQUOTED_SECRET_ASSIGNMENT):
@@ -316,7 +316,7 @@ def build_tool_result_secret_detector(
                     continue
                 value = match.group("secret")
                 if (
-                    _is_placeholder_value(value)
+                    is_placeholder_value(value)
                     or _SMALL_INTEGER.fullmatch(value)
                     or value.startswith(("{", "[", "}", "]"))
                 ):
@@ -357,7 +357,7 @@ def _redact_json_node(
                 isinstance(key, str)
                 and is_secret_field_name(key)
                 and isinstance(value, str)
-                and not _is_placeholder_value(value)
+                and not is_placeholder_value(value)
             ):
                 result[key] = _REDACTED_SECRET
                 changed = True
@@ -438,24 +438,40 @@ def _redact_content(
     return (new_blocks, True) if changed else (content, False)
 
 
+def redact_json_value(
+    value: Any,
+    *,
+    detector: Callable[[str], list[PIIMatch]] | None = None,
+) -> tuple[Any, bool]:
+    """结构化递归脱敏 JSON 值，返回 (脱敏结果, 是否发生替换)。"""
+    active_detector = _DEFAULT_DETECTOR if detector is None else detector
+    return _redact_json_node(value, active_detector, depth=0)
+
+
 def _redact_tool_message(
     message: ToolMessage,
     redact_fn: Callable[[str], str],
+    detector: Callable[[str], list[PIIMatch]] | None = None,
 ) -> ToolMessage:
-    if not message.content:
-        return message
-    new_content, changed = _redact_content(message.content, redact_fn)
-    if not changed:
-        return message
-    return message.model_copy(update={"content": new_content})
+    updates: dict[str, Any] = {}
+    if message.content:
+        new_content, changed = _redact_content(message.content, redact_fn)
+        if changed:
+            updates["content"] = new_content
+    if message.artifact is not None:
+        new_artifact, artifact_changed = redact_json_value(message.artifact, detector=detector)
+        if artifact_changed:
+            updates["artifact"] = new_artifact
+    return message.model_copy(update=updates) if updates else message
 
 
 def _redact_tool_result(
     result: ToolMessage | Command[Any],
     redact_fn: Callable[[str], str],
+    detector: Callable[[str], list[PIIMatch]] | None = None,
 ) -> ToolMessage | Command[Any]:
     if isinstance(result, ToolMessage):
-        return _redact_tool_message(result, redact_fn)
+        return _redact_tool_message(result, redact_fn, detector)
     if isinstance(result, Command) and isinstance(result.update, Mapping):
         messages = result.update.get("messages")
         if isinstance(messages, list):
@@ -463,7 +479,7 @@ def _redact_tool_result(
             next_messages = []
             for item in messages:
                 if isinstance(item, ToolMessage):
-                    redacted = _redact_tool_message(item, redact_fn)
+                    redacted = _redact_tool_message(item, redact_fn, detector)
                     changed = changed or (redacted is not item)
                     next_messages.append(redacted)
                 else:
@@ -478,20 +494,26 @@ def _redact_tool_result(
     return result
 
 
-def _redact_wire_value(value: Any, redact_fn: Callable[[str], str], *, depth: int = 0) -> Any:
+def _redact_wire_value(
+    value: Any,
+    redact_fn: Callable[[str], str],
+    *,
+    detector: Callable[[str], list[PIIMatch]] | None = None,
+    depth: int = 0,
+) -> Any:
     """递归脱敏 v3 tools 通道载荷，绝不接触 messages 通道的 AI 流式正文。"""
     if depth > 24:
         return value
     if isinstance(value, str):
         return redact_fn(value)
     if isinstance(value, ToolMessage):
-        return _redact_tool_message(value, redact_fn)
+        return _redact_tool_message(value, redact_fn, detector)
     if isinstance(value, Command):
         if value.update is None:
             return value
         return Command(
             graph=value.graph,
-            update=_redact_wire_value(value.update, redact_fn, depth=depth + 1),
+            update=_redact_wire_value(value.update, redact_fn, detector=detector, depth=depth + 1),
             resume=value.resume,
             goto=value.goto,
         )
@@ -507,15 +529,15 @@ def _redact_wire_value(value: Any, redact_fn: Callable[[str], str], *, depth: in
                 if isinstance(key, str)
                 and is_secret_field_name(key)
                 and isinstance(item, str)
-                and not _is_placeholder_value(item)
-                else _redact_wire_value(item, redact_fn, depth=depth + 1)
+                and not is_placeholder_value(item)
+                else _redact_wire_value(item, redact_fn, detector=detector, depth=depth + 1)
             )
             for key, item in value.items()
         }
     if isinstance(value, list):
-        return [_redact_wire_value(item, redact_fn, depth=depth + 1) for item in value]
+        return [_redact_wire_value(item, redact_fn, detector=detector, depth=depth + 1) for item in value]
     if isinstance(value, tuple):
-        return tuple(_redact_wire_value(item, redact_fn, depth=depth + 1) for item in value)
+        return tuple(_redact_wire_value(item, redact_fn, detector=detector, depth=depth + 1) for item in value)
     return value
 
 
@@ -530,9 +552,11 @@ class _ToolResultStreamTransformer(StreamTransformer):
         scope: tuple[str, ...] = (),
         *,
         redact_fn: Callable[[str], str],
+        detector: Callable[[str], list[PIIMatch]] | None = None,
     ) -> None:
         super().__init__(scope)
         self._redact_fn = redact_fn
+        self._detector = detector
 
     def init(self) -> dict[str, Any]:
         return {}
@@ -544,8 +568,10 @@ class _ToolResultStreamTransformer(StreamTransformer):
         if not isinstance(data, dict):
             return True
         kind = data.get("event")
-        if kind == "tool-finished" and "output" in data:
-            data["output"] = _redact_wire_value(data["output"], self._redact_fn)
+        if kind == "tool-started" and "input" in data:
+            data["input"] = _redact_wire_value(data["input"], self._redact_fn, detector=self._detector)
+        elif kind == "tool-finished" and "output" in data:
+            data["output"] = _redact_wire_value(data["output"], self._redact_fn, detector=self._detector)
         elif kind == "tool-output-delta" and isinstance(data.get("delta"), str):
             data["delta"] = self._redact_fn(data["delta"])
         elif kind == "tool-error" and isinstance(data.get("message"), str):
@@ -560,31 +586,49 @@ class _ToolResultStreamTransformer(StreamTransformer):
 
 
 class ToolResultRedactionMiddleware(AgentMiddleware):
-    """在工具返回提交到 Checkpoint 之前、以及 v3 工具事件发出前脱敏凭据。"""
+    """在模型结果与工具返回提交到 Checkpoint 之前、以及 v3 工具事件发出前脱敏凭据。"""
 
     def __init__(self, known_secrets: Iterable[str] = ()) -> None:
         super().__init__()
-        detector = build_tool_result_secret_detector(known_secrets)
+        self._detector = build_tool_result_secret_detector(known_secrets)
         self._redact_fn: Callable[[str], str] = partial(
-            redact_secret_text, detector=detector
+            redact_secret_text, detector=self._detector
         )
         self.transformers = (
-            partial(_ToolResultStreamTransformer, redact_fn=self._redact_fn),
+            partial(_ToolResultStreamTransformer, redact_fn=self._redact_fn, detector=self._detector),
         )
+
+    def wrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], ModelResponse[Any]],
+    ) -> ModelResponse[Any] | AIMessage:
+        from melonclaw.core.genui_guard import sanitize_model_response
+
+        return sanitize_model_response(handler(request), self._detector)
+
+    async def awrap_model_call(
+        self,
+        request: ModelRequest[Any],
+        handler: Callable[[ModelRequest[Any]], Awaitable[ModelResponse[Any]]],
+    ) -> ModelResponse[Any] | AIMessage:
+        from melonclaw.core.genui_guard import sanitize_model_response
+
+        return sanitize_model_response(await handler(request), self._detector)
 
     def wrap_tool_call(
         self,
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], ToolMessage | Command[Any]],
     ) -> ToolMessage | Command[Any]:
-        return _redact_tool_result(handler(request), self._redact_fn)
+        return _redact_tool_result(handler(request), self._redact_fn, self._detector)
 
     async def awrap_tool_call(
         self,
         request: ToolCallRequest,
         handler: Callable[[ToolCallRequest], Awaitable[ToolMessage | Command[Any]]],
     ) -> ToolMessage | Command[Any]:
-        return _redact_tool_result(await handler(request), self._redact_fn)
+        return _redact_tool_result(await handler(request), self._redact_fn, self._detector)
 
 
 def build_tool_result_pii_middleware(settings: Settings) -> ToolResultRedactionMiddleware:
@@ -596,7 +640,9 @@ __all__ = [
     "ToolResultRedactionMiddleware",
     "build_tool_result_pii_middleware",
     "build_tool_result_secret_detector",
+    "is_placeholder_value",
     "is_secret_field_name",
     "known_runtime_secrets",
+    "redact_json_value",
     "redact_secret_text",
 ]

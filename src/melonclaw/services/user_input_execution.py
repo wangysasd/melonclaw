@@ -281,6 +281,7 @@ class UserInputExecutionService:
                         else []
                     ),
                     assistant_steps=list(assistant["assistant_steps"]),
+                    ui_specs=list(assistant.get("ui_specs") or []),
                     execution_duration_ms=assistant["execution_duration_ms"],
                     timings=assistant["display_metadata"].get("timings"),
                     display_events=list(assistant["display_metadata"].get("events", [])),

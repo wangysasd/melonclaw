@@ -277,6 +277,15 @@ export const TOOL_CATALOG: readonly ToolDefinition[] = [
     availabilityLabel: "核心工具",
   },
   {
+    name: "render_ui",
+    label: "生成可视化界面",
+    description: "按受控组件目录渲染图表、数据表、代码差异或交互式表单。",
+    category: "workspace",
+    icon: "blocks",
+    availability: "conditional",
+    availabilityLabel: "按需加载",
+  },
+  {
     name: "list_mcp_tools",
     label: "查看 MCP 工具",
     description: "列出 MCP 服务、发现状态和运行时工具名称。",

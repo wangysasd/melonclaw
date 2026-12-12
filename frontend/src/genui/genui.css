@@ -1,0 +1,144 @@
+.mc-genui-scope {
+  margin-block: var(--space-2, 8px);
+  min-width: 0;
+  max-width: 100%;
+  font-family: var(--font-ui);
+  font-size: var(--text-base, 14px);
+  color: var(--ink);
+}
+
+.mc-genui-form {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mc-genui-card {
+  border-color: var(--line);
+  border-radius: var(--radius-card);
+  background: var(--panel);
+}
+
+.mc-genui-stack {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mc-genui-stack > *,
+.mc-genui-grid > *,
+.mc-genui-scope .result-card,
+.mc-genui-tabs-root {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mc-genui-tabs-root,
+.mc-genui-scope .result-card {
+  width: 100%;
+}
+
+.mc-genui-grid {
+  display: grid;
+  grid-template-columns: repeat(var(--mc-gu-cols, 2), minmax(0, 1fr));
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mc-genui-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.mc-genui-switch-row {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3, 12px);
+}
+
+.mc-genui-slider-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--space-2, 8px);
+}
+
+.mc-genui-label {
+  font-weight: var(--weight-medium, 500);
+  color: var(--ink);
+}
+
+.mc-genui-radio-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 8px);
+}
+
+.mc-genui-heading {
+  margin: 0;
+  color: var(--ink);
+  font-weight: var(--weight-semibold, 600);
+  line-height: 1.35;
+}
+
+.mc-genui-heading-h1 { font-size: 1.35em; }
+.mc-genui-heading-h2 { font-size: 1.2em; }
+.mc-genui-heading-h3 { font-size: 1.08em; }
+.mc-genui-heading-h4 { font-size: 1em; }
+
+.mc-genui-text {
+  margin: 0;
+  line-height: 1.55;
+}
+
+.mc-genui-text-caption,
+.mc-genui-text-muted,
+.mc-genui-muted,
+.mc-genui-hint {
+  margin: 0;
+  font-size: var(--text-xs, 12px);
+  color: var(--muted);
+}
+
+.mc-genui-text-lead {
+  font-size: 1.05em;
+  font-weight: var(--weight-medium, 500);
+}
+
+.mc-genui-code {
+  display: inline-block;
+  padding: 0.12em 0.35em;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.05);
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+}
+
+.mc-genui-badge {
+  align-self: flex-start;
+  margin-inline-end: 0;
+}
+
+.mc-genui-error {
+  margin: 0;
+  font-size: var(--text-xs, 12px);
+  color: var(--status-error);
+}
+
+.mc-genui-status {
+  margin: var(--space-2, 8px) 0 0;
+  font-size: var(--text-xs, 12px);
+  color: var(--status-error);
+}
+
+.mc-genui-hint {
+  margin-top: var(--space-2, 8px);
+}
+
+@media (max-width: 640px) {
+  .mc-genui-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

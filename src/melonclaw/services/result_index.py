@@ -1,9 +1,9 @@
-"""从最终回答的 Markdown 语法提取交付引用，不扫描工作区或执行过程。"""
+"""从最终回答的 Markdown 语法与 GenUI 卡片提取交付引用，不扫描工作区或执行过程。"""
 
 from __future__ import annotations
 
-import json
 import re
+from collections.abc import Iterable, Mapping
 from typing import Any
 from urllib.parse import unquote
 from uuid import UUID
@@ -43,37 +43,44 @@ def _href_ref(href: str) -> dict[str, str] | None:
     return asset_ref({"path": href})
 
 
-def extract_result_refs(content: str) -> list[dict[str, str]]:
+def extract_ui_spec_refs(ui_specs: Iterable[Mapping[str, Any]] | None) -> list[dict[str, str]]:
+    """从 GenUI 卡片的 Chart.sources[].ref 与 Link.props.href 提取交付引用。"""
+
     refs: dict[str, dict[str, str]] = {}
-    lines = content.splitlines()
+    for card in ui_specs or ():
+        if not isinstance(card, Mapping):
+            continue
+        spec = card.get("spec")
+        elements = spec.get("elements") if isinstance(spec, Mapping) else None
+        if not isinstance(elements, Mapping):
+            continue
+        for node in elements.values():
+            if not isinstance(node, Mapping):
+                continue
+            props = node.get("props")
+            if not isinstance(props, Mapping):
+                continue
+            node_type = node.get("type")
+            if node_type == "Link" and isinstance(props.get("href"), str):
+                ref = _href_ref(props["href"])
+                if ref:
+                    refs[asset_key(ref)] = ref
+            elif node_type == "Chart" and isinstance(props.get("sources"), list):
+                for src in props["sources"]:
+                    if isinstance(src, Mapping) and "ref" in src:
+                        ref = asset_ref(src["ref"])
+                        if ref:
+                            refs[asset_key(ref)] = ref
+    return list(refs.values())
+
+
+def extract_result_refs(
+    content: str,
+    ui_specs: Iterable[Mapping[str, Any]] | None = None,
+) -> list[dict[str, str]]:
+    refs: dict[str, dict[str, str]] = {}
     for token in _MARKDOWN.parse(content):
-        if token.type == "fence" and token.info.split() and token.info.split()[0].lower() == "melon-result":
-            if token.map is None or token.map[1] <= token.map[0] + 1 or not re.fullmatch(
-                rf"(?:[ \t]*>[ \t]?)*[ \t]*{re.escape(token.markup[0])}{{{len(token.markup)},}}[ \t]*",
-                lines[token.map[1] - 1],
-            ):
-                continue
-            if len(token.content) > 200_000:
-                continue
-            try:
-                value = json.loads(token.content)
-            except (ValueError, RecursionError):
-                continue
-            if (
-                not isinstance(value, dict)
-                or type(value.get("version")) is not int or value["version"] != 1
-                or value.get("type") not in ("file", "image")
-                or set(value) - {"version", "type", "ref", "caption"}
-                or ("caption" in value and (
-                    not isinstance(value["caption"], str)
-                    or not value["caption"].strip() or len(value["caption"]) > 6000
-                ))
-            ):
-                continue
-            ref = asset_ref(value.get("ref"))
-            if ref:
-                refs[asset_key(ref)] = ref
-        elif token.type == "inline":
+        if token.type == "inline":
             for child in token.children or []:
                 href = child.attrGet("href") if child.type == "link_open" else (
                     child.attrGet("src") if child.type == "image" else None
@@ -82,10 +89,12 @@ def extract_result_refs(content: str) -> list[dict[str, str]]:
                     ref = _href_ref(href)
                     if ref:
                         refs[asset_key(ref)] = ref
+    for ref in extract_ui_spec_refs(ui_specs):
+        refs[asset_key(ref)] = ref
     return list(refs.values())
 
 
 def message_result_refs(message: dict[str, Any]) -> list[dict[str, str]]:
     if message["role"] != "assistant" or message["status"] != "completed":
         return []
-    return extract_result_refs(message["content"])
+    return extract_result_refs(message["content"], message.get("ui_specs"))

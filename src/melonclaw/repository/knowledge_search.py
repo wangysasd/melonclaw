@@ -203,10 +203,10 @@ class KnowledgeSearchRepositoryMixin:
                 char_length(t.content) AS total_chars
             FROM knowledge_chunks c
             JOIN knowledge_document_revisions r ON r.kb_id=c.kb_id AND r.id=c.revision_id
-            JOIN knowledge_documents d ON d.kb_id=c.kb_id AND d.id=c.document_id
+            JOIN knowledge_documents d ON d.kb_id=r.kb_id AND d.id=r.document_id
                 AND d.active_revision_id IS NOT NULL
             JOIN knowledge_document_texts t ON t.kb_id=r.kb_id AND t.revision_id=r.id
-            WHERE c.kb_id=:kb_id AND c.document_id=:document_id AND c.revision_id=:revision_id
+            WHERE c.kb_id=:kb_id AND r.document_id=:document_id AND c.revision_id=:revision_id
               AND d.deleted_at IS NULL AND r.published_at IS NOT NULL AND c.id IN :chunk_ids
             ORDER BY c.start_offset, c.end_offset, c.id""").bindparams(
             bindparam("chunk_ids", expanding=True, type_=PGUUID(as_uuid=True))

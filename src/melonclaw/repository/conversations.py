@@ -560,6 +560,8 @@ class ConversationRepositoryMixin:
         self,
         conversation_id: UUID,
         user_id: str,
+        *,
+        completed_only: bool = False,
     ) -> dict[str, Any] | None:
         """读取会话最新助手消息，用于恢复业务状态落后于 Checkpoint 的情况。"""
 
@@ -577,6 +579,8 @@ class ConversationRepositoryMixin:
             .order_by(chat_messages.c.seq.desc())
             .limit(1)
         )
+        if completed_only:
+            query = query.where(chat_messages.c.status == "completed")
         async with self.engine.connect() as connection:
             row = (await connection.execute(query)).mappings().first()
         return _message_dict(row) if row else None
@@ -589,6 +593,7 @@ class ConversationRepositoryMixin:
         content: str | None = None,
         status: str,
         assistant_steps: list[dict[str, Any]] | None = None,
+        ui_specs: list[dict[str, Any]] | None = None,
         execution_duration_ms: int | None = None,
         display_metadata: dict[str, Any] | None = None,
         artifact_refs: list[dict[str, str]] | None = None,
@@ -606,6 +611,8 @@ class ConversationRepositoryMixin:
             values["content"] = content
         if assistant_steps is not None:
             values["assistant_steps"] = assistant_steps
+        if ui_specs is not None:
+            values["ui_specs"] = ui_specs
         if execution_duration_ms is not None:
             values["execution_duration_ms"] = execution_duration_ms
         if display_metadata is not None:

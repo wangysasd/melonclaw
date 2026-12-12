@@ -18,7 +18,7 @@ export function ArtifactPreview({ asset, scope, revision, onMetadata, mode }: {
     const controller = new AbortController();
     let objectUrl: string | undefined;
     setPreview(null); setError("");
-    const identity = { userId, conversationId, projectId, anchorPrefix: "artifact-preview" };
+    const identity = { userId, conversationId, projectId };
     const ref = JSON.parse(reference) as FileRef;
     void (async () => {
       try {

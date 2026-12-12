@@ -10,12 +10,14 @@ from __future__ import annotations
 import asyncio
 import inspect
 from collections.abc import AsyncIterator
+from functools import partial
 from time import perf_counter
 from typing import Any
 
 from langchain_core.runnables.config import merge_configs
 from langgraph.stream import CustomTransformer
 
+from melonclaw.core.genui_catalog import GENUI_REJECTED_MARKER, GENUI_TOOL_NAMES
 from melonclaw.core.model_usage import ModelUsageCallback
 from melonclaw.core.run_control import accepts_control_kwarg, track_run_control
 from melonclaw.output.assistant_steps import AssistantStepAccumulator
@@ -27,6 +29,10 @@ from melonclaw.output.formatting import (
 )
 from melonclaw.output.knowledge_sources import knowledge_tool_metadata
 from melonclaw.output.model_activity import model_text_with_activity
+from melonclaw.output.ui_specs import (
+    GenUIArtifactCollector,
+    GenUIArtifactTransformer,
+)
 
 DISPLAY_EVENT_TYPES = frozenset(
     {
@@ -193,7 +199,8 @@ async def _consume_messages(
                 raw_tool_calls = message.get("tool_calls")
                 full_content = message.get("content", "")
             tool_calls = [
-                call for call in (raw_tool_calls or []) if isinstance(call, dict)
+                ({**call, "args": None} if call.get("name") in GENUI_TOOL_NAMES else call)
+                for call in (raw_tool_calls or []) if isinstance(call, dict)
             ]
             for event in projector.complete_step(
                 step_id,
@@ -220,13 +227,16 @@ async def _consume_tool_calls(
     scope: dict[str, Any] | None,
     output: asyncio.Queue[dict[str, Any] | BaseException | object],
     projector: AssistantStepAccumulator | None = None,
+    genui_collector: GenUIArtifactCollector | None = None,
 ) -> None:
     """消费一个命名空间中的工具调用生命周期。"""
 
     pending: set[asyncio.Task[None]] = set()
     try:
         async for call in scope_stream.tool_calls:
-            task = asyncio.create_task(_consume_tool_call(call, scope, output, projector))
+            task = asyncio.create_task(
+                _consume_tool_call(call, scope, output, projector, genui_collector)
+            )
             pending.add(task)
         if pending:
             await asyncio.gather(*pending)
@@ -242,6 +252,7 @@ async def _consume_tool_call(
     scope: dict[str, Any] | None,
     output: asyncio.Queue[dict[str, Any] | BaseException | object],
     projector: AssistantStepAccumulator | None,
+    genui_collector: GenUIArtifactCollector | None = None,
 ) -> None:
     """独立排空一项工具结果，快工具不等待同批慢工具。"""
 
@@ -253,11 +264,25 @@ async def _consume_tool_call(
         if projector is None:
             raise RuntimeError("根 Agent 工具投影器未初始化。")
         args = getattr(call, "input", None)
+        is_genui = name in GENUI_TOOL_NAMES
+        ui_title: str | None = None
+        safe_args_preview: str | None = None
+        if is_genui:
+            decoded_args = _decode_tool_args(args)
+            if isinstance(decoded_args, dict) and GENUI_REJECTED_MARKER in decoded_args:
+                safe_args_preview = "[参数已脱敏拒绝]"
+                ui_title = None
+            else:
+                ui_title = (
+                    (genui_collector.ui_title(call_id) if genui_collector is not None else None)
+                )
         call_event = projector.project_tool_call(
             call_id=call_id,
             name=name,
             batch_index=getattr(call, "index", None),
-            args=args,
+            args=None if is_genui else args,
+            args_preview=safe_args_preview,
+            ui_title=ui_title,
         )
         if call_event is not None:
             await output.put(call_event)
@@ -265,7 +290,9 @@ async def _consume_tool_call(
             async for _ in call.output_deltas:
                 pass
         except Exception as exc:  # noqa: BLE001 - 结果事件仍需告知前端
-            result_event = projector.project_tool_result(
+            if is_genui and genui_collector is not None:
+                genui_collector.pop(call_id)
+            emitted = projector.project_tool_result_events(
                 call_id=call_id,
                 result=str(exc),
                 status="failed",
@@ -273,15 +300,59 @@ async def _consume_tool_call(
                 duration_ms=int((perf_counter() - started) * 1000),
             )
         else:
-            result_event = projector.project_tool_result(
-                call_id=call_id,
-                result=call.error or _tool_output_text(getattr(call, "output", None)),
-                status="failed" if call.error else "completed",
-                error=str(call.error) if call.error else None,
-                duration_ms=int((perf_counter() - started) * 1000),
-                **(knowledge_tool_metadata(name, getattr(call, "output", None)) if not call.error else {}),
-            )
-        if result_event is not None:
+            duration_ms = int((perf_counter() - started) * 1000)
+            if is_genui:
+                record = genui_collector.pop(call_id) if genui_collector is not None else None
+                raw_output_text = _tool_output_text(getattr(call, "output", None))
+                if call.error:
+                    emitted = projector.project_tool_result_events(
+                        call_id=call_id,
+                        result=call.error,
+                        status="failed",
+                        error=str(call.error),
+                        duration_ms=duration_ms,
+                    )
+                elif record is not None and record.raw_status in {"error", "tool_error"}:
+                    err_text = record.error_summary or raw_output_text
+                    emitted = projector.project_tool_result_events(
+                        call_id=call_id,
+                        result=err_text,
+                        status="failed",
+                        error=err_text,
+                        duration_ms=duration_ms,
+                    )
+                elif record is not None and record.raw_status == "success" and record.ui_spec is not None:
+                    emitted = projector.project_tool_result_events(
+                        call_id=call_id,
+                        result=raw_output_text,
+                        status="completed",
+                        duration_ms=duration_ms,
+                        ui_title=record.ui_title or ui_title,
+                        ui_spec=record.ui_spec,
+                    )
+                else:
+                    fault = (
+                        record.error_summary
+                        if record is not None and record.error_summary
+                        else "GENUI_PROJECTION_MISSING_SPEC: 可视化界面配置投影失败，未生成可保存卡片。"
+                    )
+                    emitted = projector.project_tool_result_events(
+                        call_id=call_id,
+                        result=fault,
+                        status="failed",
+                        error=fault,
+                        duration_ms=duration_ms,
+                    )
+            else:
+                emitted = projector.project_tool_result_events(
+                    call_id=call_id,
+                    result=call.error or _tool_output_text(getattr(call, "output", None)),
+                    status="failed" if call.error else "completed",
+                    error=str(call.error) if call.error else None,
+                    duration_ms=duration_ms,
+                    **(knowledge_tool_metadata(name, getattr(call, "output", None)) if not call.error else {}),
+                )
+        for result_event in emitted:
             await output.put(result_event)
         return
     call_key = f"id:{call_id}" if scope is None else f"{scope['subagent_id']}:id:{call_id}"
@@ -433,9 +504,16 @@ async def _iter_v3_research_events(
     if getattr(agent, "melonclaw_usage_enabled", False):
         callback = ModelUsageCallback(queue.put_nowait, model_id=getattr(context, "model_id", ""))
         config = merge_configs(config, {"callbacks": [callback]})
+    preflight_queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
+    genui_collector = GenUIArtifactCollector(preflight_queue=preflight_queue)
     with track_run_control(run_control) as active_control:
         stream_kwargs: dict[str, Any] = {
-            "config": config, "version": "v3", "transformers": [CustomTransformer],
+            "config": config,
+            "version": "v3",
+            "transformers": [
+                CustomTransformer,
+                partial(GenUIArtifactTransformer, collector=genui_collector),
+            ],
         }
         if context is not None:
             stream_kwargs["context"] = context
@@ -450,24 +528,40 @@ async def _iter_v3_research_events(
                 run_id=run_id or assistant_message_id or "run",
                 steps=assistant_steps,
             )
+
+        async def _drain_preflight_rejections() -> None:
+            while True:
+                item = await preflight_queue.get()
+                if item is None:
+                    break
+                call_id, reason = item
+                if call_id not in genui_collector.raw_results:
+                    for ev in projector.project_tool_result_events(
+                        call_id=call_id, status="failed", result=reason, error=reason
+                    ):
+                        await queue.put(ev)
+
         root_tasks = [
             asyncio.create_task(_consume_messages(stream, None, queue, projector)),
-            asyncio.create_task(_consume_tool_calls(stream, None, queue, projector)),
+            asyncio.create_task(_consume_tool_calls(stream, None, queue, projector, genui_collector)),
             asyncio.create_task(_consume_subagents(stream, queue)),
             asyncio.create_task(_consume_run_phases(stream, queue)),
         ]
+        preflight_task = asyncio.create_task(_drain_preflight_rejections())
 
         async def supervise() -> None:
             try:
                 results = await asyncio.gather(*root_tasks, return_exceptions=True)
+                preflight_queue.put_nowait(None)
+                await asyncio.gather(preflight_task, return_exceptions=True)
                 errors = [result for result in results if isinstance(result, BaseException)]
                 if errors:
                     await queue.put(errors[0])
             finally:
-                for task in root_tasks:
+                for task in (*root_tasks, preflight_task):
                     if not task.done():
                         task.cancel()
-                await asyncio.gather(*root_tasks, return_exceptions=True)
+                await asyncio.gather(*root_tasks, preflight_task, return_exceptions=True)
                 await queue.put(end_marker)
 
         supervisor = asyncio.create_task(supervise())

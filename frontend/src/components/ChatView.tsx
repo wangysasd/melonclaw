@@ -1,7 +1,10 @@
+import type { StateStore } from "@json-render/core";
+import { copyGenUI, getGenUICards, splitGenUI } from "../genui/anchors";
+import type { GenUISpec, SubmitUIAction, UIAction } from "../genui/types";
 import { useAssistantName } from "../state/assistantName";
 import { Spin, Tooltip } from "antd";
 import Bubble from "@ant-design/x/es/bubble";
-import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, lazy, Suspense, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 
 import { Icon } from "./Icon";
 import { Composer } from "./Composer";
@@ -38,6 +41,8 @@ function approvalKey(approval: PendingApproval): string {
   const binding = `${approval.approval_batch_id}:${approval.assistant_message_id}`;
   return `${binding}:${approval.interrupts.map((item) => item.id).join(",")}`;
 }
+
+const GenUIBlock = lazy(() => import("../genui/GenUIBlock"));
 
 /**
  * 问题卡片重挂载 key：interaction ID 或题目变化时重置卡片内部表单状态。
@@ -110,14 +115,12 @@ function MessageAttachments({
   );
 }
 
-/** 助手消息的复制按钮：复制原始 Markdown 文本，带成功/失败反馈（对齐旧 handleCopyClick）。 */
-function CopyButton({ message }: { message: ChatMessage }) {
+function CopyButton({ getText }: { getText: () => string }) {
   const [feedback, setFeedback] = useState<"idle" | "ok" | "fail">("idle");
-  const disabled = message.status === "streaming" || !message.content;
 
   const handleCopy = async () => {
     try {
-      await copyText(message.role === "user" ? environmentChatDisplay(message.content) : message.content);
+      await copyText(getText());
       setFeedback("ok");
     } catch {
       setFeedback("fail");
@@ -129,7 +132,6 @@ function CopyButton({ message }: { message: ChatMessage }) {
     <button
       type="button"
       className="copy-button"
-      disabled={disabled}
       onClick={() => void handleCopy()}
     >
       <Icon name="copy" size={14} />
@@ -152,7 +154,7 @@ function MessageFooter({
   if (!copyable && !readable) return null;
   return (
     <div className="message-actions">
-      {copyable ? <CopyButton message={message} /> : null}
+      {copyable ? <CopyButton getText={() => copyGenUI(message.content, message.uiSpecs)} /> : null}
       {readable ? (
         <ReadAloudControls message={message} conversationId={conversationId ?? ""} userId={userId} />
       ) : null}
@@ -169,6 +171,11 @@ const MessageBubble = memo(function MessageBubble({
   conversationId,
   userId,
   projectId,
+  latestCompleted,
+  interactionBusy,
+  retryDisabled,
+  onUIAction,
+  pendingUIRetry,
 }: {
   message: ChatMessage;
   userName: string;
@@ -178,7 +185,13 @@ const MessageBubble = memo(function MessageBubble({
   conversationId: string | null;
   userId: string;
   projectId: string;
+  latestCompleted?: boolean;
+  interactionBusy?: boolean;
+  retryDisabled?: boolean;
+  onUIAction?: SubmitUIAction;
+  pendingUIRetry?: UIAction;
 }) {
+  const cardStoresRef = useRef<Map<string, StateStore>>(new Map());
   const assistantName = useAssistantName();
   const citation = useKnowledgeCitation();
   const sources = useMemo(
@@ -197,8 +210,30 @@ const MessageBubble = memo(function MessageBubble({
   );
   // 生成中的最后一个无工具 step 只作临时预览；终态仍使用服务端的最终正文。
   const displayContent = run ? run.finalAnswer ?? run.liveAnswer ?? "" : message.content;
+  const userContent = message.role === "user" ? environmentChatDisplay(message.content) : null;
   const deferredContent = useDeferredValue(displayContent);
   const renderedContent = run?.status === "running" ? displayContent : deferredContent;
+  const genUI = useMemo(
+    () => getGenUICards(message.assistantSteps, message.uiSpecs),
+    [message.assistantSteps, message.uiSpecs],
+  );
+  const streaming = run?.status === "running";
+  const layout = splitGenUI(renderedContent, genUI.cards, { streaming });
+  const remainingCards = [...layout.remaining.values()];
+  const topRemaining = remainingCards.filter((card) => card.mode !== "interactive");
+  const bottomRemaining = remainingCards.filter((card) => card.mode === "interactive");
+  const renderCard = (card: GenUISpec) => (
+    <Suspense key={card.ui_id} fallback={<p role="status">正在加载可视化界面…</p>}>
+      <GenUIBlock card={card} messageId={message.id} readOnly={!latestCompleted || streaming}
+        busy={Boolean(interactionBusy)} retryDisabled={Boolean(retryDisabled)}
+        cardStoresRef={cardStoresRef} onSubmit={onUIAction}
+        pendingRetry={pendingUIRetry?.ui_id === card.ui_id ? pendingUIRetry : undefined} />
+    </Suspense>
+  );
+  const renderMarkdown = (text: string) => (
+    <Markdown source={text} streaming={streaming} />
+  );
+
 
   return (
     <ResultProvider userId={userId} conversationId={conversationId ?? ""} projectId={projectId || null} messageId={message.id}>
@@ -243,16 +278,26 @@ const MessageBubble = memo(function MessageBubble({
         />
         <KnowledgeSourceAllow allow={message.role === "assistant" && sources?.enforce ? sources.keys : null}>
         <div className="message-body">
+          {streaming && [...genUI.pending].map(([id, title]) => <p key={id} role="status">正在生成「{title}」…</p>)}
+          {genUI.cards.size > 0 && message.status !== "completed" && !streaming &&
+            <p className="result-muted" role="status">{message.errorCode === "network_disconnected"
+              ? "正在同步界面卡片保存状态…" : "本轮未完全结束 · 只读展示"}</p>}
           {run?.status === "running" && run.liveAnswer ? <span className="assistant-live-label">生成中</span> : null}
-          {message.role === "user" || displayContent ? (
+          {topRemaining.map(renderCard)}
+          {userContent !== null || displayContent ? (
             <Bubble
               placement={message.role === "user" ? "end" : "start"}
               variant={message.role === "assistant" ? "borderless" : "filled"}
-              content={message.role === "assistant"
-                ? <Markdown source={renderedContent} streaming={run?.status === "running"} fileCardsAtEnd={message.status === "completed"} deliveredFiles={message.artifacts} />
-                : environmentChatDisplay(message.content)}
+              content={userContent ?? layout.segments.map((segment, index) => (
+                "card" in segment
+                  ? renderCard(segment.card)
+                  : <Fragment key={index}>{renderMarkdown(segment.text)}</Fragment>
+              ))}
+              footerPlacement="outer-end"
+              footer={userContent?.trim() ? <CopyButton getText={() => userContent} /> : undefined}
             />
           ) : null}
+          {bottomRemaining.map(renderCard)}
         </div>
         {sources?.listed.length ? <ul className="knowledge-answer-sources" aria-label="知识库来源">
           {sources.listed.map((card) => <li key={card.source_url}>
@@ -398,6 +443,20 @@ export function ChatView({
     );
   };
 
+  const chatOptions = useRef<{ skillId: string | null; knowledgeBaseIds: string[] }>({
+    skillId: null, knowledgeBaseIds: [],
+  });
+  const onChatOptions = useCallback((skillId: string | null, knowledgeBaseIds: string[]) => {
+    chatOptions.current = { skillId, knowledgeBaseIds };
+  }, []);
+  const { submitUIAction } = chat;
+  const submitAction = useCallback<SubmitUIAction>((action, label) => {
+    const { skillId, knowledgeBaseIds } = chatOptions.current;
+    return submitUIAction(action, skillId, knowledgeBaseIds, label);
+  }, [submitUIAction]);
+  const latestCompleted = [...chat.state.messages].reverse().find((message) =>
+    message.role === "assistant" && message.status === "completed")?.id;
+
   const hasMessages = chat.state.messages.length > 0;
   const showWelcome = !hasMessages && !chat.state.historyLoading &&
     !chat.state.approval && !chat.state.userQuestion && !chat.state.error;
@@ -483,7 +542,7 @@ export function ChatView({
           readingPosition.current = scrollRef.current?.scrollTop ?? 0;
           setAwayFromBottom(!scroll.isNearBottom());
         }}>
-        {chat.state.historyLoading ? (
+        {chat.state.historyLoading && !hasMessages ? (
           <div className="conversation-state">
             <Spin />
             <p>正在加载会话…</p>
@@ -498,11 +557,17 @@ export function ChatView({
             </div>
           </div>
         ) : (
-            <div className="message-list">
+            <div className="message-list" aria-busy={chat.state.historyLoading}>
             {chat.state.messages.map((message) => (
               <MessageBubble
                 key={`${message.id}-${message.role}`}
                 message={message}
+                latestCompleted={latestCompleted === message.id}
+                interactionBusy={chat.isRunning || chat.state.historyLoading || Boolean(chat.state.approval
+                  || (chat.state.userQuestion && !userQuestionExpired) || chat.queue?.items.length || chat.queue?.blocked)}
+                retryDisabled={chat.isRunning || chat.state.historyLoading}
+                onUIAction={submitAction}
+                pendingUIRetry={chat.pendingUIRetry?.source_assistant_message_id === message.id ? chat.pendingUIRetry : undefined}
                 userName={userName}
                 waitingFor={chat.state.userQuestion?.assistant_message_id === message.id ? "question" : chat.state.approval?.assistant_message_id === message.id ? "approval" : undefined}
                 onSync={chat.reloadHistory}
@@ -558,6 +623,7 @@ export function ChatView({
       ) : null}
 
       <Composer
+        onChatOptions={onChatOptions}
         active={active}
         queuePanel={chat.queue && (chat.queue.items.length > 0 || chat.queue.blocked) ? (
           <section className="chat-send-queue" aria-label="待发送消息">

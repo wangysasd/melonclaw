@@ -22,7 +22,7 @@ function Fixture({ messages = [message("first")], identity = "conversation", sou
   return <ArtifactWorkspace key={identity} userId="owner" conversationId={identity} projectId={null} messages={messages}>
     <div className="chat-view"><ArtifactTrigger /><ResultProvider userId="owner" conversationId={identity} projectId={null} messageId={sourceMessage}>
       <article id={`message-${sourceMessage}`} tabIndex={-1}>
-      <Markdown source={`已生成 [报告](/outputs/report.html)\n\n\`\`\`melon-result\n{"version":1,"type":"file","ref":{"path":"/outputs/report.html"}}\n\`\`\``} fileCardsAtEnd deliveredFiles={[ref]} />
+      <Markdown source="已生成 [报告](/outputs/report.html)" />
       <MessageArtifactCards artifacts={[ref]} />
       </article>
     </ResultProvider></div>

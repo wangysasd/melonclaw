@@ -239,6 +239,16 @@ def test_open_text_limits_offsets_and_retained_published_history():
             assert "旧版正文" in context["items"][0]["content"]
             assert parse_qs(urlparse(context["items"][0]["source_url"]).query)["revision_id"] == [str(old_revision)]
 
+            other = await publish(repo, base, "另一份文档", search_text="other")
+            for doc_id, revision_id in (
+                (other["document_id"], old_revision),
+                (old_doc, replacement["revision_id"]),
+            ):
+                with pytest.raises(KnowledgeError, match="版本不匹配"):
+                    await repo.knowledge_context_chunks(
+                        "viewer", base["id"], doc_id, revision_id, [old_hits[0]["chunk_id"]]
+                    )
+
             beyond = await repo.knowledge_open_text(
                 "owner", base["id"], old_doc, offset=1000, limit=1
             )

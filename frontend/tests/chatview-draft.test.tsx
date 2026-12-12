@@ -1,9 +1,10 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ChatMessage } from "../src/state/chatStream";
 import { ChatView } from "../src/components/ChatView";
 import * as client from "../src/api/client";
+import { copyText } from "../src/lib/clipboard";
 import type { ConversationSummary, Project } from "../src/types/api";
 
 vi.mock("../src/api/client", () => ({
@@ -20,6 +21,8 @@ vi.mock("../src/api/client", () => ({
 vi.mock("../src/api/results", () => ({
   conversationArtifacts: vi.fn(async () => ({ items: [] })),
 }));
+
+vi.mock("../src/lib/clipboard", () => ({ copyText: vi.fn().mockResolvedValue(undefined) }));
 
 const { speechSignals } = vi.hoisted(() => ({ speechSignals: [] as AbortSignal[] }));
 vi.mock("../src/api/speech", async (importOriginal) => {
@@ -157,6 +160,30 @@ beforeEach(() => {
 });
 
 describe("chatview draft", () => {
+  it("copies the displayed user text from the footer outside the bubble", async () => {
+    const userMessage: ChatMessage = {
+      id: "user-copy", role: "user", content: "第一行\n\n第二行", status: "completed",
+      markdown: false, events: [], assistantSteps: [], phases: [], artifacts: [],
+    };
+    chatState.messages = [
+      userMessage,
+      { ...userMessage, id: "user-hidden", content: "用户请求维护环境变量 EXAMPLE_TOKEN；草稿编号需隐藏" },
+      { ...userMessage, id: "user-empty", content: "" },
+    ];
+    const { container } = render(<ChatView />);
+    const bubble = within(container.querySelector("#message-user-copy .ant-bubble-content")! as HTMLElement);
+    const footer = within(container.querySelector("#message-user-copy .ant-bubble-footer")! as HTMLElement);
+    expect(bubble.queryByRole("button", { name: "复制", exact: true })).toBeNull();
+    await act(async () => fireEvent.click(footer.getByRole("button", { name: "复制", exact: true })));
+    expect(copyText).toHaveBeenNthCalledWith(1, "第一行\n\n第二行");
+    expect(footer.getByRole("button", { name: "已复制", exact: true })).toBeTruthy();
+
+    const redacted = within(container.querySelector("#message-user-hidden .ant-bubble-footer")! as HTMLElement);
+    await act(async () => fireEvent.click(redacted.getByRole("button", { name: "复制", exact: true })));
+    expect(copyText).toHaveBeenNthCalledWith(2, "维护环境变量 EXAMPLE_TOKEN（值已隐藏）");
+    expect(within(container.querySelector("#message-user-empty")! as HTMLElement).queryByRole("button", { name: "复制" })).toBeNull();
+  });
+
   it("renders task results with the ordinary assistant layout and no task actions or schedule labels", () => {
     const common: ChatMessage = { id: "normal", role: "assistant", content: "普通回复", status: "completed",
       markdown: true, events: [], assistantSteps: [], phases: [], artifacts: [] };
@@ -485,4 +512,27 @@ describe("navigation visibility", () => {
     expect(history.scrollTop).toBe(300);
     expect((screen.getByRole("textbox") as HTMLTextAreaElement).value).toBe("保留的草稿");
   });
+});
+
+it("preserves the mounted card while reloading history for the same conversation", async () => {
+  chatState.messages = [{
+    id: "reload", role: "assistant", content: "预览", status: "completed",
+    markdown: true, events: [], assistantSteps: [], phases: [], artifacts: [],
+    uiSpecs: [{
+      version: 1, ui_id: "ui_12345678", title: "筛选", mode: "interactive",
+      spec: { root: "x", state: { q: "" }, elements: {
+        x: { type: "Input", props: { name: "query", label: "筛选条件", value: { $bindState: "/q" } } },
+      } },
+    }],
+  }];
+  const view = render(<ChatView />);
+  const input = await screen.findByLabelText("筛选条件", {}, { timeout: 5000 });
+  fireEvent.change(input, { target: { value: "华东" } });
+  chatState.historyLoading = true;
+  view.rerender(<ChatView />);
+  chatState.historyLoading = false;
+  chatState.messages = structuredClone(chatState.messages);
+  view.rerender(<ChatView />);
+  expect(screen.getByLabelText("筛选条件")).toBe(input);
+  expect((input as HTMLInputElement).value).toBe("华东");
 });

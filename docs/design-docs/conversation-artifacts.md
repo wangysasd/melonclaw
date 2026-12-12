@@ -10,7 +10,7 @@ AI 交付 HTML、图片或文件时，正文链接、回复末尾卡片和当前
 ## 方案与关键选择
 
 - 文件仍在普通会话或项目工作区的 `/outputs/` 下，交付引用保存为可重建的 `conversation_artifacts` 数据库投影，不创建文件快照或版本副本。每次打开、刷新和下载都读取当前文件；同路径文件被覆盖后，历史卡片也指向更新后的内容。
-- `services/result_index.py` 使用 Markdown 语法树，只提取完成的最终回答里的成果链接、图片引用和有效 `melon-result` file/image 围栏。代码、未闭合围栏、来源块、外部 URL、过程和临时文件不进入列表。路径约束与实际打开文件共用 `storage/results.py` 的验证。
+- `services/result_index.py` 使用 Markdown 语法树，只提取完成的最终回答里的成果链接和图片引用。代码、未闭合围栏、来源块、外部 URL、过程和临时文件不进入列表。路径约束与实际打开文件共用 `storage/results.py` 的验证。
 - history 与 completed（含幂等回放）返回相同 `artifacts` 字段，原始正文和业务表不变。完整会话列表由 `ResultFileService.index` 读取交付投影，以完整引用去重并保留最近交付来源。索引请求只读取交付行，不加载消息正文、执行轨迹或 Checkpoint，也不扫描工作区。
 - 明确引用但暂时不可读的文件保留错误卡片和重试，不伪造成功。文件名称、大小与预览类型来自服务器。
 

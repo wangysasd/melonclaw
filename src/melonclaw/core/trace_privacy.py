@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import json
 import re
+from hashlib import sha256
 from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage
 
+from melonclaw.core.genui_budget import GENUI_TOOL_NAMES
+from melonclaw.core.genui_text import GENUI_ACTION_INPUT_HEADER, GENUI_ACTION_SUMMARY_PREFIX
 from melonclaw.core.mcp_config import redact_mcp_sensitive_text
 
 _SECRET_FIELD = re.compile(
@@ -24,9 +27,36 @@ _CREDENTIAL_URL = re.compile(r"\b[a-zA-Z][\w+.-]*://[^\s/\"']+:[^\s/\"']+@[^\s\"
 _EMAIL = re.compile(r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b")
 _PHONE = re.compile(r"(?<!\d)(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)")
 _MEDIA = re.compile(r"data:[^\s\"']+", re.IGNORECASE)
+_GENUI_CALL_ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
+_GENUI_ERROR_CODES = frozenset({
+    "GENUI_ATTEMPT_LIMIT_EXCEEDED", "GENUI_BUDGET_EXCEEDED", "GENUI_ID_CONFLICT",
+    "GENUI_INVALID_JSON", "GENUI_PAYLOAD_TOO_LARGE", "GENUI_PROJECTION_MISSING_SPEC",
+    "GENUI_REDACTED_INPUT", "GENUI_VALIDATION_ERROR",
+})
+GENUI_CONTENT_OMITTED = "[GENUI CONTENT OMITTED]"
+
+
+def is_genui_tool(value: Any) -> bool:
+    return isinstance(value, str) and value in GENUI_TOOL_NAMES
+
+
+def genui_trace_call_id(value: str) -> str:
+    if _GENUI_CALL_ID.fullmatch(value):
+        return value
+    return "call_" + sha256(value.encode("utf-8", errors="replace")).hexdigest()[:16]
+
+
+def genui_trace_error_code(value: Any) -> str:
+    code = value.partition(":")[0].strip() if isinstance(value, str) else None
+    return code if code in _GENUI_ERROR_CODES else "GENUI_TOOL_ERROR"
 
 
 def redact_text(text: str, secrets: tuple[str, ...] = ()) -> str:
+    if text.startswith((GENUI_ACTION_INPUT_HEADER, GENUI_ACTION_SUMMARY_PREFIX,
+                        "配置已接受（ui_id:", "已生成可视化界面")):
+        return GENUI_CONTENT_OMITTED
+    if text.startswith("GENUI_") and text.partition(":")[0] in _GENUI_ERROR_CODES:
+        return genui_trace_error_code(text)
     for secret in secrets:
         if secret:
             text = text.replace(secret, "[REDACTED]")
@@ -36,6 +66,22 @@ def redact_text(text: str, secrets: tuple[str, ...] = ()) -> str:
     for pattern in (_TOKEN, _CREDENTIAL_URL, _EMAIL, _PHONE, _MEDIA):
         text = pattern.sub("[REDACTED]", text)
     return text
+
+
+def _genui_trace_payload(data: dict) -> dict | str | None:
+    function = data.get("function")
+    names = (data.get("name"), data.get("tool_name"), function.get("name") if isinstance(function, dict) else None)
+    for name in names:
+        if is_genui_tool(name):
+            return {"tool": name, "content": GENUI_CONTENT_OMITTED}
+    action = data.get("action_id")
+    if (
+        {"title", "root"} <= data.keys() and isinstance(data.get("elements"), dict)
+        or {"version", "ui_id", "mode", "spec"} <= data.keys()
+        or isinstance(action, str) and {"source_assistant_message_id", "ui_id", "payload"} <= data.keys()
+    ):
+        return GENUI_CONTENT_OMITTED
+    return None
 
 
 def redact_data(data: Any, secrets: tuple[str, ...] = (), depth: int = 0) -> Any:
@@ -50,6 +96,8 @@ def redact_data(data: Any, secrets: tuple[str, ...] = (), depth: int = 0) -> Any
             message["tool_calls"] = data.tool_calls
         return redact_data(message, secrets, depth + 1)
     if isinstance(data, dict):
+        if (genui := _genui_trace_payload(data)) is not None:
+            return genui
         result = {}
         for key, value in list(data.items())[:1000]:
             if type(key) not in {str, int, float, bool, type(None)}:
@@ -58,7 +106,7 @@ def redact_data(data: Any, secrets: tuple[str, ...] = (), depth: int = 0) -> Any
             name = str(key)
             result[redact_text(name, secrets)] = (
                 "[REDACTED]" if _SECRET_FIELD.search(name)
-                or name in {"image_url", "file_data", "base64", "audio"}
+                or name in {"image_url", "file_data", "base64", "audio", "ui_spec", "ui_title", "ui_action"}
                 or name == "data" and type(data.get("type")) is str
                 and data["type"] in {"base64", "image", "audio", "file", "input_image", "input_audio"}
                 else redact_data(value, secrets, depth + 1)
@@ -94,6 +142,7 @@ def make_export_mask(*, capture_content: bool, secrets: tuple[str, ...]):
                     or ".metadata." in key and key.rsplit(".", 1)[-1] not in {
                         "tenant_id", "run_id", "task_id", "project_id", "model_id",
                         "request_id", "assistant_message_id", "feature", "status", "error_code", "resuming",
+                        "genui_calls", "genui_accepted", "genui_rejected",
                     }
                 ):
                     replacements[key] = '"[CONTENT DISABLED]"'

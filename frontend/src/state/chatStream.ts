@@ -1,4 +1,5 @@
 import { mergeDisplayEvent } from "../lib/modelUsage";
+import type { GenUISpec } from "../genui/types";
 import type { AssetRef } from "../lib/resultBlocks";
 import type {
   ApprovalDecision,
@@ -63,6 +64,8 @@ export interface ChatMessage {
   events: DisplayEvent[];
   /** 根 Agent 的有序 AIMessage steps；正文 content 只保存最终答复。 */
   assistantSteps: AssistantStep[];
+  /** 独立持久化的 GenUI 卡片列表。 */
+  uiSpecs?: GenUISpec[];
   artifacts: AssetRef[];
   /** 当前页面收到服务端恢复确认后的记录；刷新以工具执行历史为准。 */
   approvalReceipts?: ApprovalReceipt[];
@@ -118,6 +121,7 @@ export type ChatAction =
   | { type: "removeOptimistic"; ids: string[] }
   | {
       type: "messageStarted";
+      userContent?: string;
       taskContext?: TaskMessageContext;
       assistantMessageId: string;
       userMessageId: string | null;
@@ -131,6 +135,7 @@ export type ChatAction =
   | { type: "assistantTextDelta"; messageId: string; stepId: string; delta: string; contentKind?: "text" | "reasoning" }
   | { type: "assistantToolCall"; messageId: string; stepId: string; call: AssistantToolCall }
   | { type: "assistantToolResult"; messageId: string; stepId: string; callId: string; result: AssistantToolCall }
+  | { type: "assistantUiSpec"; messageId: string; uiSpec: GenUISpec }
   | { type: "assistantStepCompleted"; messageId: string; stepId: string; content: string; toolCalls: AssistantToolCall[]; status: AssistantStep["status"]; contentBlocks?: AssistantStep["content_blocks"] }
   | { type: "runActivity"; activity: RunActivity }
   | { type: "runPhase"; phase: ReasoningPhase }
@@ -140,6 +145,7 @@ export type ChatAction =
       messageId: string;
       content: string;
       assistantSteps: AssistantStep[];
+      uiSpecs?: GenUISpec[];
       artifacts: AssetRef[];
       executionDurationMs?: number | null;
       timings?: RunTimings;
@@ -254,7 +260,7 @@ export function historyMessage(item: Message, activeForSnapshot: boolean): ChatM
     status: item.status, errorCode: item.error_code, timestamp: item.created_at ?? null,
     taskContext: item.display_metadata ?? undefined,
     markdown: item.role !== "user", events: item.display_metadata?.events ?? [],
-    assistantSteps: item.assistant_steps, artifacts: item.artifacts, phases: [],
+    assistantSteps: item.assistant_steps, uiSpecs: item.ui_specs ?? [], artifacts: item.artifacts, phases: [],
     model: item.model ?? null, executionDurationMs: item.execution_duration_ms,
     timings: item.display_metadata?.timings, startedAt: fromIso(item.created_at),
     completedAt: null, attachments: item.attachments ?? [],
@@ -293,20 +299,39 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
       return state.conversationId === action.conversationId && state.conversationTaskId !== action.taskId
         ? { ...state, conversationTaskId: action.taskId }
         : state;
-    case "historyLoaded":
+    case "historyLoaded": {
+      let lostPreview = false;
+      const messages = state.conversationId !== action.conversationId ? action.messages : action.messages.map((saved) => {
+        const preview = state.messages.find((live) => live.id === saved.id && live.status !== "completed");
+        if (!preview) return saved;
+        const savedIds = new Set((saved.uiSpecs ?? []).map((card) => card.ui_id));
+        const missingPreview = (preview.uiSpecs ?? []).some((card) => !savedIds.has(card.ui_id));
+        if (!missingPreview) return saved;
+        if (saved.status === "pending" || saved.status === "streaming") {
+          return {
+            ...saved,
+            assistantSteps: preview.assistantSteps,
+            uiSpecs: preview.uiSpecs,
+            errorCode: "network_disconnected",
+          };
+        }
+        if (isTerminalStatus(saved.status)) lostPreview = true;
+        return saved;
+      });
       return {
         ...state,
         conversationId: action.conversationId,
         conversationTitle: action.title,
         conversationTaskId: action.taskId ?? null,
         conversationProjectId: action.projectId,
-        messages: action.messages,
+        messages,
         approval: action.approval,
         userQuestion: action.userQuestion,
         historyLoading: false,
         restoreDraft: null,
-        error: null,
+        error: lostPreview ? "界面卡片预览未保存。" : null,
       };
+    }
     case "taskHistorySynced": {
       if (state.conversationId !== action.conversationId) return state;
       const byId = new Map(state.messages.map(item => [item.id, item]));
@@ -372,6 +397,7 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
             (message.optimistic || message.id === action.userMessageId)
           ) {
             return { ...message, id: action.userMessageId, taskContext: action.taskContext,
+              content: action.userContent ?? message.content,
               attachments: action.attachments ?? message.attachments, optimistic: false };
           }
           return message;
@@ -445,9 +471,9 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
         ...state,
         messages: updateAssistantById(state, action.messageId, (message) =>
           updateStep(appendPhase(message, "processing"), action.stepId, (step) => {
-            const toolCalls = step.tool_calls.map((tool) =>
-              tool.call_id === action.callId ? { ...tool, ...action.result } : tool,
-            );
+            const existing = step.tool_calls.find((tool) => tool.call_id === action.callId);
+            const toolCalls = [...step.tool_calls.filter((tool) => tool.call_id !== action.callId),
+              { ...existing, ...action.result }].sort((left, right) => left.batch_index - right.batch_index);
             return {
               ...step,
               tool_calls: toolCalls,
@@ -456,6 +482,15 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
           }),
         ),
       };
+    case "assistantUiSpec":
+      return {
+        ...state,
+        messages: updateAssistantById(state, action.messageId, (message) => {
+          const current = message.uiSpecs ?? [];
+          if (current.some((card) => card.ui_id === action.uiSpec.ui_id)) return message;
+          return { ...message, uiSpecs: [...current, action.uiSpec] };
+        }),
+      };
     case "assistantStepCompleted":
       return {
         ...state,
@@ -463,8 +498,9 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
           updateStep(message, action.stepId, (step) => ({
             ...step,
             content: action.content,
-            tool_calls: action.toolCalls.map((tool) => ({ ...tool,
-              received_at: step.tool_calls.find((item) => item.call_id === tool.call_id)?.received_at })),
+            tool_calls: action.toolCalls.map((tool) => ({
+              ...step.tool_calls.find((item) => item.call_id === tool.call_id), ...tool,
+            })),
             content_blocks: action.contentBlocks,
             status: statusFromToolCalls(action.toolCalls, action.status),
           })),
@@ -509,6 +545,7 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
                 completedAt: message.completedAt ?? Date.now(),
                 // completed 携带服务端已落库的完整快照，终态只认这一份权威数据。
                 assistantSteps: action.assistantSteps,
+                uiSpecs: action.uiSpecs ?? message.uiSpecs ?? [],
                 artifacts: action.artifacts,
                 optimistic: false,
               }

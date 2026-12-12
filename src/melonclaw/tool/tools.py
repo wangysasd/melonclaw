@@ -20,6 +20,8 @@ from melonclaw.core.mcp_config import (
     redact_mcp_sensitive_text,
     select_mcp_tool_names,
 )
+from melonclaw.core.tool_redaction import known_runtime_secrets
+from melonclaw.tool.genui import build_genui_tools
 from melonclaw.tool.search import build_web_tools
 
 MCP_CATALOG_TOOL_NAME = "list_mcp_tools"
@@ -60,7 +62,11 @@ def _safe_mcp_exception(exc: BaseException) -> str:
 def build_custom_tools(settings: Settings) -> list[BaseTool]:
     """在装配入口生成完整工具定义，供选择器与 Agent 共用。"""
 
-    return build_web_tools(getattr(settings, "deepseek_api_key", None))
+    secrets = known_runtime_secrets(settings) if isinstance(settings, Settings) else ()
+    return [
+        *build_web_tools(getattr(settings, "deepseek_api_key", None)),
+        *build_genui_tools(known_secrets=secrets),
+    ]
 
 
 def build_mcp_catalog_tool(

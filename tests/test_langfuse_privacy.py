@@ -182,6 +182,37 @@ def test_capture_content_false_preserves_model_and_usage_but_exports_no_prompts_
         asyncio.run(tracing.close())
 
 
+def test_genui_metrics_survive_content_opt_out_and_identical_results_are_counted_once(tmp_path, sdk_factory):
+    exporter = InMemorySpanExporter()
+    sdk_factory(exporter)
+    tracing = Tracing(_settings(tmp_path, capture_content=False))
+    result = {
+        "name": "render_ui", "call_id": "sales-invalid", "status": "failed",
+        "duration_ms": 7, "error": "GENUI_VALIDATION_ERROR: private-sales-field-value",
+    }
+
+    try:
+        with tracing.run(**_trace_args()) as run:
+            run.record_genui_result(result)
+            run.record_genui_result(result)
+            run.finish()
+        root, = _flush(tracing, exporter)
+        prefix = "langfuse.observation.metadata."
+        assert json.loads(root.attributes[prefix + "genui_accepted"]) == 0
+        assert json.loads(root.attributes[prefix + "genui_rejected"]) == 1
+        assert json.loads(root.attributes[prefix + "genui_calls"]) == [{
+            "call_id": "sales-invalid", "card_bytes": 0, "duration_ms": 7,
+            "error_code": "GENUI_VALIDATION_ERROR",
+        }]
+        from melonclaw.core.trace_privacy import genui_trace_error_code, redact_text
+
+        assert "private-sales-field-value" not in repr(root.attributes)
+        assert redact_text("GENUI_INVALID_JSON: leaked-value") == "GENUI_INVALID_JSON"
+        assert genui_trace_error_code("GENUI_INVALID_JSON: detail") == "GENUI_INVALID_JSON"
+    finally:
+        asyncio.run(tracing.close())
+
+
 def test_exporter_failure_is_nonfatal_and_sdk_logs_do_not_expose_response_body(
     tmp_path, sdk_factory, caplog,
 ):
@@ -463,5 +494,45 @@ def test_otel_resource_environment_cannot_bypass_privacy(tmp_path, sdk_factory, 
         wire = repr([span.resource.attributes for span in spans])
         assert private not in wire and "resource-private-note" not in wire
         assert all(span.resource.attributes["service.name"] == "melonclaw" for span in spans)
+    finally:
+        asyncio.run(tracing.close())
+
+
+def test_trace_chat_execution_hides_ui_action_form_summary_from_root_input(tmp_path, sdk_factory):
+    exporter = InMemorySpanExporter()
+    sdk_factory(exporter)
+    tracing = Tracing(_settings(tmp_path, capture_content=True))
+    try:
+        from types import SimpleNamespace
+        from uuid import UUID
+
+        from melonclaw.services.tracing import trace_chat_execution
+
+        async def _events():
+            yield {"type": "completed", "content": "完成回复"}
+
+        execution = SimpleNamespace(
+            replay_message=None,
+            user_id="owner",
+            tenant_id="tenant-1",
+            conversation_id=UUID(int=1),
+            run_id="run-ui-privacy",
+            content="提交「深入分析」（备注=用户私密备注文本）",
+            resuming=False,
+            ui_action_input='[GENUI_ACTION]\n{"action_id":"deep_analyze"}',
+            project_id=None,
+            model=SimpleNamespace(profile_id="m1"),
+            request_id="req-1",
+            assistant_message_id=UUID(int=2),
+        )
+
+        async def _run():
+            return [ev async for ev in trace_chat_execution(SimpleNamespace(tracing=tracing), execution, _events())]
+
+        asyncio.run(_run())
+        spans = _flush(tracing, exporter)
+        wire = repr([span.attributes for span in spans])
+        assert "用户私密备注文本" not in wire
+        assert "ui_action" in wire
     finally:
         asyncio.run(tracing.close())

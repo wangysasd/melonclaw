@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import aclosing
 from time import perf_counter
 from typing import Any
@@ -12,7 +12,6 @@ from uuid import UUID, uuid4
 from langgraph.errors import GraphDrained
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from melonclaw.core.agent import AgentContext
 from melonclaw.core.agent_errors import execution_error_code, execution_error_message
 from melonclaw.core.hitl import (
     aget_pending_approval,
@@ -26,7 +25,6 @@ from melonclaw.core.model_catalog import ResolvedModel
 from melonclaw.core.tracing import trace_config
 from melonclaw.core.user_input import normalize_capabilities
 from melonclaw.output.assistant_steps import AssistantStepAccumulator, events_from_snapshot
-from melonclaw.output.content import answer_text
 from melonclaw.output.events import iter_research_events
 from melonclaw.output.formatting import sanitize_text
 from melonclaw.repository import (
@@ -52,16 +50,25 @@ from melonclaw.services.errors import (
     RequestInProgressError,
 )
 from melonclaw.services.execution_finalize import (
+    build_execution_agent_context,
+    build_execution_genui_budget,
+    commit_interrupted_snapshot,
+    latest_root_assistant_text,
     mark_execution_status,
     mark_interaction_recovery_required,
     release_execution,
+    resolve_final_assistant_content,
 )
 from melonclaw.services.execution_models import (
     PreparedExecution,
+    build_pair_execution,
+    build_replay_execution,
     resolve_selected_skills,
+    stored_skill_id,
     with_selected_skills,
 )
 from melonclaw.services.execution_trace import ExecutionTrace
+from melonclaw.services.genui_actions import UIActionSubmission, resolve_ui_action
 from melonclaw.services.knowledge_search import (
     KnowledgeSearchService,
     knowledge_ids,
@@ -97,23 +104,34 @@ class ExecutionService:
         attachment_ids: list[UUID] | None = None,
         capabilities: list[str] | None = None,
         knowledge_base_ids: list[UUID] | None = None,
-        *, preparation=None,
+        *,
+        preparation=None,
+        ui_action: UIActionSubmission | None = None,
+        on_new_request: Callable[[], Awaitable[None]] | None = None,
     ) -> PreparedExecution:
         """完成校验、幂等检查、抢锁和短事务消息落库后再返回流。"""
 
         storage = self.runtime.require_ready()
         selected_knowledge = knowledge_ids(knowledge_base_ids or [])
         normalized_capabilities = normalize_capabilities(capabilities)
-        env_content, env_draft = parse_environment_chat(content.strip(), user_id=user_id,
-            conversation_id=str(conversation_id), request_id=request_id)
-        clean_content, mcp_drafts = parse_chat_mcp(
-            env_content, user_id=user_id, conversation_id=str(conversation_id), request_id=request_id,
-        )
+        fingerprint = None
+        clean_content, env_draft, mcp_drafts = "", None, []
+        if ui_action is None:
+            env_content, env_draft = parse_environment_chat(
+                content.strip(), user_id=user_id, conversation_id=str(conversation_id), request_id=request_id,
+            )
+            clean_content, mcp_drafts = parse_chat_mcp(
+                env_content, user_id=user_id, conversation_id=str(conversation_id), request_id=request_id,
+            )
+        elif content or attachment_ids:
+            raise AgentExecutionError("表单提交不能附带聊天正文或附件。", status_code=422)
+        else:
+            fingerprint = ui_action.fingerprint(model_id, skill_id, selected_knowledge, normalized_capabilities)
         try:
             normalized_attachment_ids = [UUID(str(item)) for item in (attachment_ids or [])]
         except (TypeError, ValueError) as exc:
             raise AttachmentStateError("附件 ID 无效。", "invalid_attachment_id") from exc
-        if not clean_content and not normalized_attachment_ids:
+        if ui_action is None and not clean_content and not normalized_attachment_ids:
             raise AttachmentStateError("消息正文和附件不能同时为空。", "message_empty")
         if len(clean_content) > 12000:
             raise ValueError("消息不能超过 12000 个字符。")
@@ -139,10 +157,14 @@ class ExecutionService:
                 skill_id=skill_id,
                 attachment_ids=normalized_attachment_ids,
                 knowledge_base_ids=selected_knowledge,
+                ui_action_fingerprint=fingerprint,
                 conversation=conversation,
                 project=project,
                 model=model,
             )
+
+        if on_new_request is not None:
+            await on_new_request()
 
         lock_connection = await storage.try_advisory_lock(conversation_id)
         if lock_connection is None:
@@ -170,10 +192,16 @@ class ExecutionService:
                     skill_id=skill_id,
                     attachment_ids=normalized_attachment_ids,
                     knowledge_base_ids=selected_knowledge,
+                    ui_action_fingerprint=fingerprint,
                     lock_connection=existing_lock,
                     conversation=conversation,
                     project=project,
                     model=stored_model,
+                )
+            ui_action_label: str | None = None
+            if ui_action is not None:
+                clean_content, ui_action_label = await resolve_ui_action(
+                    storage, conversation_id, context.user_id, ui_action
                 )
             if selected_knowledge:
                 await KnowledgeSearchService(storage, self.runtime.settings).validate_selection(context.user_id, selected_knowledge)
@@ -199,6 +227,8 @@ class ExecutionService:
                     context.user_id,
                 ),
             )
+            if pending_interaction and ui_action is not None:
+                raise ConversationBusyError("请先处理当前会话待审批或待回答的请求。")
             if pending_interaction:
                 raise ValueError("当前对话正在等待人工交互，请先处理待处理请求。")
             if stale is not None:
@@ -228,6 +258,9 @@ class ExecutionService:
             display_metadata["skill_catalog"] = agent.melonclaw_skill_references
             display_metadata["knowledge_base_ids"] = list(selected_knowledge)
             display_metadata.update(task_context)
+            if ui_action is not None:
+                display_metadata["ui_action_fingerprint"] = fingerprint
+                display_metadata["ui_action"] = ui_action.reference()
             if normalized_capabilities:
                 # 能力随消息落库：恢复执行要沿用提问那一轮的同一份能力。
                 display_metadata = display_metadata or {}
@@ -270,6 +303,7 @@ class ExecutionService:
                 worker_id=self.runtime.worker_id,
                 skill_id=skill_id,
                 attachments=list(pair.attachments),
+                ui_action_input=ui_action.agent_input(action_label=ui_action_label) if ui_action else None,
             )
         except BaseException:
             if env_draft:
@@ -290,23 +324,28 @@ class ExecutionService:
         skill_id: str | None,
         attachment_ids: list[UUID],
         knowledge_base_ids: tuple[str, ...] = (),
+        ui_action_fingerprint: str | None = None,
         lock_connection: AsyncConnection | None = None,
         model: ResolvedModel,
         conversation: dict[str, Any],
         project: dict[str, Any] | None,
     ) -> PreparedExecution:
         storage = self.runtime.require_ready()
-        if (
-            existing.content != content
-            or self._stored_skill_id(existing.user_message) != skill_id
-            or tuple(str(item) for item in attachment_ids) != existing.attachment_ids
-            or tuple(existing.user_message.get("display_metadata", {}).get("knowledge_base_ids", [])) != knowledge_base_ids
-        ):
+        def matches(record: RequestRecord) -> bool:
+            metadata = record.user_message.get("display_metadata", {})
+            stored_fingerprint = metadata.get("ui_action_fingerprint")
+            if ui_action_fingerprint is not None or stored_fingerprint is not None:
+                return ui_action_fingerprint == stored_fingerprint
+            return (
+                record.content == content and self._stored_skill_id(record.user_message) == skill_id
+                and tuple(str(item) for item in attachment_ids) == record.attachment_ids
+                and tuple(metadata.get("knowledge_base_ids", [])) == knowledge_base_ids
+            )
+
+        if not matches(existing):
             if lock_connection is not None:
                 await storage.release_advisory_lock(lock_connection, conversation_id)
-            raise RequestConflictError(
-                "相同 request_id 已存在，但消息正文、技能、附件或知识库选择与首次请求不同。"
-            )
+            raise RequestConflictError("相同 request_id 已存在，但消息正文、技能、附件、知识库选择或表单操作与首次请求不同。")
         assistant = existing.assistant_message
         status = assistant["status"]
         if status == "pending":
@@ -323,15 +362,8 @@ class ExecutionService:
                 )
                 if latest is None:
                     raise ConversationNotFoundError
-                if (
-                    latest.content != content
-                    or self._stored_skill_id(latest.user_message) != skill_id
-                    or tuple(str(item) for item in attachment_ids) != latest.attachment_ids
-                    or tuple(latest.user_message.get("display_metadata", {}).get("knowledge_base_ids", [])) != knowledge_base_ids
-                ):
-                    raise RequestConflictError(
-                        "相同 request_id 已存在，但消息正文、技能、附件或知识库选择与首次请求不同。"
-                    )
+                if not matches(latest):
+                    raise RequestConflictError("相同 request_id 已存在，但消息正文、技能、附件、知识库选择或表单操作与首次请求不同。")
                 assistant = latest.assistant_message
                 status = assistant["status"]
                 if status == "pending":
@@ -364,6 +396,7 @@ class ExecutionService:
                 model,
                 conversation,
                 project,
+                user_message=existing.user_message,
                 skill_id=skill_id,
                 attachments=list(existing.attachments),
             )
@@ -377,20 +410,14 @@ class ExecutionService:
             model,
             conversation,
             project,
+            user_message=existing.user_message,
             skill_id=skill_id,
             attachments=list(existing.attachments),
         )
 
     @staticmethod
     def _stored_skill_id(user_message: dict[str, Any]) -> str | None:
-        metadata = user_message.get("display_metadata")
-        if not isinstance(metadata, dict):
-            return None
-        selected = metadata.get("skill")
-        if not isinstance(selected, dict):
-            return None
-        value = selected.get("id")
-        return value if isinstance(value, str) and value else None
+        return stored_skill_id(user_message)
 
     def _replay_execution(
         self,
@@ -401,30 +428,23 @@ class ExecutionService:
         conversation: dict[str, Any],
         project: dict[str, Any] | None,
         *,
+        user_message: dict[str, Any] | None = None,
         skill_id: str | None,
         attachments: list[dict[str, Any]] | None = None,
     ) -> PreparedExecution:
-        return PreparedExecution(
+        return build_replay_execution(
             conversation_id=conversation_id,
-            project_id=UUID(project["id"]) if project is not None else None,
-            project_name=project["name"] if project is not None else None,
+            context=context,
+            assistant=assistant,
+            model=model,
+            conversation=conversation,
+            project=project,
             workdir_path=str(self.runtime.workspace_dir(conversation, project)),
-            user_id=context.user_id,
-            tenant_id=context.tenant_id,
-            tenant_name=context.tenant_name_zh,
-            tenant_role=context.tenant_role,
-            tenant_status=context.tenant_status,
-            request_id=assistant["request_id"],
-            run_id="",
             worker_id=self.runtime.worker_id,
             config=self.runtime.conversation_config(conversation_id),
-            assistant_message_id=UUID(assistant["id"]),
-            agent=None,
-            model=model,
+            user_message=user_message,
             skill_id=skill_id,
-            replay_message=assistant,
-            assistant_steps=list(assistant["assistant_steps"]),
-            attachments=attachments or [],
+            attachments=attachments,
         )
 
     def _execution_from_pair(
@@ -442,34 +462,23 @@ class ExecutionService:
         worker_id: str,
         skill_id: str | None,
         attachments: list[dict[str, Any]] | None = None,
+        ui_action_input: str | None = None,
     ) -> PreparedExecution:
-        return PreparedExecution(
+        return build_pair_execution(
             conversation_id=conversation_id,
-            project_id=UUID(project["id"]) if project is not None else None,
-            project_name=project["name"] if project is not None else None,
+            context=context,
+            pair=pair,
+            lock_connection=lock_connection,
+            agent=agent,
+            project=project,
             workdir_path=str(self.runtime.workspace_dir(conversation, project)),
-            user_id=context.user_id,
-            tenant_id=context.tenant_id,
-            tenant_name=context.tenant_name_zh,
-            tenant_role=context.tenant_role,
-            tenant_status=context.tenant_status,
-            request_id=pair.request_id,
+            model=model,
             run_id=run_id,
             worker_id=worker_id,
             config=ChatRuntime.conversation_config(conversation_id),
-            assistant_message_id=UUID(pair.assistant_message["id"]),
-            agent=agent,
-            model=model,
-            user_message_id=UUID(pair.user_message["id"]),
-            task_context={k: v for k, v in pair.user_message.get("display_metadata", {}).items() if k in {"task_history"}},
-            content=pair.user_message["content"],
-            knowledge_base_ids=tuple(pair.user_message.get("display_metadata", {}).get("knowledge_base_ids", [])),
-            environment_operation_id=pair.user_message.get("display_metadata", {}).get("environment_operation_id"),
-            has_mcp_draft=bool(pair.user_message.get("display_metadata", {}).get("has_mcp_draft")),
             skill_id=skill_id,
-            lock_connection=lock_connection,
-            attachments=attachments or [],
-            assistant_steps=list(pair.assistant_message["assistant_steps"]),
+            attachments=attachments,
+            ui_action_input=ui_action_input,
         )
 
     async def prepare_approval(
@@ -562,6 +571,7 @@ class ExecutionService:
                     else []
                 ),
                 assistant_steps=list(assistant["assistant_steps"]),
+                ui_specs=list(assistant.get("ui_specs") or []),
                 execution_duration_ms=assistant["execution_duration_ms"],
                 timings=assistant["display_metadata"].get("timings"),
                 display_events=list(assistant["display_metadata"].get("events", [])),
@@ -592,10 +602,12 @@ class ExecutionService:
             message_id=str(execution.assistant_message_id),
             run_id=execution.run_id or str(execution.assistant_message_id),
             steps=execution.assistant_steps,
+            ui_specs=execution.ui_specs,
         )
         started_at = perf_counter()
         base_duration_ms = execution.execution_duration_ms or 0
         finished = False
+        saving_snapshot = False
 
         def elapsed_duration_ms() -> int:
             return base_duration_ms + int((perf_counter() - started_at) * 1000)
@@ -605,6 +617,7 @@ class ExecutionService:
                 "type": "message_started",
                 "conversation_id": str(execution.conversation_id),
                 "request_id": execution.request_id,
+                **({"user_content": execution.content} if execution.is_ui_action and execution.content else {}),
                 "user_message_id": (
                     str(execution.user_message_id)
                     if execution.user_message_id
@@ -619,8 +632,9 @@ class ExecutionService:
             }
             if execution.replay_message is not None:
                 replay = execution.replay_message
+                replay_specs = list(replay.get("ui_specs") or [])
                 for replay_event in events_from_snapshot(
-                    replay["id"], replay["assistant_steps"]
+                    replay["id"], replay["assistant_steps"], replay_specs
                 ):
                     yield replay_event
                 if replay["status"] == "completed":
@@ -630,6 +644,7 @@ class ExecutionService:
                         "request_id": execution.request_id,
                         "content": replay["content"],
                         "assistant_steps": replay["assistant_steps"],
+                        "ui_specs": replay_specs,
                         "artifacts": message_result_refs(replay),
                         "execution_duration_ms": replay.get("execution_duration_ms"),
                         "timings": replay["display_metadata"].get("timings"),
@@ -662,36 +677,21 @@ class ExecutionService:
                 raise AgentExecutionError("选择的技能已不可用，请重新选择。", status_code=409)
             if agent_input is None:
                 agent_input = {"messages": [{
-                    "id": str(execution.user_message_id), "role": "user", "content": execution.content,
+                    "id": str(execution.user_message_id), "role": "user",
+                    "content": execution.ui_action_input or execution.content,
                 }]}
             run_config = with_selected_skills(trace_config(execution.config), selected_skills)
+            genui_budget = await build_execution_genui_budget(execution, agent)
 
             async for event in iter_research_events(
                 agent,
                 agent_input,
                 run_config,
-                context=AgentContext(
-                    user_id=execution.user_id,
-                    user_message_id=str(execution.user_message_id or ""),
-                    conversation_id=str(execution.conversation_id),
-                    tenant_id=execution.tenant_id,
-                    tenant_name=execution.tenant_name,
-                    project_id=str(execution.project_id) if execution.project_id else "",
-                    project_name=execution.project_name or "",
-                    workdir_path=execution.workdir_path,
-                    request_id=execution.request_id,
-                    run_id=execution.run_id,
-                    worker_id=execution.worker_id,
-                    tenant_role=execution.tenant_role,
-                    tenant_status=execution.tenant_status,
-                    model_id=execution.model.profile_id,
-                    model_spec=execution.model.model_spec,
-                    memory_enabled=True,
-                    knowledge_base_ids=execution.knowledge_base_ids,
-                    knowledge_turn_note=knowledge_note,
+                context=build_execution_agent_context(
+                    execution,
+                    knowledge_note=knowledge_note,
                     selected_skills=selected_skills,
-                    has_environment_draft=bool(execution.environment_operation_id),
-                    has_mcp_draft=execution.has_mcp_draft,
+                    genui_budget=genui_budget,
                 ),
                 assistant_message_id=str(execution.assistant_message_id),
                 run_id=execution.run_id,
@@ -732,15 +732,17 @@ class ExecutionService:
                         expires_at=interaction["expires_at"],
                     )
                     display_metadata["pending_interaction"] = question
-                    await storage.update_assistant(
-                        execution.conversation_id,
-                        execution.assistant_message_id,
-                        status="interrupted",
+                    saving_snapshot = True
+                    await commit_interrupted_snapshot(
+                        storage,
+                        execution,
                         assistant_steps=transcript.terminal_snapshot(status="interrupted"),
+                        ui_specs=transcript.ui_specs,
                         execution_duration_ms=elapsed_duration_ms(),
                         display_metadata=display_metadata,
                         expected_status=self._expected_assistant_status(execution),
                     )
+                    saving_snapshot = False
                     yield {"type": "user_input_required", "request": question}
                     finished = True
                     return
@@ -757,15 +759,17 @@ class ExecutionService:
                     "approval_batch_id": approval_batch_id,
                     "assistant_message_id": str(execution.assistant_message_id),
                 }
-                await storage.update_assistant(
-                    execution.conversation_id,
-                    execution.assistant_message_id,
-                    status="interrupted",
+                saving_snapshot = True
+                await commit_interrupted_snapshot(
+                    storage,
+                    execution,
                     assistant_steps=transcript.terminal_snapshot(status="interrupted"),
+                    ui_specs=transcript.ui_specs,
                     execution_duration_ms=elapsed_duration_ms(),
                     display_metadata=display_metadata,
                     expected_status=self._expected_assistant_status(execution),
                 )
+                saving_snapshot = False
                 yield {
                     "type": "approval_required",
                     "request": approval,
@@ -773,20 +777,23 @@ class ExecutionService:
                 finished = True
                 return
 
-            final_content = await self._latest_root_assistant_text(
+            final_content = await latest_root_assistant_text(
                 agent,
                 execution.config,
             )
             if not final_content:
                 final_content = transcript.visible_content().strip()
-            final_content = sanitize_text(final_content)
+            final_content = sanitize_text(
+                resolve_final_assistant_content(final_content, transcript.ui_specs)
+            )
             if not final_content:
                 raise AgentExecutionError("Agent 未返回可保存的助手回复。")
             assistant_steps = transcript.terminal_snapshot(
                 status="completed",
                 final_content=final_content,
             )
-            artifacts = extract_result_refs(final_content)
+            artifacts = extract_result_refs(final_content, ui_specs=transcript.ui_specs)
+            saving_snapshot = True
             saved = await storage.update_assistant(
                 execution.conversation_id,
                 execution.assistant_message_id,
@@ -794,18 +801,21 @@ class ExecutionService:
                 status="completed",
                 artifact_refs=artifacts,
                 assistant_steps=assistant_steps,
+                ui_specs=transcript.ui_specs,
                 execution_duration_ms=elapsed_duration_ms(),
                 display_metadata=display_metadata,
                 expected_status=self._expected_assistant_status(execution),
             )
+            saving_snapshot = False
             yield {
                 "type": "completed",
                 "message_id": saved["id"],
                 "request_id": execution.request_id,
                 "content": saved["content"],
                 # completed 是终态对账帧：即使浏览器漏掉了前面的增量事件，
-                # 也能用数据库已提交的完整快照恢复中间 AIMessage 和工具调用。
+                # 也能用数据库已提交的完整快照恢复中间 AIMessage、工具调用和可视化卡片。
                 "assistant_steps": saved["assistant_steps"],
+                "ui_specs": saved["ui_specs"],
                 "artifacts": artifacts,
                 "execution_duration_ms": saved.get("execution_duration_ms"),
                 "timings": display_metadata["timings"],
@@ -830,14 +840,15 @@ class ExecutionService:
                 error_code="server_shutdown" if drained else "request_cancelled",
                 display_metadata=display_events,
                 timings=trace.timings,
-                assistant_steps=transcript.terminal_snapshot(status="cancelled"),
+                assistant_steps=None if saving_snapshot else transcript.terminal_snapshot(status="cancelled"),
+                ui_specs=None if saving_snapshot else transcript.ui_specs,
                 execution_duration_ms=elapsed_duration_ms(),
             )
             if not drained:
                 raise
         except Exception as exc:  # noqa: BLE001 - 保存失败状态后发送安全错误
             trace.close()
-            error_code = execution_error_code(exc)
+            error_code = "assistant_snapshot_save_failed" if saving_snapshot else execution_error_code(exc)
             await mark_interaction_recovery_required(
                 self.runtime.storage,
                 execution.conversation_id,
@@ -851,7 +862,9 @@ class ExecutionService:
                 error_code=error_code,
                 display_metadata=display_events,
                 timings=trace.timings,
-                assistant_steps=transcript.terminal_snapshot(status="failed"),
+                # A failed commit cannot turn new previews into saved cards via the failure update.
+                assistant_steps=None if saving_snapshot else transcript.terminal_snapshot(status="failed"),
+                ui_specs=None if saving_snapshot else transcript.ui_specs,
                 execution_duration_ms=elapsed_duration_ms(),
             )
             yield {
@@ -871,25 +884,3 @@ class ExecutionService:
         """返回本次执行被允许推进的状态，作为数据库 CAS 条件。"""
 
         return "interrupted" if execution.resuming else "pending"
-
-    async def _latest_root_assistant_text(
-        self,
-        agent: Any,
-        config: dict[str, Any],
-    ) -> str:
-        snapshot = await agent.aget_state(config)
-        values = getattr(snapshot, "values", {}) or {}
-        for message in reversed(values.get("messages", []) or []):
-            message_type = getattr(message, "type", None)
-            if isinstance(message, dict):
-                message_type = message.get("role") or message.get("type")
-                content = message.get("content", "")
-                tool_calls = message.get("tool_calls")
-            else:
-                content = getattr(message, "content", "")
-                tool_calls = getattr(message, "tool_calls", None)
-            if message_type in {"ai", "assistant"}:
-                return "" if tool_calls else answer_text(content).strip()
-            if message_type in {"human", "user"}:
-                break
-        return ""

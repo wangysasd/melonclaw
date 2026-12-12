@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from langchain_core.messages import AIMessage, HumanMessage
 
 from melonclaw.output.assistant_steps import AssistantStepAccumulator
-from melonclaw.services.execution import ExecutionService
+from melonclaw.services.execution_finalize import latest_root_assistant_text
 from melonclaw.services.execution_trace import ExecutionTrace
 
 
@@ -32,8 +32,7 @@ def test_reasoning_deltas_replay_and_failure_do_not_reuse_old_answer():
         async def aget_state(config):
             return SimpleNamespace(values={"messages": [AIMessage(content="旧答复"), HumanMessage(content="新需求"), current]})
 
-        service = ExecutionService(SimpleNamespace(), SimpleNamespace())
-        assert await service._latest_root_assistant_text(SimpleNamespace(aget_state=aget_state), {}) == ""
+        assert await latest_root_assistant_text(SimpleNamespace(aget_state=aget_state), {}) == ""
     asyncio.run(run())
     accumulator = AssistantStepAccumulator(message_id="a", run_id="r")
     step_id = accumulator.start_step()["step"]["id"]

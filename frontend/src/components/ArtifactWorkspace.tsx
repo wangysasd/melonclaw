@@ -66,7 +66,7 @@ export function ArtifactWorkspace({ userId, conversationId, projectId, projectNa
     chat.setAttribute("inert", "");
     return () => chat.removeAttribute("inert");
   }, [open, narrow, expanded]);
-  const scope = useMemo(() => ({ userId, conversationId: conversationId ?? "", projectId, anchorPrefix: "artifact" }), [userId, conversationId, projectId]);
+  const scope = useMemo(() => ({ userId, conversationId: conversationId ?? "", projectId }), [userId, conversationId, projectId]);
   const terminalKey = messages.filter((message) => message.role === "assistant" && message.status === "completed").map((message) => message.id).join(":");
   const localItems = useMemo(() => messages.filter((message) => message.role === "assistant" && message.status === "completed").reverse().flatMap((message) =>
     (message.artifacts ?? []).map((ref) => ({ ref, message_id: message.id, created_at: message.timestamp ?? "" }))), [messages]);
