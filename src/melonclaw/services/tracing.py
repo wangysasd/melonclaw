@@ -9,10 +9,17 @@ async def trace_chat_execution(runtime, execution, events):
             async for event in events:
                 yield event
         return
+    root_input = (
+        {"resuming": True}
+        if execution.resuming
+        else {"ui_action": True}
+        if getattr(execution, "ui_action_input", None)
+        else execution.content
+    )
     with runtime.tracing.run(
         feature="chat-turn", user_id=execution.user_id, tenant_id=execution.tenant_id,
         conversation_id=str(execution.conversation_id), run_id=execution.run_id,
-        input=execution.content if not execution.resuming else {"resuming": True},
+        input=root_input,
         metadata={"project_id": str(execution.project_id or ""),
                   "model_id": execution.model.profile_id,
                   "request_id": execution.request_id,
@@ -30,4 +37,8 @@ async def trace_chat_execution(runtime, execution, events):
                     trace.finish(status=event.get("status", "failed"))
                 elif kind == "error":
                     trace.finish(status="failed")
+                elif kind == "assistant_tool_result":
+                    trace.record_genui_result(event["result"])
+                elif kind == "assistant_ui_spec":
+                    trace.record_genui_spec(event)
                 yield event

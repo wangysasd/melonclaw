@@ -7,6 +7,7 @@ import {
   useMemo,
   useReducer,
   useRef,
+  useState,
 } from "react";
 import { App as AntdApp } from "antd";
 
@@ -17,7 +18,9 @@ import {
   sendUserInputStream,
   type StreamHandlers,
 } from "../api/stream";
+import type { UIAction } from "../genui/types";
 import type {
+  SendMessageInput,
   ApprovalDecision,
   AttachmentSummary,
   DisplayEvent,
@@ -51,6 +54,7 @@ interface SendContext {
   firstMessage?: boolean;
   assistantMessageId?: string;
   queued?: boolean;
+  uiAction?: boolean;
   /** 本条流已消费到的 SSE 序号：只用于丢弃重复投递的帧。 */
   lastEventId?: number;
   onAccepted?: () => void;
@@ -100,6 +104,13 @@ export interface ChatStreamHandle {
     imageAttachmentIds?: string[],
     onAttachmentsPrepared?: (attachments: AttachmentSummary[]) => void,
   ) => Promise<void>;
+  pendingUIRetry?: UIAction;
+  submitUIAction: (
+    action: UIAction,
+    skillId?: string | null,
+    knowledgeBaseIds?: string[],
+    label?: string,
+  ) => Promise<boolean>;
   submitUserInput: (answer: UserInputAnswer) => Promise<void>;
   submitApproval: (
     decisions:
@@ -299,6 +310,7 @@ export function useChatStream({
             resuming: event.resuming,
             model: event.model,
             attachments: event.attachments,
+            userContent: event.user_content,
             preparationDurationMs: event.preparation_duration_ms,
           });
           break;
@@ -341,6 +353,13 @@ export function useChatStream({
           });
           if (viewing) sessionRef.current.setRunStatus("processing");
           break;
+        case "assistant_ui_spec":
+          dispatchFor(conversationId, {
+            type: "assistantUiSpec",
+            messageId: event.message_id,
+            uiSpec: event.ui_spec,
+          });
+          break;
         case "assistant_step_completed":
           dispatchFor(conversationId, {
             type: "assistantStepCompleted",
@@ -364,6 +383,7 @@ export function useChatStream({
             messageId: event.message_id,
             content: event.content,
             assistantSteps: event.assistant_steps,
+            uiSpecs: event.ui_specs,
             artifacts: event.artifacts,
             executionDurationMs: event.execution_duration_ms,
             timings: event.timings,
@@ -426,12 +446,16 @@ export function useChatStream({
             void sessionRef.current.refreshConversations();
           }
           break;
-        case "error":
+        case "error": {
           sessionRef.current.markConversationIdle?.(conversationId);
+          const provisional = chatStateRef.current.messages.find((item) => item.id === event.message_id);
+          if (viewing && (event.error_code === "assistant_snapshot_save_failed"
+            || Boolean(provisional?.uiSpecs?.length))) {
+            requestHistoryReload();
+          }
           dispatchFor(conversationId, {
             type: "streamFailed",
             messageId: event.message_id,
-            message: context.draft,
             errorCode: event.error_code,
             error: event.message || "助手运行失败。请检查会话状态后重试。",
           });
@@ -441,6 +465,7 @@ export function useChatStream({
             message.error(event.message || "助手运行失败。请重试。");
           }
           break;
+        }
         case "model_usage":
         case "context_usage":
           dispatchFor(conversationId, { type: "displayEvent", event: event as DisplayEvent });
@@ -485,6 +510,8 @@ export function useChatStream({
       let terminal = false;
       let completed = false;
       let waiting = false;
+      let receivedPreview = false;
+      let rejected4xx = false;
       let assistantId = context.assistantMessageId;
       let reason = "上一轮未正常完成";
       const controller = new AbortController();
@@ -501,6 +528,7 @@ export function useChatStream({
               assistantId = event.message_id;
             }
             if (event.type === "message_status") assistantId = event.message_id;
+            if (event.type === "assistant_ui_spec") receivedPreview = true;
             if (event.type === "completed") completed = true;
             if (event.type === "approval_required" || event.type === "user_input_required") waiting = true;
             if (event.type === "error" || (event.type === "done" && event.terminal_reason === "transport_error")) failed = true;
@@ -511,7 +539,8 @@ export function useChatStream({
         if (!terminal) {
           throw new ApiError(0, "连接意外结束，回复可能不完整。请重新同步会话以确认执行结果。");
         }
-        return !failed;
+        // uiAction 在收到任意终态帧后即表示请求已进入服务端幂等账本，不再用同 requestId 重试。
+        return context.uiAction ? true : !failed;
       } catch (error) {
         failed = true;
         reason = "发送失败或连接已断开";
@@ -519,11 +548,28 @@ export function useChatStream({
           return false;
         }
         const network = error instanceof ApiError && error.status === 0;
-        if (!started && !network) {
+        if (context.uiAction && !network && error instanceof ApiError
+          && [400, 401, 403, 404, 409, 422].includes(error.status) && error.errorCode !== "request_in_progress") {
+          rejected4xx = true;
+          dispatchFor(context.conversationId, { type: "removeOptimistic", ids: optimisticIds });
+          if (matchesContext(context)) {
+            sessionRef.current.setBusy(false);
+            sessionRef.current.setRunStatus(null);
+          }
+          throw error;
+        }
+        const rejectedBeforeStart = !started && !network;
+        if (rejectedBeforeStart) {
           dispatchFor(context.conversationId, { type: "removeOptimistic", ids: optimisticIds });
         }
         sessionRef.current.markConversationIdle?.(context.conversationId);
-        dispatchFor(context.conversationId, { type: "streamFailed", message: network ? undefined : context.draft, errorCode: network ? "network_disconnected" : error instanceof ApiError ? error.errorCode : undefined, error: error instanceof Error ? error.message : String(error) });
+        dispatchFor(context.conversationId, {
+          type: "streamFailed",
+          message: rejectedBeforeStart ? context.draft : undefined,
+          errorCode: network ? "network_disconnected" : error instanceof ApiError ? error.errorCode : undefined,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        if (network && (context.uiAction || receivedPreview)) requestHistoryReload();
         if (matchesContext(context)) {
           sessionRef.current.setBusy(false);
           sessionRef.current.setRunStatus("failed");
@@ -538,22 +584,29 @@ export function useChatStream({
           sessionRef.current.attachStream(null, context.conversationId);
           sessionRef.current.markConversationIdle?.(context.conversationId);
           const queue = queuesRef.current.get(context.conversationId);
-          if (queue && queue.userId === context.userId && (!waiting || failed || controller.signal.aborted)) {
-            if (!completed || failed || controller.signal.aborted) {
-              queue.blocked = {
-                reason: controller.signal.aborted ? "已停止接收回复" : reason,
-                messageId: !context.queued || started ? assistantId : undefined,
-              };
-              refreshQueue();
-            } else {
-              queue.ready = true;
-              queueMicrotask(() => drainQueueRef.current(context.conversationId));
+          if (queue && queue.userId === context.userId) {
+            if (rejected4xx) {
+              if (!queue.blocked && queue.items.length > 0) {
+                queue.ready = true;
+                queueMicrotask(() => drainQueueRef.current(context.conversationId));
+              }
+            } else if (!waiting || failed || controller.signal.aborted) {
+              if (!completed || failed || controller.signal.aborted) {
+                queue.blocked = {
+                  reason: controller.signal.aborted ? "已停止接收回复" : reason,
+                  messageId: !context.queued || started ? assistantId : undefined,
+                };
+                refreshQueue();
+              } else {
+                queue.ready = true;
+                queueMicrotask(() => drainQueueRef.current(context.conversationId));
+              }
             }
           }
         }
       }
     },
-    [dispatchFor, flushTextDeltas, handleEvent, matchesContext, message],
+    [dispatchFor, flushTextDeltas, handleEvent, matchesContext, message, requestHistoryReload],
   );
 
   const sendNow = useCallback(
@@ -811,6 +864,69 @@ export function useChatStream({
     onAccepted?.();
     refreshQueue();
   }, [sendNow]);
+
+  const [uiRetry, setUIRetry] = useState<{ key: string; action: UIAction; request: SendMessageInput } | null>(null);
+  const uiRetryRef = useRef(uiRetry);
+  uiRetryRef.current = uiRetry;
+  useEffect(() => {
+    setUIRetry(null);
+  }, [session.userId, session.projectId, session.conversationId]);
+
+  const submitUIAction = useCallback<ChatStreamHandle["submitUIAction"]>(async (
+    action, skillId = null, knowledgeBaseIds = [], label,
+  ) => {
+    const current = sessionRef.current;
+    const conversationId = current.conversationId;
+    const chat = chatStateRef.current;
+    if (!conversationId || conversationId !== chat.conversationId) throw new Error("当前会话尚未就绪。");
+    const key = JSON.stringify([current.userId, current.projectId, conversationId]);
+    const saved = uiRetryRef.current;
+    const retry = saved?.key === key && JSON.stringify(saved.action) === JSON.stringify(action) ? saved.request : null;
+    if (activeRunsRef.current.has(conversationId)) throw new Error("当前会话正在运行。");
+    if (!retry) {
+      const latest = [...chat.messages].reverse().find((item) => item.role === "assistant" && item.status === "completed");
+      const queue = queuesRef.current.get(conversationId);
+      if (latest?.id !== action.source_assistant_message_id) throw new Error("该交互卡已过期。");
+      if (chat.approval || (chat.userQuestion && !isUserQuestionExpired(chat.userQuestion.expires_at))
+        || queue?.items.length || queue?.blocked) throw new Error("请先处理当前会话中的待办消息。");
+    }
+    const request = retry ?? {
+      userId: current.userId, requestId: createRequestId(), content: "", uiAction: action,
+      modelId: current.selectedModelId || null, skillId, knowledgeBaseIds: [...knowledgeBaseIds],
+    };
+    const ids = retry ? [] : [
+      "optimistic-user-" + request.requestId, "optimistic-assistant-" + request.requestId,
+    ];
+    if (!retry) {
+      historyControllerRef.current?.abort();
+      const blank = { timestamp: null, markdown: false, events: [], assistantSteps: [], uiSpecs: [], artifacts: [], phases: [], optimistic: true };
+      dispatchFor(conversationId, {
+        type: "optimistic", conversationId, projectId: current.projectId || null,
+        user: { ...blank, id: ids[0], role: "user", content: label?.trim() || "提交表单", status: null },
+        assistant: { ...blank, id: ids[1], role: "assistant", content: "", status: "streaming", startedAt: Date.now() },
+      });
+    }
+    try {
+      const confirmed = await runStream(
+        (handlers) => sendMessageStream(conversationId, request, handlers),
+        {
+          conversationId, epoch: current.epoch, userId: current.userId, projectId: current.projectId,
+          modelId: request.modelId ?? "", skillId: request.skillId ?? null, draft: "",
+          attachmentIds: [], knowledgeBaseIds: request.knowledgeBaseIds ?? [], uiAction: true,
+        },
+        ids,
+      );
+      const latest = sessionRef.current;
+      if (JSON.stringify([latest.userId, latest.projectId, latest.conversationId]) === key) {
+        setUIRetry(confirmed ? null : { key, action, request });
+        if (retry || !confirmed) requestHistoryReload();
+      }
+      return confirmed;
+    } catch (error) {
+      setUIRetry((prev) => (prev?.key === key ? null : prev));
+      throw error;
+    }
+  }, [dispatchFor, requestHistoryReload, runStream]);
 
   const moveQueued = useCallback((id: string, targetId: string) => {
     const current = sessionRef.current;
@@ -1084,7 +1200,7 @@ export function useChatStream({
                 ? chatStateRef.current.messages
                 : chatCacheRef.current.get(targetId)?.messages ?? [];
               const merged = messages.map((historyMessage) => {
-                if (historyMessage.taskContext?.task_run) return historyMessage;
+                if (historyMessage.taskContext?.task_run || isTerminalStatus(historyMessage.status)) return historyMessage;
                 const live = liveMessages.find((item) => item.id === historyMessage.id
                   || (item.role === "assistant" && item.optimistic && item.status === "streaming"));
                 if (!live || live.role !== "assistant" || isTerminalStatus(live.status)) return historyMessage;
@@ -1230,6 +1346,9 @@ export function useChatStream({
     runningConversationIds,
     stopCurrent,
     sendMessage,
+    submitUIAction,
+    pendingUIRetry: uiRetry?.key === JSON.stringify([session.userId, session.projectId, session.conversationId])
+      ? uiRetry.action : undefined,
     submitApproval,
     submitUserInput,
     clearRestoreDraft: () => dispatch({ type: "draftRestored" }),

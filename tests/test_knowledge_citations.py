@@ -114,7 +114,7 @@ def test_system_prompt_forces_inline_citations_and_rejects_anchor_only_answers()
     assert "citation" in KNOWLEDGE_GUIDANCE and "source_url" in KNOWLEDGE_GUIDANCE
     assert "#source-*" in KNOWLEDGE_GUIDANCE and "以本段为准" in KNOWLEDGE_GUIDANCE
     assert "revision_id" in KNOWLEDGE_GUIDANCE and "offset" in KNOWLEDGE_GUIDANCE
-    assert "知识库来源不适用本编号 sources 块" in RESULT_OUTPUT_GUIDANCE
+    assert "知识库来源按本轮结构化 source_url 内联引用" in RESULT_OUTPUT_GUIDANCE
 
     mw = KnowledgeTurnNoteMiddleware()
     captured: list[list] = []

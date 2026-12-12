@@ -8,6 +8,9 @@ from typing import Awaitable, Callable
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from melonclaw.database.updates.account_management import upgrade as account_management
+from melonclaw.database.updates.chat_message_ui_specs import (
+    upgrade as chat_message_ui_specs,
+)
 from melonclaw.database.updates.default_tenant import upgrade as default_tenant
 from melonclaw.database.updates.deleted_phone_tail import upgrade as deleted_phone_tail
 from melonclaw.database.updates.environment import upgrade as environment
@@ -73,4 +76,9 @@ UPDATES = (
         phone_binding_verification_id,
     ),
     SchemaUpdate("20261207_task_setup_instruction", "任务设置消息仅保留任务要求", task_setup_instruction),
+    SchemaUpdate(
+        "20261211_chat_message_ui_specs",
+        "聊天消息独立保存 GenUI 卡片配置",
+        chat_message_ui_specs,
+    ),
 )

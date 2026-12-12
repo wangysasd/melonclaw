@@ -69,6 +69,9 @@ SENSITIVE_TOOL_INTERRUPTS["confirm_environment_change"] = InterruptOnConfig(
 # 后台 MCP 同样由启用状态与白名单授权，不装配安装/管理/提问工具，不自动批准中断。
 # prepare_skill_creation 不进审批：仅在受控 tmp 暂存至多 32 文件/64000 字节，
 # 不发布有效资源、不执行代码。正式保存仍由 confirm_skill_install 审批，两者不进 PTC。
+# render_ui 仅校验受控 UI Spec 并返回脱敏卡片 artifact，无外部写入、
+# 文件/Shell/网络副作用；仅向普通聊天主 Agent 按需开放，免逐次审批，不触发 interrupt()，
+# 不替代 ask_user 或敏感动作审批，禁止进入子 Agent、无人值守任务或 PTC。
 # TODO(sandbox): 沙箱落地后恢复 execute 审批。过渡期 execute 免审批，
 # 仅限本机单用户 127.0.0.1 开发使用；LocalShellBackend 不是安全沙箱。
 

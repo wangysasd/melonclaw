@@ -45,6 +45,7 @@ const PARSE_POLL_INITIAL_MS = 1000;
 const PARSE_POLL_MAX_MS = 5000;
 
 export interface ComposerProps {
+  onChatOptions?: (skillId: string | null, knowledgeBaseIds: string[]) => void;
   active?: boolean;
   queuePanel?: ReactNode;
   queueEnabled?: boolean;
@@ -123,6 +124,7 @@ export function Composer({
   value,
   onChange,
   onSend,
+  onChatOptions,
   disabled,
   pendingInteraction,
   isRunning,
@@ -166,10 +168,12 @@ export function Composer({
   const isDraftPromotion = Boolean(session.conversationId && session.conversationId === session.draftConversationId);
   const selectionContextKey = `${session.epoch ?? 0}:${session.userId ?? ""}:${session.conversationId ?? "new"}:${session.projectId ?? ""}`;
   const [selectionContextKeyState, setSelectionContextKeyState] = useState(selectionContextKey);
-  const activeKnowledgeBaseIds =
-    selectionContextKeyState === selectionContextKey || isDraftPromotion
-      ? selectedKnowledgeBaseIds
-      : [];
+  const activeKnowledgeBaseIds = useMemo(() =>
+    selectionContextKeyState === selectionContextKey || isDraftPromotion ? selectedKnowledgeBaseIds : [],
+  [selectionContextKeyState, selectionContextKey, isDraftPromotion, selectedKnowledgeBaseIds]);
+  useEffect(() => {
+    onChatOptions?.(selectedSkill?.id ?? null, activeKnowledgeBaseIds);
+  }, [onChatOptions, selectedSkill, activeKnowledgeBaseIds]);
   const knowledgeIdentityKey = `${session.epoch ?? 0}:${session.userId ?? ""}`;
   const [knowledgeIdentityKeyState, setKnowledgeIdentityKeyState] = useState(knowledgeIdentityKey);
 

@@ -14,7 +14,14 @@ from langchain.agents.middleware import TracePolicy, configure_trace_policy, omi
 from langchain_core.runnables.config import merge_configs
 
 from melonclaw.core.config import Settings, configure_langfuse_environment
-from melonclaw.core.trace_privacy import make_export_mask, redact_data
+from melonclaw.core.genui_budget import compact_json_bytes
+from melonclaw.core.trace_privacy import (
+    genui_trace_call_id,
+    genui_trace_error_code,
+    is_genui_tool,
+    make_export_mask,
+    redact_data,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -58,14 +65,53 @@ class TraceRun:
     span: Any = None
     config: dict = field(default_factory=dict)
     finished: bool = False
+    _genui_results: dict[str, dict] = field(default_factory=dict, repr=False)
+
+    def record_genui_result(self, result: dict) -> None:
+        """Project an assistant tool result into summary-only telemetry."""
+        if self.span is None or not is_genui_tool(result.get("name")):
+            return
+        call_id, status = result.get("call_id"), result.get("status")
+        if not isinstance(call_id, str) or not call_id or status not in {"completed", "failed"}:
+            return
+        call_id = genui_trace_call_id(call_id)
+        if call_id in self._genui_results:
+            return
+        summary = {"call_id": call_id, "card_bytes": 0}
+        duration = result.get("duration_ms")
+        if type(duration) is int and duration >= 0:
+            summary["duration_ms"] = duration
+        if status == "failed":
+            summary["error_code"] = genui_trace_error_code(result.get("error"))
+        self._genui_results[call_id] = summary
+
+    def record_genui_spec(self, event: dict) -> None:
+        """Record card byte size from assistant_ui_spec without capturing card content."""
+        if self.span is None:
+            return
+        ui_spec = event.get("ui_spec")
+        call_id = event.get("call_id")
+        if not isinstance(ui_spec, dict) or not isinstance(call_id, str) or not call_id:
+            return
+        call_id = genui_trace_call_id(call_id)
+        summary = self._genui_results.setdefault(call_id, {"call_id": call_id, "card_bytes": 0})
+        try:
+            summary["card_bytes"] = compact_json_bytes(ui_spec)
+        except (ValueError, TypeError):
+            pass
 
     def finish(self, *, output: Any = None, status: str = "completed", error_code: str | None = None) -> None:
         self.finished = True
         if self.span is None:
             return
         try:
+            metadata = {"status": status, "error_code": error_code}
+            if self._genui_results:
+                calls = list(self._genui_results.values())
+                rejected = sum("error_code" in call for call in calls)
+                metadata.update(genui_calls=calls[:20], genui_accepted=len(calls) - rejected, genui_rejected=rejected)
             self.span.update(
-                output=output, metadata={"status": status, "error_code": error_code},
+                output=output, metadata=metadata,
                 level="ERROR" if status in {"failed", "cancelled"} else "DEFAULT",
                 status_message=status,
             )

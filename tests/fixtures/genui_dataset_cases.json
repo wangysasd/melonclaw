@@ -1,0 +1,78 @@
+{
+  "chart_cases": [
+    {
+      "name": "scalar_filter_and_aggs",
+      "records": [
+        {"group": "B组", "flag": true, "code": 1.0, "val": 1.23456, "extra": "x"},
+        {"group": "B组", "flag": true, "code": 1, "val": 2.34567, "extra": null},
+        {"group": "A组", "flag": false, "code": 2, "val": 10.5, "extra": "y"},
+        {"group": "A组", "flag": true, "code": 1.0, "val": 0, "extra": "z"}
+      ],
+      "filters": [
+        {"field": "flag", "state_path": "/f/flag", "all_value": "all"},
+        {"field": "code", "state_path": "/f/code", "all_value": "all"}
+      ],
+      "group_by": "group",
+      "group_order": ["B组"],
+      "metrics": [
+        {"field": "val", "series": "sum_val", "agg": "sum"},
+        {"field": "val", "series": "avg_val", "agg": "avg"},
+        {"field": "extra", "series": "cnt_extra", "agg": "count"},
+        {"field": "*", "series": "cnt_all", "agg": "count"},
+        {"field": "val", "series": "min_val", "agg": "min"},
+        {"field": "val", "series": "max_val", "agg": "max"}
+      ],
+      "state": {"f": {"flag": "true", "code": "1"}},
+      "expected": [
+        ["B组", 3.58023, 1.7901, 1, 2, 1.23456, 2.34567],
+        ["A组", 0, 0, 1, 1, 0, 0]
+      ]
+    },
+    {
+      "name": "half_up_negative_and_unicode_order",
+      "records": [
+        {"group": "Z", "cat": "on", "v": 1.005},
+        {"group": "Z", "cat": "on", "v": 1.005},
+        {"group": "a", "cat": "on", "v": 0.1255},
+        {"group": "a", "cat": "on", "v": -0.1255},
+        {"group": "B", "cat": "off", "v": 9}
+      ],
+      "filters": [{"field": "cat", "state_path": "/f/cat", "all_value": "all"}],
+      "group_by": "group",
+      "metrics": [
+        {"field": "v", "series": "sum_v", "agg": "sum"},
+        {"field": "v", "series": "avg_v", "agg": "avg"}
+      ],
+      "state": {"f": {"cat": "on"}},
+      "expected": [
+        ["Z", 2.01, 1.005],
+        ["a", 0, 0]
+      ]
+    }
+  ],
+  "table_cases": [
+    {
+      "name": "decimal_exponent_boundaries",
+      "records": [{"a": 1e-6, "b": 1e-7, "c": 1e21, "name": "match"}],
+      "filters": [
+        {"field": "a", "state_path": "/a"},
+        {"field": "b", "state_path": "/b"},
+        {"field": "c", "state_path": "/c"}
+      ],
+      "state": {"a": "0.000001", "b": "1e-7", "c": "1e+21"},
+      "column_fields": ["name"],
+      "expected": [["match"]]
+    },
+    {
+      "name": "strict_bool_number_projection",
+      "records": [
+        {"name": "alpha", "enabled": true, "score": 1},
+        {"name": "beta", "enabled": false, "score": 0}
+      ],
+      "filters": [{"field": "enabled", "state_path": "/f/enabled", "all_value": "all"}],
+      "column_fields": ["name", "enabled", "score"],
+      "state": {"f": {"enabled": "true"}},
+      "expected": [["alpha", true, 1]]
+    }
+  ]
+}

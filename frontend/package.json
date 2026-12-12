@@ -14,15 +14,20 @@
   "dependencies": {
     "@ant-design/x": "^2.9.0",
     "@ant-design/x-markdown": "^2.9.0",
+    "@json-render/core": "0.24.0",
+    "@json-render/directives": "0.24.0",
+    "@json-render/react": "0.24.0",
     "antd": "^6.6.3",
     "echarts": "^6.1.0",
     "mermaid": "^11.12.1",
     "pdfjs-dist": "5.4.624",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
+    "@json-render/devtools-react": "0.24.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.7",
     "@types/react": "^18.3.12",

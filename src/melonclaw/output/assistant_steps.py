@@ -1,7 +1,7 @@
-"""根 Agent assistant steps 的纯内存投影与终态归约。
+"""根 Agent assistant steps 与独立 ui_specs 的纯内存投影与终态归约。
 
-一个 step 对应一次根 Agent 的 AIMessage。这个模块只处理展示层需要的安全快照，
-不读取数据库，也不依赖 Web 层；事件适配器生成增量，执行服务复用同一快照落库。
+一个 step 对应一次根 Agent 的 AIMessage。执行轨迹（steps）与可视化卡片（ui_specs）
+分离维护：tool_calls 只保存轻量 ui_id / ui_title 摘要，完整 ui_spec 由 ui_specs 列表承载。
 """
 
 from __future__ import annotations
@@ -11,14 +11,21 @@ from collections import OrderedDict
 from time import time
 from typing import Any
 
+from melonclaw.core.genui_catalog import (
+    MAX_ASSISTANT_STEPS_BYTES,
+    compact_json_bytes,
+)
 from melonclaw.output.content import answer_text, content_to_text, display_blocks
 from melonclaw.output.formatting import _decode_tool_args, _preview, sanitize_text
+from melonclaw.output.ui_specs import (
+    TRUNCATION_MARKER,
+    enforce_assistant_steps_text_budget,
+)
 
 TOOL_STATUSES = frozenset({"queued", "running", "completed", "failed", "waiting", "unknown"})
 MAX_STEP_TEXT = 120 * 1024
-MAX_STEPS_BYTES = 512 * 1024
+MAX_STEPS_BYTES = MAX_ASSISTANT_STEPS_BYTES
 MAX_PENDING_CALLS = 128
-TRUNCATION_MARKER = "\n…（执行轨迹已截断）"
 
 
 def _now_ms() -> int:
@@ -40,12 +47,6 @@ def _step_answer_text(step: dict[str, Any]) -> str:
     return "" if step.get("truncated") and content.strip() == TRUNCATION_MARKER.strip() else content
 
 
-def _step_display_text(step: dict[str, Any]) -> str:
-    if "content_blocks" in step:
-        return "".join(block["text"] for block in step["content_blocks"])
-    return str(step.get("content", ""))
-
-
 def _tool_snapshot(
     call_id: str,
     name: str,
@@ -58,9 +59,11 @@ def _tool_snapshot(
     error: str | None = None,
     started_at: int | None = None,
     completed_at: int | None = None,
+    ui_id: str | None = None,
+    ui_title: str | None = None,
 ) -> dict[str, Any]:
     tool_status = status if status in TOOL_STATUSES else "unknown"
-    result = {
+    result: dict[str, Any] = {
         "call_id": call_id,
         "name": sanitize_text(name) or "unknown",
         "batch_index": batch_index,
@@ -74,7 +77,10 @@ def _tool_snapshot(
         result["result_preview"] = _preview(result_preview)
     if error:
         result["error"] = sanitize_text(str(error))
-    # 只在确实观测到调用/结果时写入时间戳；没有依据就不写，前端据此不显示耗时。
+    if ui_id:
+        result["ui_id"] = ui_id
+    if ui_title:
+        result["ui_title"] = sanitize_text(ui_title)[:120]
     if started_at is not None:
         result["started_at"] = int(started_at)
     if completed_at is not None:
@@ -98,11 +104,7 @@ def _step_status_from_tools(
 
 
 class AssistantStepAccumulator:
-    """维护一条 assistant 消息内的有序 steps。
-
-    ``project_*`` 方法用于输出 SSE，同时更新本地快照；``apply_event`` 用于执行
-    服务消费已经投影出的事件。两条路径都只保留脱敏和限长后的内容。
-    """
+    """维护一条 assistant 消息内的有序 steps 与独立的 ui_specs 列表。"""
 
     def __init__(
         self,
@@ -110,20 +112,26 @@ class AssistantStepAccumulator:
         message_id: str,
         run_id: str,
         steps: list[dict[str, Any]] | None = None,
+        ui_specs: list[dict[str, Any]] | None = None,
     ) -> None:
         self.message_id = message_id
         self.run_id = run_id or message_id
         self.steps = _copy_steps(steps)
-        # 通常只增长正文；保守估算新增 repr 字节，接近上限才精确扫描。
-        self._total_bytes = len(str(self.steps).encode("utf-8"))
+        self.ui_specs: list[dict[str, Any]] = copy.deepcopy(ui_specs or [])
+        self._total_bytes = compact_json_bytes(self.steps)
         self._current_step_id: str | None = None
         self._tool_step_id: str | None = None
         self._call_to_step: dict[str, str] = {}
         self._pending_calls: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._pending_results: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._accepted_ui_ids: dict[str, str] = {}
+        self._emitted_ui_ids: set[str] = set()
         self._hydrate_indexes()
 
     def _hydrate_indexes(self) -> None:
+        for index, spec in enumerate(self.ui_specs):
+            if isinstance(spec, dict) and spec.get("ui_id"):
+                self._accepted_ui_ids[str(spec["ui_id"])] = f"persisted:{index}"
         for step in self.steps:
             step_id = str(step.get("id", ""))
             if not step_id:
@@ -134,6 +142,8 @@ class AssistantStepAccumulator:
                     self._call_to_step[call_id] = step_id
                     if tool.get("status") in {"queued", "running", "waiting"}:
                         self._tool_step_id = step_id
+                    if tool.get("ui_id"):
+                        self._accepted_ui_ids[str(tool["ui_id"])] = call_id
             self._current_step_id = step_id
 
     def _step(self, step_id: str) -> dict[str, Any] | None:
@@ -153,7 +163,13 @@ class AssistantStepAccumulator:
     def _bounded_pending(self, target: OrderedDict[str, dict[str, Any]], key: str, value: dict[str, Any]) -> None:
         target[key] = value
         while len(target) > MAX_PENDING_CALLS:
-            target.popitem(last=False)
+            evict_key = next(
+                (k for k, v in target.items() if not isinstance(v.get("ui_spec"), dict)),
+                None,
+            )
+            if evict_key is None:
+                break
+            target.pop(evict_key, None)
 
     def start_step(self, *, source_message_id: str | None = None) -> dict[str, Any]:
         ordinal = max((int(item.get("ordinal", -1)) for item in self.steps), default=-1) + 1
@@ -189,11 +205,8 @@ class AssistantStepAccumulator:
             step["truncated"] = True
         step["content"] = existing + visible
         if visible:
-            # repr 对引号的选择可能随整段正文变化；两类引号都计入转义开销，
-            # 保证估算只会早触发精确检查，不会越过总量上限。
-            self._total_bytes += len(repr(visible).encode("utf-8")) - 2
-            self._total_bytes += visible.count("'") + visible.count('"')
-        if newly_truncated or "'" in visible or '"' in visible or self._total_bytes >= MAX_STEPS_BYTES:
+            self._total_bytes += len(visible.encode("utf-8")) + 4
+        if newly_truncated or self._total_bytes >= MAX_STEPS_BYTES:
             self._enforce_total_limit()
         return visible
 
@@ -236,6 +249,8 @@ class AssistantStepAccumulator:
         args_preview: str | None = None,
         status: str = "running",
         started_at: int | None = None,
+        ui_id: str | None = None,
+        ui_title: str | None = None,
     ) -> dict[str, Any]:
         tools = step.setdefault("tool_calls", [])
         existing = next((item for item in tools if item.get("call_id") == call_id), None)
@@ -248,6 +263,8 @@ class AssistantStepAccumulator:
                 args_preview=args_preview,
                 status=status,
                 started_at=started_at,
+                ui_id=ui_id,
+                ui_title=ui_title,
             )
             tools.append(existing)
             tools.sort(key=lambda item: int(item.get("batch_index", 0)))
@@ -259,6 +276,10 @@ class AssistantStepAccumulator:
                 existing["args_preview"] = _preview(args_preview)
             elif args is not None:
                 existing["args_preview"] = _preview(_decode_tool_args(args))
+            if ui_id and not existing.get("ui_id"):
+                existing["ui_id"] = ui_id
+            if ui_title and not existing.get("ui_title"):
+                existing["ui_title"] = sanitize_text(ui_title)[:120]
             if status in TOOL_STATUSES and existing.get("status") not in {"completed", "failed"}:
                 if status != "queued" or existing.get("status") == "queued":
                     existing["status"] = status
@@ -282,6 +303,7 @@ class AssistantStepAccumulator:
         step_id: str | None = None,
         started_at: int | None = None,
         status: str = "running",
+        ui_title: str | None = None,
     ) -> dict[str, Any] | None:
         step = self._step(step_id) if step_id else self._step_for_call(call_id)
         if step is None:
@@ -295,6 +317,7 @@ class AssistantStepAccumulator:
                     "status": status,
                     "args": args,
                     "args_preview": args_preview,
+                    "ui_title": ui_title,
                     "started_at": (started_at if started_at is not None else _now_ms()) if status == "running" else None,
                 },
             )
@@ -308,6 +331,7 @@ class AssistantStepAccumulator:
             args_preview=args_preview,
             status=status,
             started_at=(started_at if started_at is not None else _now_ms()) if status == "running" else None,
+            ui_title=ui_title,
         )
         step["status"] = "running"
         self._enforce_total_limit()
@@ -318,19 +342,122 @@ class AssistantStepAccumulator:
             "call": copy.deepcopy(tool),
         }
 
-    def _update_tool_result(self, tool: dict[str, Any], result: dict[str, Any]) -> None:
+    def _accept_ui_spec(self, call_id: str, ui_spec: dict[str, Any]) -> tuple[bool, dict[str, Any] | None]:
+        ui_id = str(ui_spec.get("ui_id") or "")
+        if not ui_id:
+            return False, None
+        owner = self._accepted_ui_ids.get(ui_id)
+        if owner is not None and owner != call_id:
+            return False, None
+        self._accepted_ui_ids[ui_id] = call_id
+        if not any(isinstance(s, dict) and s.get("ui_id") == ui_id for s in self.ui_specs):
+            self.ui_specs.append(copy.deepcopy(ui_spec))
+        if ui_id in self._emitted_ui_ids:
+            return True, None
+        self._emitted_ui_ids.add(ui_id)
+        return True, {
+            "type": "assistant_ui_spec",
+            "message_id": self.message_id,
+            "call_id": call_id,
+            "ui_spec": copy.deepcopy(ui_spec),
+        }
+
+    def _update_tool_result(self, tool: dict[str, Any], result: dict[str, Any]) -> dict[str, Any] | None:
         status = str(result.get("status", "unknown"))
         tool["status"] = status if status in TOOL_STATUSES else "unknown"
         if result.get("result_preview") is not None:
             tool["result_preview"] = _preview(str(result["result_preview"]))
         if "knowledge_sources" in result:
             tool["knowledge_sources"] = copy.deepcopy(result["knowledge_sources"])
+        if result.get("ui_id"):
+            tool["ui_id"] = str(result["ui_id"])
+        if result.get("ui_title"):
+            tool["ui_title"] = sanitize_text(str(result["ui_title"]))[:120]
+        ui_event: dict[str, Any] | None = None
+        ui_spec = result.get("ui_spec")
+        if isinstance(ui_spec, dict) and tool["status"] == "completed":
+            call_id = str(tool.get("call_id") or "")
+            accepted, ui_event = self._accept_ui_spec(call_id, ui_spec)
+            if not accepted:
+                tool["status"] = "failed"
+                tool["error"] = "GENUI_ID_CONFLICT: 卡片编号与已接纳卡片冲突。"
+            else:
+                tool["ui_id"] = str(ui_spec["ui_id"])
+                if ui_spec.get("title"):
+                    tool["ui_title"] = sanitize_text(str(ui_spec["title"]))[:120]
         if result.get("error"):
             tool["error"] = sanitize_text(str(result["error"]))
         completed_at = result.get("completed_at")
         tool["completed_at"] = int(completed_at) if completed_at is not None else _now_ms()
         if result.get("duration_ms") is not None:
             tool["duration_ms"] = max(0, int(result["duration_ms"]))
+        return ui_event
+
+    def project_tool_result_events(
+        self,
+        *,
+        call_id: str,
+        result: Any = None,
+        status: str = "completed",
+        error: str | None = None,
+        step_id: str | None = None,
+        completed_at: int | None = None,
+        duration_ms: int | None = None,
+        knowledge_sources: list[dict[str, Any]] | None = None,
+        ui_title: str | None = None,
+        ui_spec: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        step = self._step(step_id) if step_id else self._step_for_call(call_id)
+        result_preview = _preview(result) if result is not None else None
+        result_data: dict[str, Any] = {
+            "result_preview": result_preview,
+            "status": status,
+            "error": error,
+            "completed_at": completed_at if completed_at is not None else _now_ms(),
+        }
+        if duration_ms is not None:
+            result_data["duration_ms"] = duration_ms
+        if knowledge_sources is not None:
+            result_data["knowledge_sources"] = knowledge_sources
+        if ui_title is not None:
+            result_data["ui_title"] = ui_title
+        if ui_spec is not None:
+            result_data["ui_spec"] = copy.deepcopy(ui_spec)
+        if step is None:
+            self._bounded_pending(self._pending_results, call_id, result_data)
+            return []
+        tool = next((item for item in step.get("tool_calls", []) if item.get("call_id") == call_id), None)
+        if tool is None:
+            pending = self._pending_calls.pop(call_id, None) or {}
+            tool = self._ensure_tool(
+                step,
+                call_id=call_id,
+                name=str(pending.get("name", "unknown")),
+                batch_index=int(pending.get("batch_index", len(step.get("tool_calls", [])))),
+                args=pending.get("args"),
+                args_preview=pending.get("args_preview"),
+                started_at=pending.get("started_at"),
+                ui_title=pending.get("ui_title") or ui_title,
+            )
+        ui_event = self._update_tool_result(tool, result_data)
+        if step.get("status") != "streaming":
+            step["status"] = _step_status_from_tools(
+                step.get("tool_calls", []),
+                str(step.get("status", "unknown")),
+            )
+        self._enforce_total_limit()
+        events: list[dict[str, Any]] = [
+            {
+                "type": "assistant_tool_result",
+                "message_id": self.message_id,
+                "step_id": str(step["id"]),
+                "call_id": call_id,
+                "result": copy.deepcopy(tool),
+            }
+        ]
+        if ui_event is not None:
+            events.append(ui_event)
+        return events
 
     def project_tool_result(
         self,
@@ -343,50 +470,22 @@ class AssistantStepAccumulator:
         completed_at: int | None = None,
         duration_ms: int | None = None,
         knowledge_sources: list[dict[str, Any]] | None = None,
+        ui_title: str | None = None,
+        ui_spec: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
-        step = self._step(step_id) if step_id else self._step_for_call(call_id)
-        result_preview = _preview(result) if result is not None else None
-        result_data = {
-            "result_preview": result_preview,
-            "status": status,
-            "error": error,
-            "completed_at": completed_at if completed_at is not None else _now_ms(),
-        }
-        if duration_ms is not None:
-            result_data["duration_ms"] = duration_ms
-        if knowledge_sources is not None:
-            result_data["knowledge_sources"] = knowledge_sources
-        if step is None:
-            self._bounded_pending(self._pending_results, call_id, result_data)
-            return None
-        tool = next((item for item in step.get("tool_calls", []) if item.get("call_id") == call_id), None)
-        if tool is None:
-            pending = self._pending_calls.pop(call_id, None) or {}
-            # 从没观测到调用事件时不补 started_at：宁可不显示耗时，也不编造开始时间。
-            tool = self._ensure_tool(
-                step,
-                call_id=call_id,
-                name=str(pending.get("name", "unknown")),
-                batch_index=int(pending.get("batch_index", len(step.get("tool_calls", [])))),
-                args=pending.get("args"),
-                args_preview=pending.get("args_preview"),
-                started_at=pending.get("started_at"),
-            )
-        self._update_tool_result(tool, result_data)
-        # 工具状态变化后同步 step 状态，避免恢复执行后 step 永远停在 waiting。
-        if step.get("status") != "streaming":
-            step["status"] = _step_status_from_tools(
-                step.get("tool_calls", []),
-                str(step.get("status", "unknown")),
-            )
-        self._enforce_total_limit()
-        return {
-            "type": "assistant_tool_result",
-            "message_id": self.message_id,
-            "step_id": str(step["id"]),
-            "call_id": call_id,
-            "result": copy.deepcopy(tool),
-        }
+        events = self.project_tool_result_events(
+            call_id=call_id,
+            result=result,
+            status=status,
+            error=error,
+            step_id=step_id,
+            completed_at=completed_at,
+            duration_ms=duration_ms,
+            knowledge_sources=knowledge_sources,
+            ui_title=ui_title,
+            ui_spec=ui_spec,
+        )
+        return events[0] if events else None
 
     def complete_step(
         self,
@@ -410,8 +509,6 @@ class AssistantStepAccumulator:
                     available -= len(value)
             step["content_blocks"] = bounded
         if full_text:
-            # 完整 AIMessage 是本轮文本的最终对账快照；流式 delta 只负责低延迟，
-            # provider 在结束时补齐的正文不能因为前端已经收到部分 delta 而丢失。
             step["content"] = full_text[:MAX_STEP_TEXT]
             if len(full_text) > MAX_STEP_TEXT:
                 step["truncated"] = True
@@ -422,28 +519,50 @@ class AssistantStepAccumulator:
             if not isinstance(call, dict):
                 continue
             call_id = str(call.get("id") or call.get("call_id") or f"{step_id}:tool:{index}")
+            tool_name = str(call.get("name") or "unknown")
             event = self.project_tool_call(
                 call_id=call_id,
-                name=str(call.get("name") or "unknown"),
+                name=tool_name,
                 batch_index=int(call.get("batch_index", index)),
                 args=call.get("args"),
+                args_preview=call.get("args_preview"),
                 step_id=step_id,
                 started_at=call.get("started_at"),
                 status=call.get("status", "queued"),
+                ui_title=call.get("ui_title"),
             )
             if event is not None:
                 emitted_tools.append(event)
-                call_snapshot = event.get("call") or {}
-                if call_snapshot.get("status") in {"completed", "failed", "waiting", "unknown"}:
+                tool_record = next(
+                    (item for item in step.get("tool_calls", []) if item.get("call_id") == call_id),
+                    None,
+                )
+                if tool_record and tool_record.get("status") in {"completed", "failed", "waiting", "unknown"}:
                     emitted_tools.append(
                         {
                             "type": "assistant_tool_result",
                             "message_id": self.message_id,
                             "step_id": step_id,
                             "call_id": call_id,
-                            "result": copy.deepcopy(call_snapshot),
+                            "result": copy.deepcopy(tool_record),
                         }
                     )
+                    if tool_record.get("ui_id"):
+                        ui_id = str(tool_record["ui_id"])
+                        spec = next(
+                            (s for s in self.ui_specs if isinstance(s, dict) and s.get("ui_id") == ui_id),
+                            None,
+                        )
+                        if spec is not None and ui_id not in self._emitted_ui_ids:
+                            self._emitted_ui_ids.add(ui_id)
+                            emitted_tools.append(
+                                {
+                                    "type": "assistant_ui_spec",
+                                    "message_id": self.message_id,
+                                    "call_id": call_id,
+                                    "ui_spec": copy.deepcopy(spec),
+                                }
+                            )
         step["status"] = _step_status_from_tools(step.get("tool_calls", []), "completed")
         self._enforce_total_limit()
         self._current_step_id = step_id
@@ -457,47 +576,23 @@ class AssistantStepAccumulator:
                 "tool_calls": copy.deepcopy(step.get("tool_calls", [])),
                 "status": step["status"],
                 "content_blocks": copy.deepcopy(step.get("content_blocks")),
-            }
+            },
         ]
 
     def _enforce_total_limit(self) -> None:
-        self._total_bytes = len(str(self.steps).encode("utf-8"))
-        while self._total_bytes > MAX_STEPS_BYTES:
-            candidates = [
-                item for item in self.steps
-                if _step_display_text(item) not in {"", TRUNCATION_MARKER}
-            ]
-            if not candidates:
-                break
-            largest = max(candidates, key=lambda item: len(_step_display_text(item)))
-            content = _step_display_text(largest)
-            if largest.get("truncated") and content.endswith(TRUNCATION_MARKER):
-                content = content[:-len(TRUNCATION_MARKER)]
-            # 短步骤每次至多减半，避免只超出少量字节却整段删除。
-            # 每轮至少删除一个原字符；标记不再次参与截断，保证循环终止。
-            remove = min(max(1024, len(content) // 10), max(1, len(content) // 2))
-            keep = max(0, len(content) - remove)
-            largest["content"] = content[:keep] + TRUNCATION_MARKER
-            if "content_blocks" in largest:
-                bounded = []
-                remaining = keep
-                for block in largest["content_blocks"]:
-                    if remaining <= 0:
-                        break
-                    value = block["text"][:remaining]
-                    bounded.append({"type": block["type"], "text": value})
-                    remaining -= len(value)
-                if bounded:
-                    bounded[-1]["text"] += TRUNCATION_MARKER
-                else:
-                    kind = largest["content_blocks"][0]["type"] if largest["content_blocks"] else "text"
-                    bounded.append({"type": kind, "text": TRUNCATION_MARKER})
-                largest["content_blocks"] = bounded
-            largest["truncated"] = True
-            self._total_bytes = len(str(self.steps).encode("utf-8"))
+        self._total_bytes = enforce_assistant_steps_text_budget(
+            self.steps,
+            max_total_bytes=MAX_STEPS_BYTES,
+        )
 
     def apply_event(self, event: dict[str, Any]) -> None:
         event_type = event.get("type")
+        if event_type == "assistant_ui_spec":
+            spec = event.get("ui_spec")
+            call_id = str(event.get("call_id") or "")
+            if isinstance(spec, dict):
+                self._accept_ui_spec(call_id or "event", spec)
+            return
         if event_type == "assistant_step_started":
             step = copy.deepcopy(event.get("step") or {})
             if not step or any(item.get("id") == step.get("id") for item in self.steps):
@@ -522,6 +617,8 @@ class AssistantStepAccumulator:
                 args_preview=call.get("args_preview"),
                 status=str(call.get("status", "running")),
                 started_at=call.get("started_at"),
+                ui_id=call.get("ui_id"),
+                ui_title=call.get("ui_title"),
             )
         elif event_type == "assistant_tool_result":
             result = event.get("result") or {}
@@ -591,12 +688,28 @@ class AssistantStepAccumulator:
         return ""
 
 
-def events_from_snapshot(message_id: str, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """把历史 steps 展开成当前版本 SSE 事件，供幂等回执重放。"""
+def events_from_snapshot(
+    message_id: str,
+    steps: list[dict[str, Any]],
+    ui_specs: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """把历史 steps 与 ui_specs 展开成 SSE 事件，供幂等回执重放。"""
 
     events: list[dict[str, Any]] = []
+    specs_by_id = {
+        str(spec["ui_id"]): spec
+        for spec in (ui_specs or ())
+        if isinstance(spec, dict) and spec.get("ui_id")
+    }
+    call_id_by_ui_id: dict[str, str] = {}
     for step in sorted(steps, key=lambda item: int(item.get("ordinal", 0))):
-        events.append({"type": "assistant_step_started", "message_id": message_id, "step": copy.deepcopy(step)})
+        events.append(
+            {
+                "type": "assistant_step_started",
+                "message_id": message_id,
+                "step": copy.deepcopy(step),
+            }
+        )
         if step.get("content"):
             events.append({
                 "type": "assistant_text_delta",
@@ -619,14 +732,24 @@ def events_from_snapshot(message_id: str, steps: list[dict[str, Any]]) -> list[d
                     "call_id": tool["call_id"],
                     "result": copy.deepcopy(tool),
                 })
+                ui_id = str(tool.get("ui_id") or "")
+                if ui_id and ui_id not in call_id_by_ui_id:
+                    call_id_by_ui_id[ui_id] = str(tool["call_id"])
         events.append({
             "type": "assistant_step_completed",
             "message_id": message_id,
             "step_id": step["id"],
             "content": step.get("content", ""),
-            "tool_calls": copy.deepcopy(step.get("tool_calls", [])),
+            "tool_calls": copy.deepcopy(step.get("tool_calls") or []),
             "status": step.get("status", "completed"),
             "content_blocks": copy.deepcopy(step.get("content_blocks")),
+        })
+    for ui_id, spec in specs_by_id.items():
+        events.append({
+            "type": "assistant_ui_spec",
+            "message_id": message_id,
+            "call_id": call_id_by_ui_id.get(ui_id, ""),
+            "ui_spec": copy.deepcopy(spec),
         })
     return events
 

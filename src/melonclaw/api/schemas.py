@@ -8,6 +8,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from melonclaw.core.model_catalog import DEFAULT_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW
+from melonclaw.services.genui_actions import UIActionSubmission
 
 # 传输层护栏，防止超大 JSON 体进入业务层；附件实际业务上限来自
 # ``Settings.attachment_max_per_message``，由 ExecutionService / Repository 校验。
@@ -59,6 +60,8 @@ class MessageRequest(BaseModel):
     # 避免旧前端收到一张渲染不出来的问题卡片。未知能力一律忽略。
     capabilities: list[str] = Field(default_factory=list, max_length=32)
     knowledge_base_ids: list[UUID] = Field(default_factory=list, max_length=20)
+
+    ui_action: UIActionSubmission | None = None
 
 
 class ApprovalRequest(BaseModel):

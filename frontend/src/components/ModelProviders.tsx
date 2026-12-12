@@ -796,12 +796,18 @@ function ModelManageModal({
     const controller = new AbortController();
     setRemoteLoading(true);
     setRemoteError(undefined);
-    void fetchRemoteModels(providerKey, { userId, purpose, signal: controller.signal })
-      .then((result) => { if (!controller.signal.aborted) setRemote(result.items); })
-      .catch((error: unknown) => {
-        if (!controller.signal.aborted) setRemoteError(error instanceof Error ? error.message : "获取远端模型失败，请刷新重试。");
-      })
-      .finally(() => { if (!controller.signal.aborted) setRemoteLoading(false); });
+    void (async () => {
+      try {
+        const result = await fetchRemoteModels(providerKey, { userId, purpose, signal: controller.signal });
+        if (!controller.signal.aborted) setRemote(result.items);
+      } catch (error: unknown) {
+        if (!controller.signal.aborted) {
+          setRemoteError(error instanceof Error ? error.message : "获取远端模型失败，请刷新重试。");
+        }
+      } finally {
+        if (!controller.signal.aborted) setRemoteLoading(false);
+      }
+    })();
     return () => controller.abort();
   }, [providerKey, canWrite, hasRemoteEndpoint, addMode, userId, purpose, remoteRevision]);
 

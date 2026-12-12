@@ -25,6 +25,7 @@
 - SDK 初始化/观测创建/更新/结束故障记录固定警告，业务继续。网络导出失败可能丢 trace，业务成功不依赖上报成功。布尔配置格式错误按应用配置错误处理。
 - `trace_privacy.py` 创建阶段移除任意运行对象、结构化凭据与媒体；导出阶段覆盖 input/output、metadata、model parameters 和状态文本。错误在进入 SDK 前先脱敏；最终 exporter 另外清理 OTel status description、events 和 links，并将 Resource 限定为固定 service.name=melonclaw（忽略 OTEL_RESOURCE_ATTRIBUTES 等自动检测），关闭内容时移除事件/链接正文并保留状态码。SDK 属性钩子只覆盖 attributes，不能替代这层边界。SDK/导出器诊断日志通过父 logger 的首个 handler 变换传播记录，覆盖子 logger；不打印原异常、响应正文和凭据。
 - 常见 API Key/Token、密码、授权头、Cookie、带密码连接 URL、邮箱和大陆手机号按规则脱敏，已知应用凭据按字面值删除。普通业务 `data` 字段递归脱敏并保留可用结果，只有媒体 envelope 的 data 被整体屏蔽；任意对象作为字典键时不调用 str/repr。文本最大 100,000 字符、集合最多 1,000 项、深度最多 20，超界明确标记或截断。
+- GenUI 卡片参数、标题、工具回执详细文本、卡片配置和提交表单在监控副本中裁剪，覆盖工具回调以及图和模型输入输出中的结构化副本。聊天根观测从已投影的 GenUI 结果累计去重的接受和拒绝次数，并保留最多 20 条含调用编号、耗时、卡片字节数和固定失败码的摘要。关闭内容采集时仍可查看这些摘要。普通聊天正文继续按既有内容开关处理。[GenUI 追踪契约](genui.md#64-浮层链接与可观测性)
 - SDK 自动媒体上传强制关闭；文本可能包含附件派生正文和商业数据。规则不是完整 DLP：默认内容采集 true，严格保密部署应设 `MELONCLAW_LANGFUSE_CAPTURE_CONTENT=false`，只保留输入/输出占位、结构、用量、模型及白名单业务标识。此开关不影响本地消息或模型实际输入。
 - SDK 自动在 scope metadata 中附加项目 Public Key 标识，这是 Langfuse 的项目路由信息；应用正文与自定义属性仍移除已知凭据，Secret Key 不进入观测。Langfuse 凭据受 Settings repr 隐藏并加入 Agent Shell 禁传清单，即使环境白名单也不能透传；这不把 LocalShellBackend 变成安全沙箱。
 - 已启用运行中的 SDK 使用快照，配置修改重启生效。停服先结束执行，再在线程中 shutdown/flush 客户端与 provider；进程强杀不能保证排空。后台总时限、用户取消和服务关闭分别记录 execution_timeout、cancelled、service_shutdown，根状态与任务终态保持一致；已显式设置终态时不被协程取消信号再次覆盖。

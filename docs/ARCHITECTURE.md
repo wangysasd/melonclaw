@@ -227,7 +227,7 @@ headers/env 字面值由 `core/mcp_credentials.py` 按明文存入数据库；�
 
 ### 聊天结果组件与成果读取
 
-结构化结果使用原有 assistant 正文中的 `melon-result` JSON 围栏，不另开 SSE 或持久化旁路。提示词走 `core/prompts.py`；前端只接收固定类型、有限大小的数据，使用固定组件。结果格式校验在浏览器完成，文件元信息和读取权限由服务端核验，不能把格式校验等同于数据事实核验。
+普通聊天主 Agent 按需调用单一 `render_ui` 工具。`core/genui_catalog.py`、`core/genui_components.py` 与 `core/genui_directives.py` 统一校验 21 个白名单组件、通用 `dataset` 筛选聚合配置、按钮 `submit_action` 与顶层 `submit`（`action_id`、`button_id`、`fields`、可选 `label`）及表达式/展开预算，并按是否包含 `submit` 或交互控件自动派生 `mode`；`core/genui_guard.py` 与 `middleware/genui_budget.py` 在写入 Checkpoint 前清理含秘密或越界的工具参数并约束单轮试错预算。`output/ui_specs.py` 提取已校验卡片并通过独立的 `assistant_ui_spec` SSE 事件发送，最终独立持久化到 `chat_messages.ui_specs`（与 `assistant_steps` 解耦；首次空库经 `uv run melonclaw-db-init` 创建，已有部署停服后经 `uv run melonclaw-db-update` 应用 `20261211_chat_message_ui_specs`）。受控组件在浏览器执行本地 `dataset` 筛选与聚合；显式表单提交经 `services/genui_actions.py` 复核已保存卡片、当前会话、`action_id` 与字段后，沿用会话锁与消息对事务发起下一轮对话。详细契约见 [GenUI 设计](design-docs/genui.md)。
 
 `services/results.py` 通过 `ConversationService` 和 `repository/` 解析有效身份、会话及项目归属，通过 `ChatRuntime.workspace_dir` 定位现有工作区；`storage/results.py` 只读 `/outputs/` 交付文件，目录 fd 与 NOFOLLOW 避免符号链接替换。HTTP 内容默认下载、禁止嗅探、sandbox CSP；预览类型由实际内容检查决定。没有新增 Agent 工具，文件生成在原有路径与权限范围内免逐次审批；LocalShellBackend 的非沙箱边界仍有效。详见 [聊天结果组件](design-docs/chat-result-components.md)。
 
@@ -286,9 +286,9 @@ ChatRuntime.task_configuration_provider 注入 services/task_configuration.py，
 
 ## 可选 Langfuse 追踪
 
-配置统一经 `core/config.py`，客户端、运行 ContextVar 和回调配置经 `core/tracing.py`；隐私策略经 `core/trace_privacy.py`，OTel 状态/事件/链接经 `core/trace_exporter.py` 最终处理，`core/trace_callbacks.py` 只调整已知子 Agent 的观测名与安全错误，不重写官方层级/Token 解析。`ChatRuntime` 拥有单一客户端，Web 生命周期把它注入内置 TaskScheduler；停服先结束任务和聊天，再在线程中 shutdown 客户端及独立 OTel provider。
+配置统一经 `core/config.py`，客户端、运行 ContextVar 和回调配置经 `core/tracing.py`；隐私策略经 `core/trace_privacy.py`，OTel 状态/事件/链接经 `core/trace_exporter.py` 最终处理，`core/trace_callbacks.py` 调整已知子 Agent 的观测名，处理安全错误和 GenUI 工具的监控副本。官方回调继续负责观测层级和 Token 解析。`ChatRuntime` 拥有单一客户端，Web 生命周期把它注入内置 TaskScheduler；停服先结束任务和聊天，再在线程中 shutdown 客户端及独立 OTel provider。
 
-`services/tracing.py` 包裹真实聊天执行（回放不新建 trace），设置有意义的根输入/最终输出及中断状态；执行服务仅在调用图时合并监控回调，原 config、Agent 缓存、Checkpoint 与 SSE 协议不承载监控对象。后台从有效身份/数据库模型解析后包裹历史准备和执行；历史摘要使用同一运行回调。每次运行新建 handler，以 run_id 派生 trace ID，以租户和固定会话构造 session，审批恢复产生新 trace 并归入同一 session。
+`services/tracing.py` 包裹真实聊天执行（回放不新建 trace），记录根输入、最终输出、中断状态以及 GenUI 工具结果的数值摘要；执行服务仅在调用图时合并监控回调，原 config、Agent 缓存、Checkpoint 与 SSE 协议不承载监控对象。后台从有效身份/数据库模型解析后包裹历史准备和执行；历史摘要使用同一运行回调。每次运行新建 handler，以 run_id 派生 trace ID，以租户和固定会话构造 session，审批恢复产生新 trace 并归入同一 session。
 
 仅 Langfuse SDK 的 spans 发往 Langfuse，独立 provider 避免影响其他观测集成；创建阶段去除运行对象与常见秘密，导出阶段脱敏最终属性并执行内容开关。SDK 自动媒体上传强制关闭，Langfuse 凭据加入 Agent Shell 禁传清单。监控没有新增工具、HITL、API 或业务表，不改变 LocalShellBackend 的非沙箱限制。完整流程、限制和验证见[Langfuse 设计](design-docs/langfuse-tracing.md)。
 

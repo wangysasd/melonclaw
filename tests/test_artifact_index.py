@@ -29,7 +29,7 @@ def test_markdown_refs_are_explicit_deduplicated_and_ignore_code_sources_and_pro
         "[查看](/outputs/%E6%8A%A5%E5%91%8A.html)",
         block({"version": 1, "type": "file", "ref": ref}),
         "![图](/outputs/image.png)",
-        block({"version": 1, "type": "file", "ref": attachment}),
+        f"[文件](/attachments/{attachment['attachment_id']})",
         "`[代码](/outputs/code.html)`",
         "```html\n[代码](/outputs/fenced.html)\n```",
         block({"version": 1, "type": "sources", "items": [{"id": "1", "title": "来源", "ref": {"path": "/outputs/source.html"}}]}),
@@ -40,6 +40,32 @@ def test_markdown_refs_are_explicit_deduplicated_and_ignore_code_sources_and_pro
     assert extract_result_refs(content) == [ref, {"path": "/outputs/image.png"}, attachment]
     assert message_result_refs({"role": "assistant", "status": "pending", "content": content}) == []
     assert message_result_refs({"role": "user", "status": "completed", "content": content}) == []
+
+    card_att = str(uuid4())
+    ui_specs = [{
+        "ui_id": "ui_12345678",
+        "spec": {
+            "root": "wrap",
+            "elements": {
+                "wrap": {"type": "Stack", "props": {}, "children": ["chart", "link"]},
+                "chart": {
+                    "type": "Chart",
+                    "props": {
+                        "sources": [
+                            {"id": "s1", "title": "报表", "ref": {"path": "/outputs/chart-src.csv"}},
+                            {"id": "s2", "title": "附件", "ref": {"attachment_id": card_att}},
+                        ]
+                    },
+                },
+                "link": {"type": "Link", "props": {"label": "下载", "href": "/outputs/export.pdf"}},
+            },
+        },
+    }]
+    assert extract_result_refs("查看卡片", ui_specs=ui_specs) == [
+        {"path": "/outputs/chart-src.csv"},
+        {"attachment_id": card_att},
+        {"path": "/outputs/export.pdf"},
+    ]
 
 
 @pytest.mark.parametrize("change", [
@@ -56,10 +82,10 @@ def test_unclosed_result_fence_and_indented_code_do_not_create_artifacts():
     assert extract_result_refs('[带空格](</outputs/a b.html>)') == [{"path": "/outputs/a b.html"}]
 
 
-def test_nested_closed_result_fences_match_the_frontend_language_marker():
+def test_nested_closed_legacy_result_fences_remain_code():
     value = {"version": 1, "type": "file", "ref": {"path": "/outputs/report.html"}}
     nested = "\n".join("> " + line for line in block(value).replace("melon-result", "melon-result json").splitlines())
-    assert extract_result_refs(nested) == [value["ref"]]
+    assert extract_result_refs(nested) == []
     assert extract_result_refs(nested.rsplit("\n", 1)[0]) == []
 
 

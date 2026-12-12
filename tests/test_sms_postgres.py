@@ -344,7 +344,8 @@ def test_registration_verification_end_to_end(monkeypatch):
                 rolled_back = await register("rolled-back", rollback)
                 assert rolled_back.status_code == 503, rolled_back.text
                 async with engine.connect() as connection:
-                    assert (await counts(connection)).one() == (2, 2, 0, 0)
+                    # 迁移已预建 default，与原 team、管理员 system 一起保留。
+                    assert (await counts(connection)).one() == (2, 3, 0, 0)
                     assert await connection.scalar(text("""
                         SELECT status FROM sms_challenges WHERE challenge_id = :id
                     """), {"id": rollback}) == "verifying"

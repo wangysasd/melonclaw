@@ -232,11 +232,15 @@ McpEditor 保留已保存白名单，名称/说明变化不使目录失效；连
 聊天输入支持完整 MCP JSON 或一个 JSON 代码块。`lib/mcpChat.ts` 为乐观消息、侧栏摘要和失败回填生成脱敏占位；API 仅在本次消息请求发送原文，服务端提取持久草稿，历史正文只保留草稿编号和块外意图，不在前端持久存储配置。`McpInstallApproval` 使用既有 14px 审批样式，显示个人范围、脱敏地址、工具白名单、全局同名覆盖影响和启用选项；测试另行说明发送凭据，不支持编辑审批参数。管理页和工具目录重新打开会读取新配置。
 
 
-## 7. 固定结果组件
+## 7. 聊天结果与 GenUI
 
-`Markdown.tsx` 在既有 Markdown 渲染中识别明确的 `melon-result` JSON 围栏。`resultBlocks.ts` 校验数据，`ResultBlockView` 选择图片／文件、数据图表、结构化表格、差异或来源组件；解析失败保留原始文本，不执行 HTML／脚本／模型提供的图表 option。`ResultProvider` 提供页面身份和会话范围，`ResultCitationScope` 为每段 Markdown 生成来源锚点。附件 ID 走现有 API，成果虚拟路径仅从 `/outputs/` 经受控只读接口取得元信息与内容。
+`ChatView` 通过 `assistant_ui_spec` 流式事件实时预览、在 `completed` 与历史加载时从 `chat_messages.ui_specs` 恢复卡片，流式与已完成态共用同一套正文/锚点内联渲染树（`src/genui/anchors.ts` 自动跳过行内反引号与围栏代码块）。只有收到卡片才按需加载 `GenUIBlock` 与 ECharts 图表分包。无锚点时，展示卡默认在正文上方，含交互控件或提交动作的卡默认在正文下方。
 
-图表与默认折叠的数据表共用 rows；普通 Markdown 表格也支持复制 TSV／下载 CSV，导出处理公式文本、引号和换行。`TextDiff` 同时用于结果与审批预览；Mermaid 保持安全校验并支持源码切换、放大和 SVG 导出。图片加载失败可见并可重试，外部图片不自动加载。详细协议和验证见 [聊天结果组件](design-docs/chat-result-components.md)。
+`src/genui/registry.tsx` 基于 Ant Design 6 与 MelonClaw 设计 token 实现精确匹配后端白名单的 21 个组件（不引入 Tailwind 或 shadcn），`ResultChartCanvas` 复用单一 ECharts 实例并通过 `setOption(..., true)` 原地更新。通用 `dataset` 在浏览器本地即时同步筛选和聚合 `Chart` 与 `DataTable`；历史已完成卡片保留 `Tabs` 与筛选控件的本地探索能力，同时保持服务端提交按钮锁定，仅最新已完成消息允许通过 `ui_action`（带来源消息、`ui_id`、`action_id`、表单值，摘要标签由服务端根据已保存卡片确定）发起新一轮提交，提交后保留当前筛选选择，断线可用同一请求重试。同会话同步期间保留已挂载的消息列表，避免筛选重置。整页刷新后若服务端仍在执行，可重新同步核对结果。
+
+带 dataset 的图表展示聚合值，折叠表格展示筛选后的原始明细。静态图表提供绘图数据表。表格支持复制 TSV 和下载 CSV。`TextDiff` 也用于审批预览。Markdown 继续负责文字、代码、公式、Mermaid、标准文件链接与图片。`ArtifactWorkspace` 在当前用户和会话范围内管理预览；附件和 `/outputs/` 仍走既有鉴权接口。历史旧围栏显示为代码。详见[聊天结果组件](design-docs/chat-result-components.md)和[GenUI 设计](design-docs/genui.md)。
+
+窄屏下，GenUI 页签和图表随消息列收缩。宽表在表格内部横向滚动，聊天区保持原宽度。
 
 ## 会话／项目文件浏览器
 
@@ -254,7 +258,7 @@ McpEditor 保留已保存白名单，名称/说明变化不使目录失效；连
 
 ## 聊天错误与附件反馈
 
-`error` 和 `message_status` 事件的错误码保留到消息。模型异步调用边界标记 `model_execution_failed`，工具报告失败也可以从已保存的调用结果展示；其他执行错误保持通用分类。客户端断线标记 `network_disconnected`，显示待确认并保留部分回复。`reloadHistory` 只读取历史，不重发整轮；同会话查询失败不清空已有内容。`FailureNotice` 复用执行轨迹的工具摘要。
+`error` 和 `message_status` 事件的错误码保留到消息。模型异步调用边界标记 `model_execution_failed`，工具失败可在执行时间线查看。客户端断线标记 `network_disconnected`，显示待确认并保留部分回复。`reloadHistory` 只读取历史，不重发整轮；同会话查询失败不清空已有内容。回复末尾的 `FailureNotice` 用于整轮失败或连接中断，复用执行轨迹的工具摘要。
 
 `Composer` 按所选模型检查附件。视觉模型使用有效图片，文本模型的图片文字在发送前准备完成。发送及队列使用提交时的模型 ID。补 OCR 失败保留草稿或队列项。上传失败重试沿用上传幂等键，识别失败可用原附件 ID 重新解析。 [聊天错误恢复与发送前反馈](design-docs/chat-error-recovery.md)
 
@@ -429,7 +433,7 @@ ResourceView 在模型后显示第四个环境变量 TAB，使用 18px 终端图
 
 
 
-用户消息气泡最大宽度为消息正文可用宽度的80%，沿用右对齐；短消息按内容收缩，助手阅读宽度不变。
+用户消息气泡最大宽度为消息正文可用宽度的 80%，沿用右对齐。复制按钮位于气泡外侧下方，与气泡右边缘对齐。复制保留显示正文的换行与脱敏占位，触屏点击高度为 44px。
 
 模型供应商同组卡片跨行等高：provider-card-grid使用grid-auto-rows:1fr，按最高内容自动统一高度，不截断长名称；已启用详细卡与未启用精简卡分别计算。
 

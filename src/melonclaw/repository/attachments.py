@@ -798,6 +798,7 @@ class AttachmentRepositoryMixin:
                         "content": "",
                         "status": "pending",
                         "assistant_steps": [],
+                        "ui_specs": [],
                         "execution_duration_ms": None,
                         "display_metadata": {},
                         "error_code": None,

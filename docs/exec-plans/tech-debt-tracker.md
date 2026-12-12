@@ -24,6 +24,7 @@
 | D17 | PostgreSQL 迁移回归出现重复 parser_model_id 列 | 2026-11-23 在隔离库上以当前 HEAD 复现。当前 schema 已包含解析模型列，历史升级只查询 public，未识别隔离 schema 中已有的列，阻塞定时任务等集成用例 | 按历史升级起点构造隔离测试夹具，并复核 schema 假设。保留已登记升级 | `tests/test_task_postgres.py::test_atomic_management_queue_and_restart`、`src/melonclaw/database/updates/parser_model.py` |
 | D18 | 手机号换绑和解绑尚未实现 | 当前支持注册、短信登录、首次绑号和手机验证码找回密码，但绑错号码尚无自助换绑或解绑入口 | 另行确认号码回收和人工处理，再设计换绑和解绑 | [短信注册与登录](../design-docs/sms-registration-login.md) |
 | D19 | 知识库检索的上下文扩展引用了不存在的分块列 | 2026-11-26 在改动前的 HEAD 和投诉举报工作区的隔离 PostgreSQL 上均可复现。相关 SQL 查询 `knowledge_chunks.document_id`，文档外键在修订表中。投诉工单与按修订读取原文使用其他查询 | 按实际修订表关系修复上下文查询，复跑发布、检索和历史修订用例 | `tests/test_knowledge_search_postgres.py::test_open_text_limits_offsets_and_retained_published_history` |
+| D21 | 复杂多控件 GenUI 看板的模型生成偶有校验重试 | 已将工具收敛为单一 `render_ui`，并用通用 `dataset` 与安全 `submit` 取代专用模板。已补充表达式和控件示例并[复测云成本卡](completed/2026-12-11-genui-browser-qa.md)。已增加[计费表达式和选项预检](completed/2026-12-12-genui-calculation.md)。同时生成大量输入控件与表达式时，模型仍可能触发 `validate_ui_spec` 纠错 | 结合 `assistant_ui_spec` 与追踪里的拒绝原因码观察首次出图率 | [复杂销售看板复验](completed/2026-12-11-genui-sales-dashboard.md) |
 
 ## 审计结束后的独立评估记录
 
@@ -44,6 +45,10 @@
 | CLN-037 | 未挂载的页脚声明组件 | 2026-11-26 已移除访问确认弹窗。ComplianceStatement 仍未挂载，去留尚未决定 |
 
 ## 已偿还
+
+- KB3 · 2026-12-12 修复[隔离 PostgreSQL 复验](completed/2026-12-12-genui-final.md)发现的上下文查询错误。`knowledge_context_chunks` 通过分块所属版本关联并核对文档。22 项知识库 PostgreSQL 测试通过，覆盖历史版本读取、文档与版本错配、无权限访问。
+
+- D20 · 2026-12-11 完成 GenUI 的保存故障、审批与追问恢复和 21 个开放组件的 Chromium 回归。[验收记录](completed/2026-12-10-genui.md)
 
 2026-10-17 文档整理：D8 的附件草稿已合并至现行附件设计和架构能力边界；OCR/对象存储等未实现扩展及旧框架行号不保留为当前功能说明。
 

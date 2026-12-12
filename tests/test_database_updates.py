@@ -132,3 +132,51 @@ def test_account_update_preserves_existing_rows_and_is_repeatable(monkeypatch):
             await control.dispose()
 
     asyncio.run(run())
+
+
+@pytest.mark.skipif(not os.getenv("MELONCLAW_TEST_DATABASE_URL"), reason="需要隔离 PostgreSQL")
+def test_genui_upgrade_is_atomic_serialized_and_preserves_old_messages(monkeypatch):
+    from melonclaw.database import update_runner
+    from melonclaw.database.updates import SchemaUpdate
+
+    migration = next(u for u in update_runner.UPDATES if u.update_id == "20261211_chat_message_ui_specs")
+
+    async def fail_after_ddl(connection):
+        raise RuntimeError("rollback probe")
+
+    async def run():
+        url = normalize_async_database_url(os.environ["MELONCLAW_TEST_DATABASE_URL"])
+        schema = "test_ui_upgrade_" + uuid4().hex
+        control = create_async_engine(url)
+        engine = create_async_engine(url, connect_args={"server_settings": {"search_path": schema}})
+        db = SimpleNamespace(engine=engine)
+        try:
+            async with control.begin() as conn:
+                await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+            async with engine.begin() as conn:
+                for table in ("tenants", "users", "chat_messages"):
+                    await conn.execute(text(f"CREATE TABLE {table} (content text)"))
+                await conn.execute(text("INSERT INTO chat_messages VALUES ('旧消息')"))
+            monkeypatch.setattr(update_runner, "UPDATES", (migration, SchemaUpdate("zz", "probe", fail_after_ddl)))
+            with pytest.raises(RuntimeError, match="rollback probe"):
+                await apply_schema_updates(db)
+            async with engine.connect() as conn:
+                assert await conn.scalar(text("SELECT to_regclass('melonclaw_schema_updates')")) is None
+                assert (await conn.execute(text("SELECT * FROM chat_messages"))).one() == ("旧消息",)
+            monkeypatch.setattr(update_runner, "UPDATES", (migration,))
+            results = await asyncio.gather(apply_schema_updates(db), apply_schema_updates(db))
+            assert sorted(results) == [(), (migration.update_id,)]
+            assert await apply_schema_updates(db) == ()
+            async with engine.begin() as conn:
+                await migration.upgrade(conn)
+                assert (await conn.execute(text("SELECT * FROM chat_messages"))).one() == ("旧消息", [])
+                assert (await conn.execute(text(
+                    "SELECT data_type, is_nullable FROM information_schema.columns WHERE table_schema=current_schema() "
+                    "AND table_name='chat_messages' AND column_name='ui_specs'"
+                ))).one() == ("jsonb", "NO")
+        finally:
+            await engine.dispose()
+            async with control.begin() as conn:
+                await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+            await control.dispose()
+    asyncio.run(run())

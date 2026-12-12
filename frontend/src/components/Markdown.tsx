@@ -4,16 +4,15 @@ import "@ant-design/x-markdown/themes/light.css";
 
 import { copyText } from "../lib/clipboard";
 import { Icon } from "./Icon";
-import { markdownAssetRef, type AssetRef } from "../lib/resultBlocks";
+import { markdownAssetRef } from "../lib/resultBlocks";
 import { useArtifacts } from "./ArtifactContext";
 import { ResultAsset } from "./ResultAsset";
 import { MarkdownTable } from "./ResultTable";
-import { ResultCitationScope, useResultScope } from "./ResultContext";
+import { useResultScope } from "./ResultContext";
 import { useKnowledgeCitation, useKnowledgeSourceAllow } from "./KnowledgeCitationProvider";
 
 const CodeHighlighter = lazy(() => import("@ant-design/x/es/code-highlighter"));
 const MathMarkdown = lazy(() => import("./MathMarkdown"));
-const ResultBlockView = lazy(() => import("./ResultBlockView"));
 const MermaidDiagram = lazy(() => import("./MermaidDiagram"));
 
 /** Markdown 扩展失败时只影响当前回复，并保留可读纯文本。 */
@@ -60,10 +59,6 @@ function Code({ children, block, lang, streamStatus }: ComponentProps) {
   if (!block) return <code>{children}</code>;
   const fallback = <pre><code>{code}</code></pre>;
   const language = lang?.split(/\s/)[0] || "text";
-  if (language.toLowerCase() === "melon-result") {
-    return streamStatus === "done" ? <MarkdownBoundary fallback={fallback}><Suspense fallback={fallback}><ResultBlockView raw={code} /></Suspense></MarkdownBoundary>
-      : <div className="result-pending"><span>结果正在生成…</span>{fallback}</div>;
-  }
   return (
     <div className="markdown-code">
       <div className="markdown-code-head">
@@ -92,24 +87,17 @@ function MarkdownImage({ src, alt }: ComponentProps & { src?: unknown }) {
   return asset ? <ResultAsset asset={asset} image caption={String(alt ?? "")} />
     : <span className="blocked-image">[图片：{String(alt || "未命名")}；外部或不受支持的图片地址未加载]</span>;
 }
-function MarkdownLink({ children, href }: LinkProps) {
+export function MarkdownLink({ children, href }: Pick<LinkProps, "children" | "href">) {
   const scope = useResultScope();
   const artifacts = useArtifacts();
   const knowledgeCitation = useKnowledgeCitation();
   const allowedSources = useKnowledgeSourceAllow();
   const value = String(href ?? "");
-  const match = /^#source-([A-Za-z0-9_-]{1,40})$/.exec(value);
   const safe = safeHref(href);
   const asset = markdownAssetRef(value);
   if (asset && artifacts && scope) return <a href={safe} onClick={(event) => {
     event.preventDefault();
     artifacts.openArtifact(asset, scope.messageId, scope.conversationId);
-  }}>{children}</a>;
-  if (match && scope) return <a href={`#${scope.anchorPrefix}-${match[1]}`} onClick={(event) => {
-    event.preventDefault();
-    const target = document.getElementById(`${scope.anchorPrefix}-${match[1]}`);
-    if (target instanceof HTMLDetailsElement) target.open = true;
-    target?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }}>{children}</a>;
   return safe ? <a href={safe} target={safe.startsWith("#") ? undefined : "_blank"} rel="noreferrer noopener" onClick={(event) => {
     if (knowledgeCitation?.openFromHref(value, allowedSources)) event.preventDefault();
@@ -133,7 +121,7 @@ export const markdownComponents: NonNullable<XMarkdownProps["components"]> = {
   "incomplete-inline-code": IncompleteMarkdown,
 };
 
-export const Markdown = memo(function Markdown({ source, streaming = false, fileCardsAtEnd = false, deliveredFiles }: { source: string; streaming?: boolean; fileCardsAtEnd?: boolean; deliveredFiles?: AssetRef[] }) {
+export const Markdown = memo(function Markdown({ source, streaming = false }: { source: string; streaming?: boolean }) {
   const content = source;
   const props: XMarkdownProps = {
     content,
@@ -157,12 +145,10 @@ export const Markdown = memo(function Markdown({ source, streaming = false, file
   };
   const fallback = <div className="markdown-fallback">{content}</div>;
   return (
-    <ResultCitationScope fileCardsAtEnd={fileCardsAtEnd} deliveredFiles={deliveredFiles}>
     <MarkdownBoundary fallback={fallback}>
       {/\$|\\\(|\\\[/.test(content) ? (
         <Suspense fallback={<XMarkdown {...props} />}><MathMarkdown {...props} /></Suspense>
       ) : <XMarkdown {...props} />}
     </MarkdownBoundary>
-    </ResultCitationScope>
   );
 });

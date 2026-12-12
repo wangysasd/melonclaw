@@ -520,10 +520,9 @@ class ChatService:
         attachment_ids: list[UUID] | None = None,
         capabilities: list[str] | None = None,
         knowledge_base_ids: list[UUID] | None = None,
-        *, user_context=None,
+        *, user_context=None, ui_action=None,
     ) -> PreparedExecution:
         preparation = await prepare_context(self.conversations, conversation_id, user_id, user_context)
-        await self._release_stale_user_interaction(conversation_id, user_id, preparation)
         return await self.execution.prepare_message(
             conversation_id,
             user_id,
@@ -532,7 +531,13 @@ class ChatService:
             model_id=model_id,
             skill_id=skill_id,
             attachment_ids=attachment_ids,
-            capabilities=capabilities, knowledge_base_ids=knowledge_base_ids, preparation=preparation,
+            capabilities=capabilities,
+            knowledge_base_ids=knowledge_base_ids,
+            preparation=preparation,
+            ui_action=ui_action,
+            on_new_request=lambda: self._release_stale_user_interaction(
+                conversation_id, user_id, preparation
+            ),
         )
 
     async def _release_stale_user_interaction(

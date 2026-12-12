@@ -137,6 +137,25 @@ describe("chat run lifecycle", () => {
     expect(result.current.state.restoreDraft).toBe("原草稿");
   });
 
+  it("keeps an accepted user message in history without restoring it after the assistant fails", async () => {
+    const errorCode = "agent_execution_failed";
+    vi.mocked(sendMessageStream).mockImplementationOnce(async (_id, _input, { onEvent }) => {
+      onEvent({ type: "message_started", conversation_id: "c1", request_id: "r1", user_message_id: "u1", message_id: "a1" });
+      onEvent({ type: "error", message_id: "a1", error_code: errorCode, message: "助手回复失败" });
+    });
+    const { result } = renderHook(() => useChatStream({ scroll }));
+    await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
+
+    await act(() => result.current.sendMessage("原草稿"));
+
+    expect(result.current.state.messages).toMatchObject([
+      { id: "u1", role: "user", content: "原草稿", optimistic: false },
+      { id: "a1", role: "assistant", status: "failed", errorCode },
+    ]);
+    expect(result.current.state.restoreDraft).toBeNull();
+    expect(sendMessageStream).toHaveBeenCalledTimes(1);
+  });
+
   it("dispatches queued messages once in order, including after switching conversations", async () => {
     const finish: (() => void)[] = [];
     vi.mocked(sendMessageStream).mockImplementation(async (conversationId, input, { onEvent }) => {
@@ -972,5 +991,59 @@ describe("recovery synchronization regressions", () => {
       stream.resolve();
       await task;
     });
+  });
+
+  it("drains queued normal message after submitUIAction fails with 422", async () => {
+    const uiCard = {
+      version: 1 as const,
+      ui_id: "ui_12345678",
+      mode: "interactive" as const,
+      title: "分析卡",
+      spec: { root: "b", elements: { b: { type: "Button", props: { label: "提交" }, on: { press: { action: "submit_action" } } } } },
+      submit: { action_id: "deep_analyze", button_id: "b", label: "提交", fields: {} },
+    };
+    vi.mocked(getConversationHistory).mockResolvedValue({
+      ...emptyHistory,
+      items: [
+        { id: "u0", role: "user", content: "hi", status: "completed", assistant_steps: [] },
+        { id: "a0", role: "assistant", content: "done", status: "completed", assistant_steps: [], ui_specs: [uiCard] },
+      ],
+    });
+    let rejectUi!: (reason?: unknown) => void;
+    const uiPromiseRaw = new Promise<void>((_res, rej) => { rejectUi = rej; });
+    const queuedStream = deferred<void>();
+    vi.mocked(sendMessageStream)
+      .mockImplementationOnce(() => uiPromiseRaw)
+      .mockImplementationOnce(async (_id, _input, { onEvent }) => {
+        onEvent({ type: "message_started", conversation_id: "c1", request_id: "r2", user_message_id: "u2", message_id: "a2" });
+        onEvent({ type: "completed", message_id: "a2", content: "正常回答", assistant_steps: [] });
+        onEvent({ type: "done", terminal_reason: "completed" });
+        queuedStream.resolve();
+      });
+
+    const { result } = renderHook(() => useChatStream({ scroll }));
+    await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
+
+    let uiPromise!: Promise<boolean>;
+    act(() => {
+      uiPromise = result.current.submitUIAction(
+        { source_assistant_message_id: "a0", ui_id: "ui_12345678", action_id: "deep_analyze", payload: {} },
+        null,
+        [],
+        "提交",
+      );
+    });
+    await act(async () => {
+      await result.current.sendMessage("排队的普通问题");
+    });
+    expect(result.current.queue?.items).toHaveLength(1);
+
+    rejectUi(new ApiError(422, "字段无效", "invalid_ui_action"));
+    await expect(uiPromise).rejects.toThrow("字段无效");
+
+    await queuedStream.promise;
+    await waitFor(() => expect(result.current.queue?.items ?? []).toHaveLength(0));
+    expect(result.current.queue?.blocked).toBeUndefined();
+    expect(sendMessageStream).toHaveBeenCalledTimes(2);
   });
 });

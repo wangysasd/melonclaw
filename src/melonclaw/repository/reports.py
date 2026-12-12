@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import and_, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
 
+from melonclaw.core.genui_text import format_genui_report_text
 from melonclaw.core.reports import (
     ReportFlowError,
     compact_excerpt,
@@ -66,6 +67,7 @@ class ReportRepositoryMixin:
                 chat_messages.c.seq,
                 chat_messages.c.created_at,
                 chat_messages.c.content,
+                chat_messages.c.ui_specs,
             )
             .where(
                 chat_messages.c.id == message_id,
@@ -79,7 +81,7 @@ class ReportRepositoryMixin:
             row = (await connection.execute(query)).mappings().first()
         if row is None:
             return None
-        content = row["content"] or ""
+        content = format_genui_report_text(row["content"] or "", row.get("ui_specs"))
         return {
             "kind": "assistant_message",
             "conversation_id": str(conversation_id),

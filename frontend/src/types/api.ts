@@ -1,3 +1,4 @@
+import type { GenUISpec, UIAction } from "../genui/types";
 export interface TaskMessageContext {
   task_run?: { run_id: string; task_id: string; name: string; status: "queued" | "running" | "succeeded" | "failed" | "cancelled"; trigger_type: string; queued_at: string; scheduled_for: string | null; error_message: string | null; result_is_partial: boolean; cancel_requested: boolean };
 }
@@ -301,6 +302,8 @@ export interface AssistantToolCall {
   call_id: string;
   name: string;
   batch_index: number;
+  ui_id?: string;
+  ui_title?: string;
   args_preview?: string;
   result_preview?: string;
   knowledge_sources?: KnowledgeSourceCard[];
@@ -342,6 +345,7 @@ export interface Message {
   content: string;
   /** 新协议始终返回完整的助手步骤快照；空数组表示本轮没有过程步骤。 */
   assistant_steps: AssistantStep[];
+  ui_specs?: GenUISpec[];
   artifacts: ({ path: string } | { attachment_id: string })[];
   execution_duration_ms?: number | null;
   created_at?: string;
@@ -515,6 +519,7 @@ export interface SendMessageInput {
   /** 每次发送生成新的 UUID，用于服务端幂等。 */
   requestId: string;
   content: string;
+  uiAction?: UIAction;
   attachmentIds?: string[];
   modelId?: string | null;
   skillId?: string | null;
@@ -563,6 +568,7 @@ export type StreamEvent =
   | { type: "run_phase"; phase: "selecting_tools" | "thinking" | "waiting_model" | "preparing_tools" | "preparing_file" | "responding" }
   | {
       type: "message_started";
+      user_content?: string;
       task_context?: TaskMessageContext;
       conversation_id: string;
       request_id: string;
@@ -598,6 +604,12 @@ export type StreamEvent =
       step_id: string;
       call_id: string;
       result: AssistantToolCall;
+    }
+  | {
+      type: "assistant_ui_spec";
+      message_id: string;
+      call_id?: string;
+      ui_spec: GenUISpec;
     }
   | {
       type: "assistant_step_completed";
@@ -672,6 +684,7 @@ export type StreamEvent =
       content: string;
       /** 终态权威快照；前端不再从局部增量推断最终步骤。 */
       assistant_steps: AssistantStep[];
+      ui_specs?: GenUISpec[];
       artifacts: ({ path: string } | { attachment_id: string })[];
       execution_duration_ms?: number | null;
       timings?: RunTimings;

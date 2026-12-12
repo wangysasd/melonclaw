@@ -26,7 +26,7 @@ export function useWorkspaceFileListing(scope: ResultScope, visible: boolean, re
     let data = restore ? retained.current.data : emptyListings();
     let cancelled = false;
     const requests = new Map<RootSource, AbortController>();
-    const identity = { userId, conversationId, projectId, anchorPrefix: "workspace-files" };
+    const identity = { userId, conversationId, projectId };
     const update = (source: RootSource, value: SourceListing) => {
       data = { ...data, [source]: value };
       retained.current = { key, data };

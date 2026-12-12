@@ -42,6 +42,7 @@ async def send_message(
             capabilities=payload.capabilities,
             knowledge_base_ids=payload.knowledge_base_ids,
             user_context=request.state.user,
+            **({"ui_action": payload.ui_action} if payload.ui_action else {}),
         )
         execution.preparation_duration_ms = int((perf_counter() - preparation_started) * 1000)
     except Exception as exc:  # noqa: BLE001 - 准备阶段需要真实 HTTP 状态码

@@ -34,7 +34,9 @@ from melonclaw.core.chat_model import ModelInvocationError
 from melonclaw.core.config import Settings
 from melonclaw.core.model_catalog import DEFAULT_CONTEXT_WINDOW
 from melonclaw.core.task_policy import TaskExecutionError
-from melonclaw.core.tool_redaction import build_tool_result_pii_middleware
+from melonclaw.core.tool_redaction import build_tool_result_pii_middleware, known_runtime_secrets
+from melonclaw.middleware.genui_budget import GenUIAttemptBudgetMiddleware
+from melonclaw.middleware.invalid_tool_call_recovery import InvalidToolCallRecoveryMiddleware
 from melonclaw.middleware.summarization import ToolPoolSummarizationMiddleware
 from melonclaw.middleware.task_budget import TaskBudgetMiddleware
 from melonclaw.middleware.todo import DisabledTodoMiddleware
@@ -161,12 +163,24 @@ def build_agent_controls(
     controls = [
         summarization,
         TaskBudgetMiddleware(reset_todos=settings.agent_todo_enabled),
+        # 位于 ModelCallLimitMiddleware 之前（after_model 逆序执行），确保先完成调用计数再回跳模型。
+        InvalidToolCallRecoveryMiddleware(),
         ModelCallLimitMiddleware(thread_limit=settings.agent_model_call_limit, exit_behavior="error"),
         ToolCallLimitMiddleware(thread_limit=settings.agent_tool_call_limit, exit_behavior="error"),
         *_per_tool_soft_limit_middlewares(settings, scope=scope),
         *(
             [build_tool_result_pii_middleware(settings)]
             if settings.agent_tool_result_pii_redaction_enabled
+            else []
+        ),
+        *(
+            [
+                GenUIAttemptBudgetMiddleware(
+                    known_secrets=known_runtime_secrets(settings),
+                    scrub_model_response=not settings.agent_tool_result_pii_redaction_enabled,
+                )
+            ]
+            if scope == "main"
             else []
         ),
         # ToolErrorMiddleware 必须位于 ToolRetryMiddleware 外层，接住重试耗尽及可恢复工具异常。

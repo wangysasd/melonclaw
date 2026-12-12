@@ -1,0 +1,22 @@
+{
+  "title": "云服务器费用",
+  "root": "root",
+  "state": {"plan": "basic", "count": 1, "backup": false},
+  "elements": {
+    "root": {"type": "Stack", "props": {}, "children": ["plan", "count", "backup", "notice", "total"]},
+    "plan": {"type": "Radio", "props": {
+      "name": "plan", "label": "规格", "options": ["basic", "pro", "enterprise"], "value": {"$bindState": "/plan"}
+    }},
+    "count": {"type": "Slider", "props": {"label": "数量", "min": 1, "max": 10, "step": 1, "value": {"$bindState": "/count"}}},
+    "backup": {"type": "Switch", "props": {"label": "自动备份", "name": "backup", "checked": {"$bindState": "/backup"}}},
+    "notice": {"type": "Alert", "props": {"title": "每台每月加收20元"}, "visible": {"$state": "/backup", "eq": true}},
+    "total": {"type": "Text", "props": {"text": {"$concat": ["月费 ", {
+      "$math": "multiply", "a": {"$state": "/count"},
+      "b": {
+        "$math": "add",
+        "a": {"$lookup": {"$state": "/plan"}, "map": {"basic": 100, "pro": 200, "enterprise": 500}},
+        "b": {"$cond": {"$state": "/backup", "eq": true}, "$then": {"$toNumber": "20"}, "$else": 0}
+      }
+    }, " 元"]}}}
+  }
+}

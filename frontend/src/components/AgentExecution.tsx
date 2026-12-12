@@ -187,7 +187,7 @@ function ToolCallItem({ tool }: { tool: ToolCallStep }) {
             <pre>{tool.argsPreview}</pre>
           </>
         ) : null}
-        {tool.resultPreview ? (
+        {tool.resultPreview && tool.resultPreview !== tool.error ? (
           <>
             <div className="agent-tool-detail-label">结果</div>
             <pre>{tool.resultPreview}</pre>
