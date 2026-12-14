@@ -12,7 +12,7 @@ from melonclaw.database.constants import (
 from melonclaw.database.errors import DatabaseSchemaError
 from melonclaw.database.knowledge_ddl import ensure_vector, verify_knowledge
 from melonclaw.database.knowledge_schema import SEARCH_VIEW_SQL
-from melonclaw.database.model_ddl import verify_model_purpose
+from melonclaw.database.model_ddl import verify_chat_catalog
 from melonclaw.database.schema import KNOWLEDGE_TABLES, metadata
 
 
@@ -21,20 +21,24 @@ class SchemaValidationMixin:
         """由独立初始化命令调用；API lifespan 不会自动建表。"""
 
         async with self.engine.begin() as connection:
-            first_schema = await connection.scalar(text("SELECT to_regclass('tenants')")) is None
-            # db-init 仅用于首次初始化或重大变更后的空库重建。
-            # 常规保留数据升级由 melonclaw-db-update 单独执行。
-            await ensure_vector(connection)
-            await connection.run_sync(
-                lambda sync_connection: metadata.create_all(sync_connection)
-            )
-            await connection.execute(text(SEARCH_VIEW_SQL))
-            await verify_knowledge(connection, KNOWLEDGE_TABLES)
-            if first_schema:
-                from melonclaw.database.update_runner import record_initialized_schema
-                await record_initialized_schema(connection)
-        # create_all 只创建缺失对象，不会修补已有表；增量变更由 db-update 执行。
-        await self.verify_schema(require_checkpointer=False, require_store=False)
+            await self.initialize_empty(connection)
+
+    @classmethod
+    async def initialize_empty(cls, connection):
+        from melonclaw.database.update_runner import record_initialized_schema
+        occupied = await connection.scalar(text("""
+            SELECT EXISTS (SELECT FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+                WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','v','m','f','S')
+                AND NOT EXISTS (SELECT FROM pg_depend d WHERE d.classid='pg_class'::regclass
+                    AND d.objid=c.oid AND d.deptype='e'))
+        """))
+        if occupied:
+            raise DatabaseSchemaError("目标非空，初始化已停止。已有库请使用 melonclaw-db-update。")
+        await ensure_vector(connection)
+        await connection.run_sync(metadata.create_all)
+        await connection.execute(text(SEARCH_VIEW_SQL))
+        await cls.verify_connection(connection)
+        await record_initialized_schema(connection)
 
     async def verify_schema(
         self,
@@ -42,6 +46,11 @@ class SchemaValidationMixin:
         require_checkpointer: bool = True,
         require_store: bool = False,
     ) -> None:
+        async with self.engine.connect() as connection:
+            await self.verify_connection(connection, require_checkpointer, require_store)
+
+    @staticmethod
+    async def verify_connection(connection, require_checkpointer=False, require_store=False):
         expected = list(BUSINESS_TABLES)
         if require_checkpointer:
             expected.extend(CHECKPOINT_TABLES)
@@ -50,14 +59,13 @@ class SchemaValidationMixin:
         placeholders = ", ".join(f":table_{index}" for index in range(len(expected)))
         query = text(
             "SELECT table_name FROM information_schema.tables "
-            "WHERE table_schema = 'public' AND table_name IN ("
+            "WHERE table_schema = current_schema() AND table_type = 'BASE TABLE' AND table_name IN ("
             + placeholders
             + ")"
         )
         bind_values = {f"table_{index}": name for index, name in enumerate(expected)}
-        async with self.engine.connect() as connection:
-            result = await connection.execute(query, bind_values)
-            found = {str(row[0]) for row in result.fetchall()}
+        result = await connection.execute(query, bind_values)
+        found = {str(row[0]) for row in result.fetchall()}
         missing = [name for name in expected if name not in found]
         if missing:
             required = "、".join(missing)
@@ -76,7 +84,7 @@ class SchemaValidationMixin:
         )
         column_query = text(
             "SELECT table_name, column_name FROM information_schema.columns "
-            "WHERE table_schema = 'public' AND table_name IN ("
+            "WHERE table_schema = current_schema() AND table_name IN ("
             + business_placeholders
             + ")"
         )
@@ -84,13 +92,12 @@ class SchemaValidationMixin:
             f"business_{index}": name
             for index, name in enumerate(BUSINESS_TABLES)
         }
-        async with self.engine.connect() as connection:
-            column_result = await connection.execute(column_query, business_values)
-            actual_columns: dict[str, set[str]] = {
-                table_name: set() for table_name in BUSINESS_TABLES
-            }
-            for table_name, column_name in column_result.fetchall():
-                actual_columns[str(table_name)].add(str(column_name))
+        column_result = await connection.execute(column_query, business_values)
+        actual_columns: dict[str, set[str]] = {
+            table_name: set() for table_name in BUSINESS_TABLES
+        }
+        for table_name, column_name in column_result.fetchall():
+            actual_columns[str(table_name)].add(str(column_name))
 
         mismatches: list[str] = []
         for table_name in BUSINESS_TABLES:
@@ -113,5 +120,5 @@ class SchemaValidationMixin:
                 f"{details}。请先运行 uv run melonclaw-db-update；"
                 "若当前数据库不属于受支持的升级路径，再按重大变更流程重建。"
             )
-        async with self.engine.connect() as connection:
-            await verify_model_purpose(connection)
+        await verify_chat_catalog(connection)
+        await verify_knowledge(connection, KNOWLEDGE_TABLES)

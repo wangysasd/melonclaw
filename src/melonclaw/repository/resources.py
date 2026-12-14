@@ -18,22 +18,19 @@ from sqlalchemy import and_, delete, func, insert, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from melonclaw.core.config import provider_env_key
-from melonclaw.core.knowledge import KnowledgeConflict
 from melonclaw.core.model_catalog import (
     DEFAULT_CONTEXT_WINDOW,
-    ModelConfigError,
-    validate_model_provider,
     validate_provider_protocol,
 )
 from melonclaw.database.schema import (
-    KNOWLEDGE_TABLES,
     model_configs,
     model_providers,
     provider_user_keys,
     skill_user_states,
     skills,
 )
-from melonclaw.repository.mappers import _as_iso, _now
+from melonclaw.repository.accounts import business_write
+from melonclaw.repository.mappers import _now
 from melonclaw.repository.resource_versions import resource_change
 
 
@@ -126,11 +123,12 @@ class ResourceRepositoryMixin:
             value = (await connection.execute(query)).scalar()
         return bool(value) if value is not None else None
 
-    @resource_change(user="user_id")
+    @resource_change
     async def set_skill_user_state(
-        self, user_id: str, skill_id: Any, enabled: bool
+        self, impact, user_id: str, skill_id: Any, enabled: bool
     ) -> None:
         """写入个人启停偏好；同 (user_id, skill_id) 冲突时覆盖。"""
+        impact.user(user_id)
 
         timestamp = _now()
         statement = (
@@ -147,7 +145,7 @@ class ResourceRepositoryMixin:
                 set_={"enabled": enabled, "updated_at": timestamp},
             )
         )
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             await connection.execute(statement)
 
     async def list_skill_rows_by_name(self, name: str) -> list[dict[str, Any]]:
@@ -177,9 +175,9 @@ class ResourceRepositoryMixin:
             rows = (await connection.execute(query)).mappings().all()
         return [dict(row) for row in rows]
 
-    @resource_change(scope="scope", owner="created_by")
+    @resource_change
     async def create_skill_row(
-        self,
+        self, impact,
         *,
         name: str,
         scope: str,
@@ -192,7 +190,9 @@ class ResourceRepositoryMixin:
         content_hash: str = "",
         source_url: str = "",
         source_ref: str = "",
+        binding: dict | None = None,
     ) -> dict[str, Any]:
+        impact.owner(scope, created_by)
         row = _skill_row(
             name=name,
             scope=scope,
@@ -204,13 +204,18 @@ class ResourceRepositoryMixin:
         row.update(status=status, content_hash=content_hash, source_url=source_url, source_ref=source_ref)
         if skill_id is not None:
             row["id"] = skill_id
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
+            if binding:
+                from melonclaw.repository.resource_binding import verify_binding
+                await verify_binding(connection, binding, scope)
+                if created_by != binding["user_id"]:
+                    raise ValueError("技能创建用户已变化。")
             await connection.execute(insert(skills).values(**row))
         return row
 
-    @resource_change(scope="scope", owner="created_by")
+    @resource_change
     async def create_skill_row_if_missing(
-        self,
+        self, impact,
         *,
         name: str,
         scope: str,
@@ -225,6 +230,7 @@ class ResourceRepositoryMixin:
         同一创建者的私有名冲突。已存在的行一律不覆盖——启用状态等运营
         字段由使用者通过资源管理 API 维护。
         """
+        impact.owner(scope, created_by)
 
         row = _skill_row(
             name=name,
@@ -250,30 +256,35 @@ class ResourceRepositoryMixin:
             .on_conflict_do_nothing(**conflict)
             .returning(skills.c.name)
         )
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             result = await connection.execute(statement)
             return result.scalar_one_or_none() is not None
 
-    @resource_change(row="get_skill_row", key="skill_id")
-    async def update_skill_row(self, skill_id: Any, **fields: Any) -> None:
+    @resource_change
+    async def update_skill_row(self, impact, skill_id: Any, *, binding=None, expected_version=None, **fields: Any) -> None:
         fields["updated_at"] = _now()
-        async with self.engine.begin() as connection:
-            await connection.execute(
-                update(skills).where(skills.c.id == skill_id).values(**fields)
-            )
+        async with business_write(self) as connection:
+            predicate = skills.c.id == skill_id
+            row = (await connection.execute(select(skills).where(predicate).with_for_update())).mappings().first()
+            if row is None:
+                raise ValueError("技能已变化，请刷新。")
+            impact.row(row)
+            if expected_version is not None:
+                predicate = and_(predicate, skills.c.version == expected_version)
+            if binding:
+                from melonclaw.repository.resource_binding import verify_binding
+                await verify_binding(connection, binding, row["scope"])
+                if row["scope"] == "user" and row["created_by"] != binding["user_id"]:
+                    raise ValueError("技能归属已变化。")
+            result = await connection.execute(update(skills).where(predicate).values(**fields))
+            if result.rowcount != 1:
+                raise ValueError("技能已变化，请刷新。")
 
-    @resource_change(row="get_skill_row", key="skill_id")
-    async def delete_skill_row(self, skill_id: Any) -> None:
-        async with self.engine.begin() as connection:
-            await connection.execute(delete(skills).where(skills.c.id == skill_id))
-
-    async def skills_revision(self) -> str:
-        """全局 Skill 配置版本戳：Agent 缓存键用它做配置变更失效。"""
-
-        query = select(func.max(skills.c.updated_at))
-        async with self.engine.connect() as connection:
-            value = (await connection.execute(query)).scalar()
-        return _as_iso(value) if value is not None else ""
+    @resource_change
+    async def delete_skill_row(self, impact, skill_id: Any) -> None:
+        async with business_write(self) as connection:
+            impact.row((await connection.execute(delete(skills).where(skills.c.id == skill_id)
+                        .returning(skills.c.scope, skills.c.created_by))).mappings().first())
 
     # ---- 模型供应商 ----
 
@@ -298,9 +309,9 @@ class ResourceRepositoryMixin:
             row = (await connection.execute(query)).mappings().first()
         return dict(row) if row is not None else None
 
-    @resource_change()
+    @resource_change
     async def create_provider_row(
-        self,
+        self, impact,
         *,
         provider_key: str,
         scope: str,
@@ -316,6 +327,7 @@ class ResourceRepositoryMixin:
         extra_config: dict[str, Any] | None = None,
         enabled: bool = True,
     ) -> dict[str, Any]:
+        impact.global_change()
         validate_provider_protocol(provider_type, request_headers, extra_config)
         timestamp = _now()
         row = {
@@ -337,16 +349,17 @@ class ResourceRepositoryMixin:
             "created_at": timestamp,
             "updated_at": timestamp,
         }
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             await connection.execute(insert(model_providers).values(**row))
         return row
 
-    @resource_change()
-    async def update_provider_row(self, provider_key: str, **fields: Any) -> None:
+    @resource_change
+    async def update_provider_row(self, impact, provider_key: str, **fields: Any) -> None:
+        impact.global_change()
         fields["updated_at"] = _now()
         # 任何字段更新都视为配置变更：版本自推进，Agent 缓存键随之失效。
         fields["version"] = model_providers.c.version + 1
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             await self._model_catalog_lock(connection)
             old = (await connection.execute(select(model_providers).where(
                 model_providers.c.provider_key == provider_key).with_for_update())).mappings().one()
@@ -355,31 +368,16 @@ class ResourceRepositoryMixin:
                 provider_type, fields.get("request_headers", old["request_headers"]),
                 fields.get("extra_config", old["extra_config"]),
             )
-            if provider_type == "anthropic" and provider_type != old["provider_type"]:
-                has_parser = await connection.scalar(select(model_configs.c.id).where(
-                    model_configs.c.provider_key == provider_key,
-                    model_configs.c.purpose == "document_parser",
-                ).limit(1))
-                if has_parser is not None:
-                    raise ModelConfigError("文档解析模型仍使用该供应商，不能改为 Anthropic Messages API。")
-            bound = await self._knowledge_provider_bound(connection, provider_key)
-            if bound:
-                for key in ("provider_type", "base_url", "request_headers", "extra_config"):
-                    before, after = old[key], fields.get(key, old[key])
-                    if key == "extra_config":
-                        before = {k: v for k, v in before.items() if k != "timeout"}
-                        after = {k: v for k, v in after.items() if k != "timeout"}
-                    if after != before:
-                        raise KnowledgeConflict("供应商已被知识库绑定，不能修改语义端点、请求头或扩展参数；请新建供应商。")
             await connection.execute(
                 update(model_providers)
                 .where(model_providers.c.provider_key == provider_key)
                 .values(**fields)
             )
 
-    @resource_change()
-    async def delete_provider_row(self, provider_key: str) -> None:
-        async with self.engine.begin() as connection:
+    @resource_change
+    async def delete_provider_row(self, impact, provider_key: str) -> None:
+        impact.global_change()
+        async with business_write(self) as connection:
             await connection.execute(
                 delete(model_providers).where(
                     model_providers.c.provider_key == provider_key
@@ -415,14 +413,15 @@ class ResourceRepositoryMixin:
             rows = (await connection.execute(query)).mappings().all()
         return {str(row["provider_key"]): True for row in rows}
 
-    @resource_change(user="user_id")
+    @resource_change
     async def upsert_user_provider_key(
-        self, *, provider_key: str, user_id: str, api_key: str
+        self, impact, *, provider_key: str, user_id: str, api_key: str
     ) -> None:
         """新增或覆盖用户 Key；空 Key 由调用方拒绝，这里只存非空值。"""
+        impact.user(user_id)
 
         timestamp = _now()
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             await connection.execute(
                 pg_insert(provider_user_keys)
                 .values(
@@ -439,11 +438,12 @@ class ResourceRepositoryMixin:
                 )
             )
 
-    @resource_change(user="user_id")
+    @resource_change
     async def delete_user_provider_key(
-        self, provider_key: str, user_id: str
+        self, impact, provider_key: str, user_id: str
     ) -> None:
-        async with self.engine.begin() as connection:
+        impact.user(user_id)
+        async with business_write(self) as connection:
             await connection.execute(
                 delete(provider_user_keys).where(
                     and_(
@@ -476,13 +476,51 @@ class ResourceRepositoryMixin:
 
     # ---- 自定义模型 ----
 
+    async def visible_model_pairs(self, user_id, *, include_disabled=False):
+        """一条语句读取同一可见性快照，个人密钥只联查请求者。"""
+        m, p, keys = model_configs, model_providers, provider_user_keys
+        query = (select(m, p, keys.c.api_key.label("personal_key"))
+                 .select_from(m.join(p, m.c.provider_key == p.c.provider_key)
+                              .outerjoin(keys, and_(keys.c.provider_key == p.c.provider_key,
+                                                    keys.c.user_id == user_id)))
+                 .where(or_(m.c.scope == "global", m.c.created_by == user_id))
+                 .order_by(m.c.model_key))
+        if not include_disabled:
+            query = query.where(m.c.enabled.is_(True))
+        async with self.engine.connect() as conn:
+            rows = (await conn.execute(query)).mappings().all()
+        pairs = []
+        for row in rows:
+            model = {col.name: row[col] for col in m.c}
+            provider = {col.name: row[col] for col in p.c}
+            personal = row["personal_key"]
+            if model["scope"] == "user":
+                provider["api_key"] = personal
+            else:
+                provider["api_key"] = (personal if personal and personal.strip() else
+                                       provider["api_key"] or provider_env_key(provider["api_key_env"]))
+            pairs.append((model, provider))
+        return pairs
+
+    async def provider_summaries(self, user_id):
+        m, p, keys = model_configs, model_providers, provider_user_keys
+        counts = (select(m.c.provider_key, func.count().label("enabled_count"))
+                  .where(m.c.enabled.is_(True),
+                         or_(m.c.scope == "global", m.c.created_by == user_id))
+                  .group_by(m.c.provider_key).subquery())
+        query = (select(p, func.coalesce(counts.c.enabled_count, 0).label("enabled_count"),
+                        keys.c.user_id.is_not(None).label("has_my_key"))
+                 .outerjoin(counts, p.c.provider_key == counts.c.provider_key)
+                 .outerjoin(keys, and_(p.c.provider_key == keys.c.provider_key, keys.c.user_id == user_id)))
+        async with self.engine.connect() as conn:
+            return (await conn.execute(query)).mappings().all()
+
     async def list_visible_model_rows(
-        self, user_id: str, *, include_disabled: bool = False, purpose: str = "chat"
+        self, user_id: str, *, include_disabled: bool = False
     ) -> list[dict[str, Any]]:
         """返回某用户可用的自定义模型行（global + 自己的 user scope）。"""
 
         query = select(model_configs).where(
-            model_configs.c.purpose == purpose,
             (model_configs.c.scope == "global")
             | (model_configs.c.created_by == user_id)
         )
@@ -533,16 +571,16 @@ class ResourceRepositoryMixin:
     async def get_system_default_model_key(self, *, connection=None) -> str | None:
         """只取管理员设置的全局默认；启用和凭据由统一模型解析验证。"""
         query = select(model_configs.c.model_key).where(
-            model_configs.c.scope == "global", model_configs.c.purpose == "chat", model_configs.c.is_default.is_(True)
+            model_configs.c.scope == "global", model_configs.c.is_default.is_(True)
         )
         if connection is None:
             async with self.engine.connect() as borrowed:
                 return await self.get_system_default_model_key(connection=borrowed)
         return await connection.scalar(query)
 
-    @resource_change(scope="scope", owner="created_by")
+    @resource_change
     async def create_model_row(
-        self,
+        self, impact,
         *,
         model_key: str,
         provider_key: str,
@@ -555,8 +593,8 @@ class ResourceRepositoryMixin:
         is_default: bool = False,
         input_modalities: list[str] | None = None,
         context_window: int | None = DEFAULT_CONTEXT_WINDOW,
-        purpose: str = "chat",
     ) -> dict[str, Any]:
+        impact.owner(scope, created_by)
         timestamp = _now()
         row = {
             "id": uuid4(),
@@ -566,7 +604,6 @@ class ResourceRepositoryMixin:
             "source_type": source_type,
             "display_name": display_name,
             "model_name": model_name,
-            "purpose": purpose,
             "enabled": enabled,
             "is_default": is_default,
             "input_modalities": list(input_modalities or ["text"]),
@@ -576,34 +613,27 @@ class ResourceRepositoryMixin:
             "created_at": timestamp,
             "updated_at": timestamp,
         }
-        async with self.engine.begin() as connection:
-            if purpose == "document_parser":
-                await self._model_catalog_lock(connection)
-                provider_type = await connection.scalar(select(model_providers.c.provider_type).where(
-                    model_providers.c.provider_key == provider_key
-                ))
-                if provider_type is None:
-                    raise ModelConfigError("所选供应商不存在。")
-                validate_model_provider(purpose, provider_type)
+        async with business_write(self) as connection:
+            await self._model_catalog_lock(connection)
             await connection.execute(insert(model_configs).values(**row))
         return row
 
-    @resource_change(row="get_model_row", key="model_key")
-    async def set_default_model(self, model_key: str) -> None:
+    @resource_change
+    async def set_default_model(self, impact, model_key: str) -> None:
         """切换默认模型：单事务内清掉旧默认再置新默认。
 
-        目标行 ``updated_at`` 自推，``models_revision`` 随之变化，
-        Agent 缓存键自动失效；旧默认行不必 bump 版本。
+        提交后由 resource_change 发布失效，不依赖行时间戳。
         """
 
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             await self._model_catalog_lock(connection)
             # 串行化默认切换，避免同一归属下并发设置撞唯一索引。
             await connection.execute(select(model_configs.c.model_key).with_for_update())
             target = (await connection.execute(
                 select(model_configs).where(model_configs.c.model_key == model_key)
             )).mappings().one()
-            scope_filter = and_(model_configs.c.scope == target["scope"], model_configs.c.purpose == target["purpose"])
+            impact.row(target)
+            scope_filter = model_configs.c.scope == target["scope"]
             if target["scope"] == "user":
                 scope_filter = and_(scope_filter, model_configs.c.created_by == target["created_by"])
             await connection.execute(
@@ -615,31 +645,19 @@ class ResourceRepositoryMixin:
                 .values(is_default=True, updated_at=_now())
             )
 
-    async def _knowledge_provider_bound(self, conn, provider_key):
-        kb = KNOWLEDGE_TABLES[0]
-        model_ids = select(model_configs.c.id).where(model_configs.c.provider_key == provider_key)
-        return await conn.scalar(select(kb.c.id).where(kb.c.embedding_model_id.in_(model_ids)).limit(1))
-
-    async def _knowledge_model_bound(self, conn, model_id):
-        kb = KNOWLEDGE_TABLES[0]
-        return await conn.scalar(select(kb.c.id).where(kb.c.embedding_model_id == model_id).limit(1))
-
     async def _lock_model_config(self, conn, model_key):
         await self._model_catalog_lock(conn)
         provider = await conn.scalar(select(model_configs.c.provider_key).where(model_configs.c.model_key == model_key))
         await conn.execute(select(model_providers.c.provider_key).where(model_providers.c.provider_key == provider).with_for_update())
         return (await conn.execute(select(model_configs).where(model_configs.c.model_key == model_key).with_for_update())).mappings().one()
 
-    @resource_change(row="get_model_row", key="model_key")
-    async def update_model_row(self, model_key: str, **fields: Any) -> None:
-        async with self.engine.begin() as connection:
+    @resource_change
+    async def update_model_row(self, impact, model_key: str, **fields: Any) -> None:
+        async with business_write(self) as connection:
             old = await self._lock_model_config(connection, model_key)
-            if await self._knowledge_model_bound(connection, old["id"]):
-                for key in ("model_name", "provider_key", "purpose", "scope", "input_modalities"):
-                    if key in fields and fields[key] != old[key]:
-                        raise KnowledgeConflict("模型已被知识库绑定，不能原地修改语义配置；请新建模型和知识库。")
+            impact.row(old)
             if fields.get("is_default"):
-                predicate = and_(model_configs.c.scope == old["scope"], model_configs.c.purpose == old["purpose"])
+                predicate = model_configs.c.scope == old["scope"]
                 if old["scope"] == "user":
                     predicate = and_(predicate, model_configs.c.created_by == old["created_by"])
                 await connection.execute(update(model_configs).where(predicate).values(is_default=False))
@@ -647,21 +665,8 @@ class ResourceRepositoryMixin:
             fields["version"] = model_configs.c.version + 1
             await connection.execute(update(model_configs).where(model_configs.c.model_key == model_key).values(**fields))
 
-    @resource_change(row="get_model_row", key="model_key")
-    async def delete_model_row(self, model_key: str) -> None:
-        async with self.engine.begin() as connection:
-            old = await self._lock_model_config(connection, model_key)
-            if await self._knowledge_model_bound(connection, old["id"]):
-                raise KnowledgeConflict("模型已被知识库绑定，请停用；不能直接删除。")
+    @resource_change
+    async def delete_model_row(self, impact, model_key: str) -> None:
+        async with business_write(self) as connection:
+            impact.row(await self._lock_model_config(connection, model_key))
             await connection.execute(delete(model_configs).where(model_configs.c.model_key == model_key))
-
-    async def models_revision(self) -> str:
-        """模型与供应商任一张表变更都会推进版本戳，Agent 缓存随之失效。"""
-
-        model_query = select(func.max(model_configs.c.updated_at))
-        provider_query = select(func.max(model_providers.c.updated_at))
-        async with self.engine.connect() as connection:
-            model_value = (await connection.execute(model_query)).scalar()
-            provider_value = (await connection.execute(provider_query)).scalar()
-        values = [value for value in (model_value, provider_value) if value is not None]
-        return _as_iso(max(values)) if values else ""

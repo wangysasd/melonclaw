@@ -66,9 +66,4 @@ Project”当成临时数据，也不能让浏览器提交的 ID 直接充当授
 `services/runtime.py`、`services/attachments.py`、`services/execution.py`、
 `api/routes/attachments.py` 和 `frontend/src/state/session.tsx`。已验证：
 
-- `uv run pytest -q tests`：77 passed
-- `npm --prefix frontend run typecheck`
-- `npm --prefix frontend run lint`
-
-目标开发 PostgreSQL 已完成清空重建，且项目/普通会话列表均为空；事务并发配额、跨用户/跨
-会话拒绝和浏览器手工验收仍需执行。
+验证普通会话移入项目、同名冲突、活动助手阻断、跨用户拒绝与并发配额。另见[锁与提交验证](../exec-plans/completed/2026-12-13-phase4.md)。

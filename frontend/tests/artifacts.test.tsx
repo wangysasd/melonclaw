@@ -16,7 +16,7 @@ vi.mock("../src/lib/resultExport", () => ({ downloadBlob: download }));
 const ref = { path: "/outputs/report.html" };
 const source = '<html><body><button>示例</button></body></html>';
 function message(id: string, artifacts: AssetRef[] = [ref]): ChatMessage {
-  return { id, role: "assistant", status: "completed", content: "", markdown: true, events: [], assistantSteps: [], artifacts, phases: [], timestamp: "2026-10-03T00:00:00Z" };
+  return { id, role: "assistant", status: "completed", content: "", markdown: true, observations: [], steps: [], artifacts, phases: [], timestamp: "2026-10-03T00:00:00Z" };
 }
 function Fixture({ messages = [message("first")], identity = "conversation", sourceMessage = "first" }: { messages?: ChatMessage[]; identity?: string; sourceMessage?: string }) {
   return <ArtifactWorkspace key={identity} userId="owner" conversationId={identity} projectId={null} messages={messages}>

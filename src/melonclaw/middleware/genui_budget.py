@@ -36,7 +36,6 @@ class GenUIAttemptBudgetMiddleware(AgentMiddleware):
         self._max_attempts = max_attempts
         self._detector = build_tool_result_secret_detector(known_secrets)
         self._scrub_model_response = scrub_model_response
-        self._fallback_budgets: dict[str, GenUIMessageBudget] = {}
 
     def _resolve_budget(self, state: Mapping[str, Any], runtime: Any) -> tuple[str, GenUIMessageBudget]:
         context = getattr(runtime, "context", None)
@@ -44,20 +43,11 @@ class GenUIAttemptBudgetMiddleware(AgentMiddleware):
         budget = getattr(context, "genui_budget", None)
         if isinstance(budget, GenUIMessageBudget):
             return turn, budget
-        fallback = self._fallback_budgets.get(turn)
-        if fallback is None:
-            assistant_id = str(getattr(context, "assistant_message_id", "") or turn)
-            fallback = GenUIMessageBudget(
-                assistant_message_id=assistant_id,
-                user_message_id=turn,
-                max_attempts=self._max_attempts,
-            )
-            self._fallback_budgets[turn] = fallback
-            # 防止独立测试无 context 时无限增长
-            if len(self._fallback_budgets) > 64:
-                oldest = next(iter(self._fallback_budgets))
-                self._fallback_budgets.pop(oldest, None)
-        return turn, fallback
+        # 独立图没有服务层预算时，仅从本次图状态重建，不能按消息 ID 跨线程共享。
+        return turn, GenUIMessageBudget(
+            assistant_message_id=str(getattr(context, "assistant_message_id", "") or turn),
+            user_message_id=turn, max_attempts=self._max_attempts,
+        )
 
     def before_agent(self, state, runtime):
         turn, budget = self._resolve_budget(state, runtime)
@@ -93,6 +83,13 @@ class GenUIAttemptBudgetMiddleware(AgentMiddleware):
         turn, budget = self._resolve_budget(request.state, request.runtime)
         messages = request.state.get("messages", ()) if isinstance(request.state, Mapping) else ()
         budget.hydrate_attempts_from_messages(messages, turn, include_pending=False)
+        if not isinstance(getattr(getattr(request.runtime, "context", None), "genui_budget", None), GenUIMessageBudget):
+            # 同一批次按原始顺序分配剩余名额，避免并发调用各自取得最后一个名额。
+            for pending in getattr(messages[-1], "tool_calls", ()) if messages else ():
+                if pending.get("id") == call_id:
+                    break
+                if pending.get("name") in GENUI_TOOL_NAMES:
+                    budget.record_attempt(turn, str(pending.get("id") or ""))
         if not budget.record_attempt(turn, call_id):
             return ToolMessage(
                 tool_call_id=call_id,

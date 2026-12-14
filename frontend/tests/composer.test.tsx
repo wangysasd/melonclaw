@@ -59,7 +59,7 @@ const session = {
   conversationCreating: false,
   modelOptions: [
     {
-      id: "custom:deepseek-flash",
+      id: "deepseek-flash",
       display_name: "DeepSeek Flash",
       source: "system",
       provider: "deepseek",
@@ -69,7 +69,7 @@ const session = {
       is_default: true,
     },
     {
-      id: "custom:deepseek-pro",
+      id: "deepseek-pro",
       display_name: "DeepSeek Pro",
       source: "system",
       provider: "deepseek",
@@ -79,7 +79,7 @@ const session = {
       is_default: false,
     },
   ],
-  selectedModelId: "custom:deepseek-flash",
+  selectedModelId: "deepseek-flash",
   selectModel: vi.fn(),
   skills: [
     { id: "deep-research", display_name: "深度研究", description: "研究并总结一个主题" },
@@ -244,7 +244,7 @@ describe("composer", () => {
     expect(picker.disabled).toBe(false);
     fireEvent.mouseDown(picker);
     fireEvent.click(screen.getByText("DeepSeek Pro"));
-    expect(session.selectModel).toHaveBeenCalledWith("custom:deepseek-pro");
+    expect(session.selectModel).toHaveBeenCalledWith("deepseek-pro");
     fireEvent.change(input, { target: { value: "next draft" } });
     expect(onChange).toHaveBeenCalledWith("next draft");
     fireEvent.keyDown(input, { key: "Enter" }); expect(onSend).not.toHaveBeenCalled();
@@ -404,13 +404,13 @@ describe("composer", () => {
     ).toBeTruthy();
     fireEvent.mouseDown(picker);
     fireEvent.click(screen.getByText("DeepSeek Pro"));
-    expect(session.selectModel).toHaveBeenCalledWith("custom:deepseek-pro");
+    expect(session.selectModel).toHaveBeenCalledWith("deepseek-pro");
     view.unmount();
   });
 
   it("groups models into 内置模型 and 自定义模型 with a footer entry", async () => {
     session.modelOptions.push({
-      id: "custom:my-glm",
+      id: "my-glm",
       display_name: "我的 GLM",
       source: "custom",
       provider: "Zhipu",
@@ -421,7 +421,7 @@ describe("composer", () => {
       scope: "user",
     });
     session.modelOptions.push({
-      id: "custom:admin-minimax",
+      id: "admin-minimax",
       display_name: "MiniMax-M2.7",
       source: "custom",
       provider: "MiniMax",

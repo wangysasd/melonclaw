@@ -20,6 +20,11 @@ vi.mock("../src/api/reports", async (load) => ({
   getMyReport: vi.fn(),
 }));
 
+async function openFeedback() {
+  render(<LoginPage />);
+  fireEvent.click(await screen.findByRole("button", { name: "意见反馈" }));
+}
+
 beforeEach(() => {
   vi.mocked(auth.getAuthConfig).mockResolvedValue({ passwordless: false, assistant_name: "Melon" });
   Object.defineProperty(window, "matchMedia", { writable: true, value: vi.fn().mockImplementation(() => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() })) });
@@ -27,8 +32,7 @@ beforeEach(() => {
 
 it("opens the complaint page without inventing a contact channel", async () => {
   vi.mocked(reports.reportChannels).mockResolvedValue({});
-  render(<LoginPage />);
-  fireEvent.click(await screen.findByRole("button", { name: "意见反馈" }));
+  await openFeedback();
   expect(await screen.findByRole("heading", { name: "意见反馈" })).toBeTruthy();
   expect(screen.getByText(/未配置对外联系渠道/)).toBeTruthy();
   expect(screen.queryByText(/@/)).toBeNull();
@@ -39,8 +43,7 @@ it("shows only a configured email and response commitment", async () => {
   vi.mocked(reports.reportChannels).mockResolvedValue({
     email: "ops@example.com", contact_name: "运营值班", response_hours: 48,
   });
-  render(<LoginPage rms />);
-  fireEvent.click(screen.getByRole("button", { name: "意见反馈" }));
+  await openFeedback();
   expect(await screen.findByRole("link", { name: "ops@example.com" })).toBeTruthy();
   expect(screen.getByText("联系人：运营值班")).toBeTruthy();
   expect(screen.getByText(/48 小时内响应/)).toBeTruthy();
@@ -76,8 +79,7 @@ it("lets a visitor submit content feedback and look up the result using a code",
     public_code: generalFeedback.public_code, lookup_code: "visitor-test-code", status: "pending", notice: "请保存编号和查询码",
   });
   vi.mocked(reports.lookupReport).mockResolvedValue(generalFeedback);
-  render(<LoginPage />);
-  fireEvent.click(await screen.findByRole("button", { name: "意见反馈" }));
+  await openFeedback();
   await submitContentFeedback(within(document.body));
 
   expect((await screen.findByRole("region", { name: "提交凭据" })).textContent).toContain("visitor-test-code");
@@ -103,11 +105,13 @@ it("lets a signed-in user submit the same form and open their own receipt", asyn
   fireEvent.click(screen.getByRole("button", { name: "提交反馈" }));
   await submitContentFeedback(within(await screen.findByRole("dialog", { name: "提交反馈" })));
 
-  expect(await screen.findByRole("dialog", { name: "反馈已提交" })).toBeTruthy();
+  await screen.findByText("反馈已提交");
+  const receipt = screen.getByRole("dialog", { name: "反馈已提交" });
+  expect(receipt).toBeTruthy();
   expect(reports.submitReport).toHaveBeenCalledWith(expect.objectContaining({
     reason: "illegal", description: generalFeedback.description, target: { kind: "general" },
   }));
-  fireEvent.click(screen.getByRole("button", { name: "查看进度" }));
+  fireEvent.click(within(receipt).getByRole("button", { name: "查看进度" }));
   await waitFor(() => expect(reports.getMyReport).toHaveBeenCalledWith(generalFeedback.public_code));
   expect(await screen.findByText("已核查并处理")).toBeTruthy();
 });

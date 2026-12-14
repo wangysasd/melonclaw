@@ -1,12 +1,11 @@
-"""只注入根 Agent 的用户提问工具中间件。"""
-
-from __future__ import annotations
-
+"""用户问题协议常量和客户端能力协商。"""
 from collections.abc import Iterable
 
-from langchain.agents.middleware.types import AgentMiddleware
-
-from melonclaw.tool.user_input import USER_INPUT_TOOL_NAME, ask_user
+USER_INPUT_TOOL_NAME = "ask_user"
+USER_INPUT_KIND = "user_question"
+# 问题卡片只有一种形状：一张卡片就是一组问题，单题是长度为一的那一组。
+# 早期还有过顶层单字段的 v1 卡片，已经没有代码会再生成它。
+USER_INPUT_SCHEMA_VERSION = 2
 
 # 客户端能力协商：只有声明该能力的客户端才会拿到 ask_user。旧客户端不认识
 # user_input_required 事件，拿到提问工具只会渲染出一张空卡片，用户不知道
@@ -39,19 +38,3 @@ def normalize_capabilities(capabilities: object) -> tuple[str, ...]:
     if not supports_user_input(capabilities):
         return ()
     return (USER_INPUT_CAPABILITY,)
-
-
-class UserInputMiddleware(AgentMiddleware):
-    """把 ask_user 作为主 Agent 工具注入，默认 general-purpose 子 Agent 不继承。"""
-
-    tools = (ask_user,)
-
-
-__all__ = [
-    "USER_INPUT_CAPABILITY",
-    "USER_INPUT_RECOVERY_REQUIRED",
-    "USER_INPUT_TOOL_NAME",
-    "UserInputMiddleware",
-    "normalize_capabilities",
-    "supports_user_input",
-]

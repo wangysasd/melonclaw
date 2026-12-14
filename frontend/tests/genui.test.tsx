@@ -192,7 +192,7 @@ it("filters Chart and DataTable via generic dataset, keeps local exploration ena
 });
 
 it("handles assistantUiSpec, anchor splitting with inline backticks, streaming truncation, and history reconciliation", () => {
-  const initialMsg = { id: "sales", role: "assistant", status: "streaming", assistantSteps: [], uiSpecs: [] } as unknown as ChatMessage;
+  const initialMsg = { id: "sales", role: "assistant", status: "streaming", steps: [], uiSpecs: [] } as unknown as ChatMessage;
   let state = reducer({ ...INITIAL_CHAT_STATE, conversationId: "test", messages: [initialMsg] }, {
     type: "assistantUiSpec", messageId: "sales", uiSpec: dashboardCard,
   });

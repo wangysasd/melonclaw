@@ -16,6 +16,7 @@ from melonclaw.database.schema import (
     chat_message_attachments,
     chat_messages,
 )
+from melonclaw.repository.accounts import business_write
 from melonclaw.repository.errors import (
     AttachmentError,
     AttachmentInUseError,
@@ -26,6 +27,7 @@ from melonclaw.repository.errors import (
 )
 from melonclaw.repository.mappers import _as_iso, _conversation_title, _message_dict, _now
 from melonclaw.repository.models import PreparedMessagePair
+from melonclaw.repository.projects import lock_active_project
 
 
 def _attachment_dict(row: Any) -> dict[str, Any]:
@@ -123,7 +125,7 @@ class AttachmentRepositoryMixin:
     ) -> dict[str, Any]:
         timestamp = _now()
         parse_status = "not_required" if kind in {"image", "archive"} else "pending"
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             await self._lock_attachment_scope(
                 connection, project_id, owner_conversation_id
             )
@@ -308,7 +310,7 @@ class AttachmentRepositoryMixin:
         return [dict(row) for row in rows]
 
     async def interrupt_attachment_parses(self, attachment_ids: Sequence[UUID]) -> None:
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             await connection.execute(
                 update(chat_attachments).where(
                     chat_attachments.c.id.in_(attachment_ids),
@@ -347,7 +349,7 @@ class AttachmentRepositoryMixin:
         attachment_id: UUID,
         user_id: str,
     ) -> dict[str, Any]:
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             result = await connection.execute(
                 select(chat_attachments)
                 .where(
@@ -389,7 +391,7 @@ class AttachmentRepositoryMixin:
         """重置已失败的本地解析，由原后台队列领取。"""
 
         now = _now()
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             row = (
                 await connection.execute(
                     select(chat_attachments)
@@ -430,7 +432,7 @@ class AttachmentRepositoryMixin:
         return _attachment_dict(row) if row else None
 
     async def mark_storage_purged(self, attachment_id: UUID) -> None:
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             await connection.execute(
                 update(chat_attachments)
                 .where(chat_attachments.c.id == attachment_id)
@@ -444,7 +446,7 @@ class AttachmentRepositoryMixin:
         relation_exists = select(chat_message_attachments.c.attachment_id).where(
             chat_message_attachments.c.attachment_id == chat_attachments.c.id
         )
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             result = await connection.execute(
                 select(chat_attachments)
                 .where(
@@ -481,7 +483,7 @@ class AttachmentRepositoryMixin:
         on_request: bool = False,
     ) -> dict[str, Any] | None:
         now = _now()
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             result = await connection.execute(
                 select(chat_attachments)
                 .where(chat_attachments.c.id == attachment_id)
@@ -497,7 +499,7 @@ class AttachmentRepositoryMixin:
             eligible = row["parse_status"] == "pending" or (
                 row["parse_status"] == "processing"
                 and row["parse_lease_expires_at"] is not None
-                and row["parse_lease_expires_at"] < now
+                and row["parse_lease_expires_at"] <= now
             )
             retry = on_request and (
                 row["parse_status"] == "failed"
@@ -547,7 +549,7 @@ class AttachmentRepositoryMixin:
         workspace_max_bytes: int,
         publish_derived: Callable[[], Any],
     ) -> bool:
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             await self._lock_attachment_scope(connection, project_id, owner_conversation_id)
             result = await connection.execute(
                 select(chat_attachments)
@@ -613,13 +615,15 @@ class AttachmentRepositoryMixin:
         worker_id: str,
         error_code: str,
     ) -> None:
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             await connection.execute(
                 update(chat_attachments)
                 .where(
                     and_(
                         chat_attachments.c.id == attachment_id,
+                        chat_attachments.c.parse_lease_expires_at > func.clock_timestamp(),
                         chat_attachments.c.parse_worker_id == worker_id,
+                        chat_attachments.c.status.in_(["staged", "attached"]),
                         chat_attachments.c.parse_status == "processing",
                     )
                 )
@@ -641,7 +645,7 @@ class AttachmentRepositoryMixin:
     ) -> bool:
         """在长解析期间续租；失去 claim 的 worker 不再延长旧租约。"""
 
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             result = await connection.execute(
                 update(chat_attachments)
                 .where(
@@ -649,6 +653,7 @@ class AttachmentRepositoryMixin:
                         chat_attachments.c.id == attachment_id,
                         chat_attachments.c.status.in_(["staged", "attached"]),
                         chat_attachments.c.parse_status == "processing",
+                        chat_attachments.c.parse_lease_expires_at > func.clock_timestamp(),
                         chat_attachments.c.parse_worker_id == worker_id,
                     )
                 )
@@ -677,6 +682,7 @@ class AttachmentRepositoryMixin:
         max_total_bytes: int,
         user_display_metadata: dict[str, Any] | None = None,
         task_context: dict[str, Any] | None = None,
+        resource_drafts: tuple | None = None,
     ) -> PreparedMessagePair:
         if len(attachment_ids) > max_attachment_count:
             raise AttachmentStateError("单条消息附件数量超过限制。", "attachment_count_exceeded")
@@ -686,7 +692,9 @@ class AttachmentRepositoryMixin:
         user_message_id = uuid4()
         assistant_message_id = uuid4()
         sorted_ids = sorted(attachment_ids, key=str)
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
+            if project_id is not None:
+                await lock_active_project(connection, project_id, user_id)
             if task_context:
                 from melonclaw.repository.tasks import task_lock
                 await task_lock(connection)
@@ -797,7 +805,7 @@ class AttachmentRepositoryMixin:
                         "role": "assistant",
                         "content": "",
                         "status": "pending",
-                        "assistant_steps": [],
+                        "execution_snapshot": {},
                         "ui_specs": [],
                         "execution_duration_ms": None,
                         "display_metadata": {},
@@ -814,6 +822,18 @@ class AttachmentRepositoryMixin:
             message_rows = {
                 UUID(str(row["id"])): row for row in inserted.mappings().all()
             }
+            if resource_drafts:
+                from melonclaw.repository.resource_binding import binding_for, verify_binding
+                context, environment, mcp = resource_drafts
+                if context.user_id != user_id:
+                    raise ValueError("资源用户不匹配。")
+                binding = binding_for(context, conversation_id, project_id, request_id, user_message_id)
+                scope = "global" if context.tenant_role in {"admin", "owner"} else "user"
+                await verify_binding(connection, binding, scope)
+                if environment:
+                    await self._stage_environment(connection, binding, *environment)
+                if mcp:
+                    await self._stage_mcp_drafts(connection, binding, mcp)
             if task_context:
                 from melonclaw.repository.task_chat import bind_context
                 await bind_context(connection, user_id, task_context)

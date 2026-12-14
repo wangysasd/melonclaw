@@ -16,10 +16,10 @@ class _RecordingConnection:
         self._statements = statements
         self._params = params
 
-    async def execute(self, statement):
+    async def execute(self, statement, rows=None):
         self._statements.append(str(statement))
         self._params.append(dict(statement.compile().params))
-        return SimpleNamespace(rowcount=2)
+        return [("c1", "a1", "r1"), ("c2", "a2", "r2")] if rows is None else None
 
 
 class _RecordingTransaction:
@@ -50,13 +50,14 @@ def test_converge_only_touches_pending_assistant_messages():
     count = asyncio.run(mixin.converge_stale_pending_messages())
 
     assert count == 2
-    (sql,) = statements
+    sql, marker = statements
+    assert "INSERT INTO conversation_pending_interactions" in marker
     assert "UPDATE chat_messages" in sql
     # 只收敛 pending：等待审批/用户输入的 interrupted 轮次必须原样保留。
     assert "chat_messages.status" in sql
     assert "interrupted" not in sql
     assert "chat_messages.role" in sql
-    (bound,) = params
+    bound = params[0]
     assert bound["status"] == "failed"
     assert bound["error_code"] == "stale_pending"
     assert bound["role_1"] == "assistant"

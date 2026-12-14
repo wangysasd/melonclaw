@@ -7,7 +7,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from melonclaw.core.model_catalog import DEFAULT_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW
+from melonclaw.core.model_catalog import DEFAULT_CONTEXT_WINDOW, MAX_CONTEXT_WINDOW, MODEL_KEY_RE
 from melonclaw.services.genui_actions import UIActionSubmission
 
 # 传输层护栏，防止超大 JSON 体进入业务层；附件实际业务上限来自
@@ -51,7 +51,7 @@ class MessageRequest(BaseModel):
     user_id: str = Field(min_length=1, max_length=64)
     request_id: UUID
     content: str = Field(default="", max_length=12000)
-    model_id: str | None = Field(default=None, min_length=1, max_length=160)
+    model_id: str | None = Field(default=None, pattern=MODEL_KEY_RE.pattern)
     skill_id: str | None = Field(default=None, min_length=1, max_length=120)
     attachment_ids: list[UUID] = Field(
         default_factory=list, max_length=MAX_ATTACHMENT_IDS_PER_MESSAGE
@@ -176,18 +176,15 @@ class ModelConfigCreateRequest(BaseModel):
     scope: Literal["global", "user"]
     display_name: str = Field(min_length=1, max_length=120)
     model_name: str = Field(min_length=1, max_length=160)
-    purpose: Literal["chat", "embedding", "document_parser"] = "chat"
+    purpose: Literal["chat"] = "chat"
     context_window: int | None = Field(default=None, strict=True, gt=0, le=MAX_CONTEXT_WINDOW)
     enabled: bool = True
     supports_image_input: bool | None = Field(default=None, strict=True)
 
     @model_validator(mode="after")
     def purpose_fields(self):
-        if self.purpose in {"chat"}:
-            if self.context_window is None:
-                self.context_window = DEFAULT_CONTEXT_WINDOW
-        elif self.scope != "global" or self.context_window is not None:
-            raise ValueError("知识库用途仅允许 global 且无聊天上下文窗口。")
+        if self.context_window is None:
+            self.context_window = DEFAULT_CONTEXT_WINDOW
         return self
 
 

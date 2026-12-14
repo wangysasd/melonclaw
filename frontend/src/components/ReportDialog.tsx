@@ -1,3 +1,4 @@
+import { modalDismissal } from "./modalDismissal";
 import { Button, Modal } from "antd";
 import { useState } from "react";
 import { submitReport, type ReportSubmitResult } from "../api/reports";
@@ -34,8 +35,7 @@ export function ReportDialog({ onClose, onSubmitted, onViewProgress }: {
       <Button key="progress" type="primary" onClick={() => onViewProgress(saved.public_code)}>查看进度</Button>,
       <Button key="close" onClick={onClose}>关闭</Button>,
     ] : null}
-    mask={{ closable: !submitting }}
-    keyboard={!submitting}
+    {...modalDismissal(submitting)}
   >
     {saved ? <div role="status">
       <p>工单编号：<strong>{saved.public_code}</strong></p>

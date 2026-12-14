@@ -64,7 +64,7 @@ bash ops/setup-pgvector.sh --check
 bash ops/setup-pgvector.sh --apply
 ```
 
-确认目标库已启用扩展后，安装内置技能并初始化空库。
+确认目标库的检查输出显示扩展已启用且 vector(1024) 可用后，安装内置技能并初始化空库。
 
 ```bash
 uv run melonclaw-resources --service-stopped install-builtins --source .data/skills/shared
@@ -83,6 +83,8 @@ scripts/start.sh
 
 > 默认使用 `dev` 模式，允许切换身份。Shell 可操作宿主机，请仅在可信的本地环境中使用。对外部署请先阅读 [Linux 部署说明](docs/deployment.md)，仅运行单个 Web 进程。
 
+登录页和工作台统一使用 MelonClaw，旧的 `brand` 开关不再生效。查看协议或隐私说明后，当前标签页可恢复账号、手机号与短信倒计时，密码和验证码需要重新填写。只有开发模式提供切换用户的目录，普通登录无需加载其他用户。管理用户和租户须使用系统租户的管理员身份。
+
 ### 6. 配置模型并完成第一次对话
 
 1. 用初始账号 `admin` 和密码 `admin` 登录，点击左下角头像，在「账号设置」中修改密码。
@@ -90,6 +92,8 @@ scripts/start.sh
 3. 新建对话，选择刚添加的模型，发送「请用三句话介绍你能做什么」。收到回复就表示基础聊天已可用。
 
 ## 可选配置
+
+每个 Agent 的已授权业务工具不超过 16 个时直接可用。超过时，Agent 可以通过 `find_tools` 按需加载。设置 `MELONCLAW_TOOL_POOL_SIZE` 后重启 Web 即可调整阈值。基础和管理工具按角色常驻，选库和读取 Skill 还能显示额外的已授权工具。详情见[工具池配置](docs/configuration.md#工具池)。
 
 | 想使用的功能 | 从哪里开始 |
 | --- | --- |
@@ -100,9 +104,9 @@ scripts/start.sh
 
 ## 更新项目
 
-等待活动任务结束，停止服务，备份 PostgreSQL、数据目录（默认 `~/.melonclaw/data`）、工作区（默认 `~/.melonclaw/workspaces`）和 `.env`。备份可能包含凭据，请妥善保管。
+已有库默认保留历史。先按[切换手册](docs/database-cutover.md)排空聊天、审批、问题、任务及资料处理，等未结草稿窗口结束。停止服务，同一停写点备份并试恢复数据库、数据目录、工作区、配置及旧版本。确认 pgvector 和历史嵌入来源后，按[部署说明](docs/deployment.md#升级回滚与备份)更新依赖和前端，执行 `uv run melonclaw-db-update`。已有库禁止执行 db-init。
 
-按[升级与备份说明](docs/deployment.md#升级回滚与备份)更新代码和依赖，确认目标库已[启用 pgvector](ops/PGVECTOR.md)，再运行 `uv run melonclaw-db-update` 并重启。已有库不要执行 `melonclaw-db-init`。
+本版同时切换模型键、待交互投影和执行快照。前后端一起更新，刷新旧标签，不跨版本重发旧队列。自建客户端应原样提交模型列表的键，按[执行契约](docs/design-docs/execution-projection.md)处理增量、恢复和重放。若启动后有对账告警，请在开放写入前检查原模型、权限和资源。
 
 ## 常见问题
 

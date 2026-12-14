@@ -11,8 +11,8 @@ interface Draft {
   url: string; command: string; args: string; apiKey: string;
   headers: CredentialRow[]; env: CredentialRow[]; allowlist: string[]; allowMode: "all" | "selected";
 }
-function initialDraft(server?: McpServer, fixedSlug?: string): Draft {
-  return { name: server?.display_name ?? "", slug: server?.slug ?? fixedSlug ?? "", description: server?.description ?? "",
+function initialDraft(server?: McpServer): Draft {
+  return { name: server?.display_name ?? "", slug: server?.slug ?? "", description: server?.description ?? "",
     transport: server?.transport ?? "http", url: server?.url ?? "", command: server?.command ?? "", args: (server?.args ?? []).join("\n"), apiKey: "",
     headers: (server?.headers_keys ?? []).map(key => ({ key, value: "", saved: true, removed: false })),
     env: (server?.env_keys ?? []).map(key => ({ key, value: "", saved: true, removed: false })),
@@ -64,11 +64,11 @@ function importedRows(rows: CredentialRow[], values: Record<string, string>, hea
   return saved;
 }
 
-export function McpEditor({ userId, isAdmin, existing, fixedSlug, onClose, onSaved }: {
-  userId: string; isAdmin: boolean; existing?: McpServer; fixedSlug?: string; onClose: () => void; onSaved: () => void;
+export function McpEditor({ userId, isAdmin, existing, onClose, onSaved }: {
+  userId: string; isAdmin: boolean; existing?: McpServer; onClose: () => void; onSaved: () => void;
 }) {
   const { modal, message } = App.useApp();
-  const [initial] = useState(() => initialDraft(existing, fixedSlug));
+  const [initial] = useState(() => initialDraft(existing));
   const [draft, setDraft] = useState(initial);
   const [json, setJson] = useState("");
   const [importOpen, setImportOpen] = useState<string[]>([]);
@@ -115,7 +115,7 @@ export function McpEditor({ userId, isAdmin, existing, fixedSlug, onClose, onSav
       if ((JSON.stringify(draft) !== JSON.stringify(initial) || existing) && !await confirm("替换表单连接配置？", "将填入新连接。未提供的已保存凭据保留；类型改变时不适用的凭据将清除。")) return;
       if (!alive.current || current !== revision.current) return;
       change({ ...draft, name: parsed.name || draft.name,
-        slug: existing || fixedSlug ? draft.slug : /^[a-z0-9][a-z0-9_-]{0,63}$/.test(parsed.name) ? parsed.name : draft.slug,
+        slug: existing ? draft.slug : /^[a-z0-9][a-z0-9_-]{0,63}$/.test(parsed.name) ? parsed.name : draft.slug,
         transport: parsed.transport, url: parsed.url, command: parsed.command, args: parsed.args.join("\n"), apiKey: "",
         headers: parsed.transport === "stdio" ? [] : importedRows(draft.headers, parsed.headers, true),
         env: parsed.transport === "stdio" ? importedRows(draft.env, parsed.env) : [] });
@@ -178,7 +178,6 @@ export function McpEditor({ userId, isAdmin, existing, fixedSlug, onClose, onSav
       </div>
     }>
     <p className="resource-hint">{isAdmin ? "保存到系统共享，需全员启用后开放。" : "保存到我的服务，添加后仅自己可用。"} 支持 HTTP、SSE{isAdmin ? "、stdio" : ""}。</p>
-    {fixedSlug && <Alert type="warning" showIcon message="保存后同名全局配置将不再使用，请添加个人服务或恢复全局；其他用户不受影响。" />}
     <Collapse activeKey={importOpen} onChange={keys => setImportOpen(typeof keys === "string" ? [keys] : keys)} items={[{ key: "json", label: "从 JSON 导入", children: <>
       <Input.TextArea aria-label="MCP JSON" rows={6} value={json} placeholder={'粘贴 MCP JSON，点击解析后填入下方表单'}
         onChange={e => { setJson(e.target.value); setChoices([]); setSelected(undefined); }} />
@@ -191,7 +190,7 @@ export function McpEditor({ userId, isAdmin, existing, fixedSlug, onClose, onSav
     </> }]} />
     <div className="mcp-fields">
       <label className="mcp-field-half">名称<Input value={draft.name} maxLength={128} onChange={e => update("name", e.target.value)} /></label>
-      <label className="mcp-field-half">服务标识<Input value={draft.slug} disabled={!!existing || !!fixedSlug} placeholder="my-mcp-server" onChange={e => update("slug", e.target.value)} /></label>
+      <label className="mcp-field-half">服务标识<Input value={draft.slug} disabled={!!existing} placeholder="my-mcp-server" onChange={e => update("slug", e.target.value)} /></label>
       <label className="mcp-field-wide">用途说明<Input value={draft.description} onChange={e => update("description", e.target.value)} /></label>
       <label className="mcp-field-transport">连接类型<Select value={draft.transport || undefined} placeholder="请选择连接类型" onChange={async value => {
         if ((draft.env.length || draft.headers.length || draft.apiKey) && (draft.transport === "stdio" || value === "stdio") && !await confirm("切换连接类型？", "不适用的请求头或环境变量将被清除。")) return;

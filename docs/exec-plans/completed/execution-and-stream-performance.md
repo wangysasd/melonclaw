@@ -37,4 +37,4 @@
 
 ## 风险与依赖
 
-`scripts/check.sh` 与前端生产构建通过。当前 PostgreSQL 的回滚事务已核对无附件和单附件消息对；外部模型和真实并发负载未运行，连接池吞吐仍需量测。稳定设计说明见 `../../design-docs/execution-stream-performance.md`。
+`scripts/check.sh` 与前端生产构建通过。当前 PostgreSQL 的回滚事务已核对无附件和单附件消息对；外部模型和真实并发负载未运行，连接池吞吐仍需量测。稳定设计说明见 `../../design-docs/environment-and-preparation.md`。

@@ -86,8 +86,6 @@ export const tokens = {
   "button-active-surface": "linear-gradient(145deg, #deedff, #c5ddf8)",
   "button-transition-duration": "120ms",
   "glass-action-shadow": "0 1px 2px rgba(45, 87, 136, 0.10), 0 2px 5px rgba(45, 87, 136, 0.06)",
-  "icon-glass-nav": "32px",
-  "icon-glass-feature": "40px",
   "disabled-bg": "#f1f1f3",
   "shadow-modal": "0 12px 40px rgba(0, 0, 0, 0.14)",
   "line-height-base": "22px",

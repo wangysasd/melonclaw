@@ -9,7 +9,7 @@ import pytest
 from sqlalchemy import delete, insert, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from melonclaw.database.connection import normalize_async_database_url
+from melonclaw.core.database_url import normalize_async_database_url
 from melonclaw.database.schema import (
     chat_messages,
     conversation_artifacts,

@@ -9,6 +9,8 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 from time import monotonic
 
+from melonclaw.services.mcp_flights import DiscoveryFlights
+
 
 class McpDiscoveryBusyError(Exception):
     """排队期限已到，尚未进行连接。"""
@@ -34,7 +36,7 @@ class McpDiscoveryCoordinator:
         self._active = 0
         self._sequence = 0
         self._queue = []
-        self._pending = {}
+        self._pending = DiscoveryFlights()
         self._cache = OrderedDict()
 
     @asynccontextmanager
@@ -79,7 +81,7 @@ class McpDiscoveryCoordinator:
                 "tool_details": [],
                 "message": "检测繁忙，请稍后重试。",
             }
-        if key is not None and result["ok"]:
+        if key is not None and result["ok"] and self._pending.get(key) is entry:
             self._cache[key] = (monotonic() + self.cache_ttl, deepcopy(result))
             self._cache.move_to_end(key)
             while len(self._cache) > self.cache_size:
@@ -93,14 +95,14 @@ class McpDiscoveryCoordinator:
                 return deepcopy(cached[1])
             self._cache.pop(key, None)
         if key is not None and refresh:
+            self._pending.pop(key, None)
             self._cache.pop(key, None)
         pending_key = key if key is not None else object()
         entry = self._pending.get(pending_key)
         if entry is None:
             # The task starts after this synchronous section publishes the entry.
             entry = _Discovery(background=background)
-            entry.task = asyncio.create_task(self._run(entry, probe, key))
-            self._pending[pending_key] = entry
+            self._pending.start(pending_key, entry, self._run(entry, probe, key))
         entry.users += 1
         try:
             if not background:
@@ -111,17 +113,8 @@ class McpDiscoveryCoordinator:
                     self._condition.notify_all()
             return deepcopy(await asyncio.shield(entry.task))
         finally:
-            entry.users -= 1
-            if entry.users == 0:
-                self._pending.pop(pending_key, None)
-                if not entry.task.done():
-                    entry.task.cancel()
-                await asyncio.gather(entry.task, return_exceptions=True)
+            await self._pending.release(pending_key, entry)
 
     async def close(self):
-        tasks = [entry.task for entry in self._pending.values()]
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        self._pending.clear()
+        await self._pending.close()
         self._cache.clear()

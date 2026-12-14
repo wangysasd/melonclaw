@@ -10,7 +10,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
-from melonclaw.core.agent import AgentContext
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.genui_catalog import GenUIMessageBudget
 from melonclaw.output.content import answer_text
 from melonclaw.output.ui_specs import fallback_content_for_ui_only
@@ -20,6 +20,23 @@ if TYPE_CHECKING:  # pragma: no cover - 仅类型提示，避免与 execution �
     from melonclaw.services.execution import PreparedExecution
 
 logger = logging.getLogger(__name__)
+
+
+def replay_event(message: dict[str, Any], request_id: str) -> dict[str, Any]:
+    """幂等请求直接回送已保存的快照，避免从合并文本反推流式顺序。"""
+    from melonclaw.services.result_index import message_result_refs
+
+    result = {
+        "message_id": message["id"],
+        "request_id": request_id,
+        "execution_snapshot": message["execution_snapshot"],
+        "ui_specs": message["ui_specs"],
+        "execution_duration_ms": message.get("execution_duration_ms"),
+        "replayed": True,
+    }
+    if message["status"] == "completed":
+        return {**result, "type": "completed", "content": message["content"], "artifacts": message_result_refs(message)}
+    return {**result, "type": "message_status", "status": message["status"], "error_code": message.get("error_code")}
 
 
 async def mark_interaction_recovery_required(
@@ -40,7 +57,6 @@ async def mark_interaction_recovery_required(
         logger.warning(
             "标记用户问题为待恢复失败：interaction_id=%s",
             interaction_id,
-            exc_info=True,
         )
 
 
@@ -51,13 +67,12 @@ async def mark_execution_status(
     expected_status: str | tuple[str, ...],
     status: str,
     error_code: str,
-    display_metadata: list[dict[str, Any]],
-    assistant_steps: list[dict[str, Any]] | None = None,
+    execution_snapshot: dict[str, Any] | None = None,
     ui_specs: list[dict[str, Any]] | None = None,
     content: str | None = None,
     execution_duration_ms: int | None = None,
-    timings: dict[str, Any] | None = None,
-) -> None:
+    reconcile: bool = False,
+) -> dict[str, Any] | None:
     """写入助手的最终状态；写不进去不抛错，保留原始异常给上层。"""
 
     if storage is None:
@@ -65,27 +80,43 @@ async def mark_execution_status(
     try:
         values: dict[str, Any] = {
             "status": status,
-            "display_metadata": {"events": display_metadata} if display_metadata else {},
+            "display_metadata": {},
             "error_code": error_code,
         }
-        if assistant_steps is not None:
-            values["assistant_steps"] = assistant_steps
+        if reconcile:
+            values["reconcile"] = True
+        if execution_snapshot is not None:
+            values["execution_snapshot"] = execution_snapshot
         if ui_specs is not None:
             values["ui_specs"] = ui_specs
         if content is not None:
             values["content"] = content
         if execution_duration_ms is not None:
             values["execution_duration_ms"] = execution_duration_ms
-        if timings is not None:
-            values["display_metadata"]["timings"] = timings
-        await storage.update_assistant(
+        return await storage.update_assistant(
             execution.conversation_id,
             execution.assistant_message_id,
             **values,
             expected_status=expected_status,
         )
     except Exception:  # noqa: BLE001 - 不覆盖原始 Agent/取消错误
+        logger.warning("助手状态未保存，消息 %s", execution.assistant_message_id)
+
+
+async def close_prepared(storage, execution):
+    """响应头发送失败或第一帧前取消，生成器尚未接管清理。"""
+    if execution.released or execution.lock_connection is None:
         return
+    try:
+        if execution.user_interaction_id:
+            await mark_interaction_recovery_required(storage, execution.conversation_id, execution.user_interaction_id)
+        if not execution.resuming or execution.user_interaction_id:
+            await mark_execution_status(
+                storage, execution, expected_status="interrupted" if execution.resuming else "pending",
+                status="cancelled", error_code="cancelled", execution_snapshot=execution.execution_snapshot,
+            )
+    finally:
+        await release_execution(storage, execution)
 
 
 async def release_execution(
@@ -123,7 +154,7 @@ async def build_execution_genui_budget(
             messages = values.get("messages") or ()
             budget.hydrate_attempts_from_messages(messages, str(execution.user_message_id))
         except Exception:  # noqa: BLE001 - 恢复尝试计数失败时保守沿用当前步
-            logger.warning("重建 GenUI 尝试计数失败", exc_info=True)
+            logger.warning("重建 GenUI 尝试计数失败")
     return budget
 
 
@@ -197,7 +228,7 @@ async def commit_interrupted_snapshot(
     storage: BusinessRepository,
     execution: "PreparedExecution",
     *,
-    assistant_steps: list[dict[str, Any]],
+    execution_snapshot: dict[str, Any],
     ui_specs: list[dict[str, Any]],
     execution_duration_ms: int,
     display_metadata: dict[str, Any],
@@ -209,7 +240,7 @@ async def commit_interrupted_snapshot(
         execution.conversation_id,
         execution.assistant_message_id,
         status="interrupted",
-        assistant_steps=assistant_steps,
+        execution_snapshot=execution_snapshot,
         ui_specs=ui_specs,
         execution_duration_ms=execution_duration_ms,
         display_metadata=display_metadata,

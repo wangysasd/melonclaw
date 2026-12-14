@@ -4,16 +4,15 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import delete, insert, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
-from melonclaw.database.schema import chat_conversations as conversations
 from melonclaw.database.schema import mcp_install_drafts as drafts
 from melonclaw.database.schema import mcp_servers as servers
 from melonclaw.database.schema import mcp_user_preferences as preferences
-from melonclaw.database.schema import tenants, users
+from melonclaw.repository.accounts import business_write
 from melonclaw.repository.mappers import _now
 from melonclaw.repository.mcp import McpConflictError
+from melonclaw.repository.resource_binding import checked_binding, seal_payload, verify_binding
 from melonclaw.repository.resource_versions import resource_change
 
 MCP_CONFIG_FIELDS = (
@@ -26,18 +25,24 @@ MCP_UPDATE_FIELDS = tuple(key for key in MCP_CONFIG_FIELDS if key not in {
 
 
 class McpInstallRepositoryMixin:
-    async def stage_mcp_drafts(self, user_id, conversation_id, items):
-        if not items:
-            return
+    async def _stage_mcp_drafts(self, connection, binding, items):
         now = _now()
-        async with self.engine.begin() as connection:
-            # 只清理已过期草稿，凭据不无限期保留。
-            await connection.execute(delete(drafts).where(drafts.c.expires_at <= now))
-            for item in items:
-                await connection.execute(pg_insert(drafts).values(
-                    id=UUID(item["id"]), user_id=user_id, conversation_id=UUID(str(conversation_id)),
-                    payload=item["payload"], created_at=now, expires_at=now + timedelta(hours=24),
-                ).on_conflict_do_nothing(index_elements=[drafts.c.id]))
+        await connection.execute(insert(drafts), [
+            dict(id=UUID(item["id"]), user_id=binding["user_id"], binding=seal_payload(binding, item["payload"]),
+                 conversation_id=UUID(binding["conversation_id"]), payload=item["payload"],
+                 created_at=now, expires_at=now + timedelta(hours=24)) for item in items
+        ])
+
+    async def cleanup_mcp_drafts(self):
+        async with business_write(self) as conn:
+            await conn.execute(delete(drafts).where(drafts.c.expires_at <= _now()))
+
+    async def reject_mcp_install(self, identifier, user_id, conversation_id):
+        async with business_write(self) as conn:
+            await conn.execute(delete(drafts).where(
+                drafts.c.id == UUID(identifier), drafts.c.user_id == user_id,
+                drafts.c.conversation_id == UUID(str(conversation_id)),
+                drafts.c.installation.is_not(None), drafts.c.installed_id.is_(None)))
 
     async def get_mcp_install_draft(self, identifier, user_id, conversation_id):
         async with self.engine.connect() as connection:
@@ -45,12 +50,23 @@ class McpInstallRepositoryMixin:
                 drafts.c.id == UUID(identifier), drafts.c.user_id == user_id,
                 drafts.c.conversation_id == UUID(str(conversation_id)), drafts.c.expires_at > _now(),
             ))).mappings().first()
-            return dict(row) if row else None
+            if not row or row["installed_id"]:
+                return dict(row) if row else None
+            return {**row, "binding": checked_binding(row["binding"], row["payload"], McpConflictError)}
 
     async def prepare_mcp_install_draft(self, source, installation, payload):
         now = _now()
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
+            binding = payload.pop("binding")
+            payload["source_id"] = str(source["id"])
+            await verify_binding(connection, binding, installation["scope"], McpConflictError)
+            current = (await connection.execute(select(drafts).where(
+                drafts.c.id == source["id"], drafts.c.expires_at > _now(), drafts.c.installation.is_(None)
+            ).with_for_update())).mappings().one_or_none()
+            if not current or current["payload"] != source["payload"] or current["binding"] != seal_payload(source["binding"], source["payload"]):
+                raise McpConflictError("配置草稿已失效。")
             await connection.execute(insert(drafts).values(
+                binding=seal_payload(binding, payload),
                 id=UUID(installation["draft_id"]), user_id=source["user_id"],
                 conversation_id=source["conversation_id"], payload=payload,
                 installation=installation, created_at=now, expires_at=source["expires_at"],
@@ -59,21 +75,25 @@ class McpInstallRepositoryMixin:
     async def record_mcp_install_test(self, identifier, user_id, conversation_id, installation, state):
         if state not in {"verified", "failed"}:
             raise McpConflictError("测试状态无效。")
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             draft = (await connection.execute(select(drafts).where(
                 drafts.c.id == UUID(identifier), drafts.c.user_id == user_id,
                 drafts.c.conversation_id == UUID(str(conversation_id)), drafts.c.expires_at > _now(),
             ).with_for_update())).mappings().first()
             if draft is None or draft["installed_id"] or draft["installation"] != installation:
                 raise McpConflictError("测试清单已提交或失效，请重新准备。")
+            binding = checked_binding(draft["binding"], draft["payload"], McpConflictError)
+            await verify_binding(connection, binding, installation["scope"], McpConflictError)
+            payload = {**draft["payload"], "connection_status": state}
             await connection.execute(update(drafts).where(drafts.c.id == draft["id"]).values(
-                payload={**draft["payload"], "connection_status": state},
+                payload=payload, binding=seal_payload(binding, payload),
             ))
 
-    @resource_change(payload="row")
-    async def commit_mcp_install(self, identifier, user_id, conversation_id, installation, row):
+    @resource_change
+    async def commit_mcp_install(self, impact, identifier, user_id, conversation_id, installation, row):
+        impact.row(row)
         try:
-            async with self.engine.begin() as connection:
+            async with business_write(self) as connection:
                 draft = (await connection.execute(select(drafts).where(
                     drafts.c.id == UUID(identifier), drafts.c.user_id == user_id,
                     drafts.c.conversation_id == UUID(str(conversation_id)),
@@ -89,17 +109,14 @@ class McpInstallRepositoryMixin:
                         or row["slug"] != installation["name"]
                         or row["owner_user_id"] != (user_id if row["scope"] == "user" else None)):
                     raise McpConflictError("配置与审批快照不一致。")
-                conversation = (await connection.execute(select(conversations).where(
-                    conversations.c.id == UUID(str(conversation_id)), conversations.c.user_id == user_id,
-                ).with_for_update())).mappings().first()
-                if conversation is None or str(conversation["project_id"] or "") != payload["project_id"]:
-                    raise McpConflictError("会话归属已变化，请重新准备。")
-                identity = (await connection.execute(select(users.c.tenant_id, users.c.tenant_role).join(
-                    tenants, tenants.c.tenant_id == users.c.tenant_id,
-                ).where(users.c.user_id == user_id, users.c.tenant_status == "active", tenants.c.enabled.is_(True)))).mappings().first()
-                scope = "global" if identity and identity["tenant_role"] in {"admin", "owner"} else "user"
-                if identity is None or identity["tenant_id"] != payload["tenant_id"] or scope != row["scope"]:
-                    raise McpConflictError("身份或权限已变化，请重新准备。")
+                binding = checked_binding(draft["binding"], payload, McpConflictError)
+                await verify_binding(connection, binding, row["scope"], McpConflictError)
+                source = await connection.scalar(select(drafts.c.id).where(
+                    drafts.c.id == UUID(payload["source_id"]), drafts.c.installation.is_(None),
+                    drafts.c.user_id == user_id, drafts.c.conversation_id == draft["conversation_id"],
+                    drafts.c.expires_at > _now()).with_for_update(read=True))
+                if not source:
+                    raise McpConflictError("原始配置已失效。")
                 now = _now()
                 if installation["target_id"]:
                     target = (await connection.execute(select(servers).where(
@@ -135,7 +152,7 @@ class McpInstallRepositoryMixin:
                 result = {"status": status, "id": str(identifier), "scope": row["scope"],
                           "enabled": row["enabled"], "version": version, "connection_status": state, "message": message}
                 await connection.execute(update(drafts).where(drafts.c.id == draft["id"]).values(
-                    installed_id=identifier, payload={"result": result},
+                    installed_id=identifier, binding=binding, payload={"result": result},
                 ))
                 return result
         except IntegrityError as exc:

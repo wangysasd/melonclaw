@@ -6,7 +6,29 @@ import asyncio
 from melonclaw.core.auth_token import issue_token, token_subject
 from melonclaw.core.config import load_settings
 from melonclaw.core.passwords import hash_password, verify_password
-from melonclaw.core.tenants import DEFAULT_TENANT_ID
+from melonclaw.core.tenants import DEFAULT_TENANT_ID, is_system_admin
+from melonclaw.services.environment import environment_scope
+from melonclaw.services.mcp_management import ADMIN_ROLES as MCP_ADMIN_ROLES
+from melonclaw.services.resource_service import ADMIN_ROLES as RESOURCE_ADMIN_ROLES
+
+
+def session_permissions(user, *, profile: str, sms_enabled: bool, phone_tail: str) -> dict[str, bool]:
+    """仅用于展示。操作仍须在各自入口检查当前用户及目标归属。"""
+    system = is_system_admin(user.user_id, user.tenant_id)
+    enabled = user.tenant_enabled
+    shared = enabled and user.tenant_role in RESOURCE_ADMIN_ROLES
+    return {
+        "manage_system": system,
+        "manage_shared_skills": shared,
+        "manage_shared_mcp": enabled and user.tenant_role in MCP_ADMIN_ROLES,
+        "manage_global_models": shared,
+        "manage_providers": shared,
+        "manage_global_environment": enabled and environment_scope(user) == "global",
+        "moderate_knowledge": enabled and system,
+        "manage_other_tasks": enabled and system,
+        "switch_user": enabled and profile == "dev",
+        "bind_phone": sms_enabled and user.user_id != "admin" and not phone_tail,
+    }
 
 
 class AccountService:
@@ -18,25 +40,27 @@ class AccountService:
         self._sms_client = None
 
     async def login(self, user_id, password, *, passwordless=False):
-        async with self.storage.account_guard():
-            context = await self.storage.active_user(user_id)
-            encoded = await self.storage.account_password(user_id)
-            valid = passwordless or await asyncio.to_thread(verify_password, password, encoded)
-            if context is None or not valid:
+        encoded = await self.storage.account_password(user_id)
+        valid = passwordless or await asyncio.to_thread(verify_password, password, encoded)
+        async with self.storage.account_guard() as conn:
+            context = await self.storage.active_user(user_id, connection=conn)
+            if context is None or not valid or (
+                not passwordless and encoded != await self.storage.account_password(user_id, connection=conn)
+            ):
                 raise ValueError("用户 ID 或密码错误。")
             return self._issue(context.user_id)
 
-    async def session(self, token):
+    async def session(self, token, *, connection=None):
         user_id = token_subject(token or "", load_settings().jwt_secret)
         if user_id is None:
             return None
-        return await self.storage.active_user(user_id)
+        return await self.storage.active_user(user_id, connection=connection)
 
     async def switch(self, token, user_id):
-        async with self.storage.account_guard():
-            if await self.session(token) is None:
+        async with self.storage.account_guard() as conn:
+            if await self.session(token, connection=conn) is None:
                 raise ValueError("登录已失效。")
-            if await self.storage.active_user(user_id) is None:
+            if await self.storage.active_user(user_id, connection=conn) is None:
                 raise ValueError("用户不存在或已删除。")
             return self._issue(user_id)
 

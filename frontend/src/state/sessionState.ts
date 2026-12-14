@@ -1,6 +1,5 @@
 import type {
   ConversationSummary,
-  DevUser,
   ModelOption,
   Project,
   ServiceStatus,
@@ -24,9 +23,8 @@ export type RunStatus =
 export interface SessionState {
   /** GET /api/status 的最近一次结果；null 表示尚未取得。 */
   status: ServiceStatus | null;
-  /** 首次 ready 后完成 users→projects→conversations 引导。 */
+  /** 首次 ready 后完成 projects→conversations 引导。 */
   bootstrapped: boolean;
-  users: DevUser[];
   projects: Project[];
   conversations: ConversationSummary[];
   conversationsLoading: boolean;
@@ -65,11 +63,6 @@ export interface SessionState {
 export type SessionAction =
   | { type: "taskConversationsUpdated"; items: ConversationSummary[] }
   | { type: "status"; status: ServiceStatus }
-  | {
-      type: "bootstrapUsers";
-      users: DevUser[];
-      userId: string;
-    }
   | { type: "bootstrapProjects"; projects: Project[]; projectId: string }
   | { type: "conversationsLoading" }
   | { type: "conversationsLoadFailed" }
@@ -86,13 +79,11 @@ export type SessionAction =
       items: ConversationSummary[];
       cursor: string | null;
     }
-  | { type: "conversationsCleared" }
   | {
       type: "modelsLoaded";
       items: ModelOption[];
       selectedModelId: string;
     }
-  | { type: "modelsCleared" }
   | { type: "skillsLoading"; loading: boolean }
   | { type: "skillsLoaded"; items: SkillOption[] }
   | { type: "skillsFailed"; error: string }
@@ -102,7 +93,6 @@ export type SessionAction =
   | { type: "projectConversationSelected"; projectId: string; conversationId: string }
   | { type: "recentSelected"; conversationId: string }
   | { type: "conversationSelected"; conversationId: string | null }
-  | { type: "userSwitched"; userId: string; resetContext: boolean }
   | { type: "conversationCreated"; conversation: ConversationSummary }
   | { type: "conversationSubmitted"; conversation: ConversationSummary & { localOnly?: boolean } }
   | { type: "conversationSubmissionIdentified"; localId: string; conversationId: string }
@@ -115,14 +105,12 @@ export type SessionAction =
   | { type: "runStatus"; runStatus: RunStatus | null }
   | { type: "runStarted"; conversationId: string }
   | { type: "runFinished"; conversationId: string }
-  | { type: "runsCleared" }
   | { type: "epoch" }
   | { type: "bootstrapped" };
 
 export const INITIAL_STATE: SessionState = {
   status: null,
   bootstrapped: false,
-  users: [],
   projects: [],
   conversations: [],
   conversationsLoading: false,
@@ -161,12 +149,6 @@ export function reducer(state: SessionState, action: SessionAction): SessionStat
   switch (action.type) {
     case "status":
       return { ...state, status: action.status };
-    case "bootstrapUsers":
-      return {
-        ...state,
-        users: action.users,
-        userId: action.userId,
-      };
     case "bootstrapProjects":
       return {
         ...state,
@@ -223,24 +205,12 @@ export function reducer(state: SessionState, action: SessionAction): SessionStat
           : { conversations: recents, conversationCursor: action.cursor }),
       };
     }
-    case "conversationsCleared":
-      return {
-        ...state,
-        conversations: [],
-        conversationsLoading: false,
-        conversationsLoadFailed: false,
-        conversationCursor: null,
-        conversationId: null,
-        draftConversationId: null,
-      };
     case "modelsLoaded":
       return {
         ...state,
         modelOptions: action.items,
         selectedModelId: action.selectedModelId,
       };
-    case "modelsCleared":
-      return { ...state, modelOptions: [], selectedModelId: "" };
     case "skillsLoading":
       return { ...state, skillsLoading: action.loading };
     case "skillsLoaded":
@@ -300,28 +270,6 @@ export function reducer(state: SessionState, action: SessionAction): SessionStat
       };
     case "conversationSelected":
       return { ...state, conversationId: action.conversationId, draftConversationId: action.conversationId === state.draftConversationId ? state.draftConversationId : null, activeLocalSubmissionId: null };
-    case "userSwitched":
-      return {
-        ...state,
-        userId: action.userId,
-        contextReady: false,
-        optimisticConversations: [],
-        activeLocalSubmissionId: null,
-        ...(action.resetContext
-          ? {
-              projectId: "",
-              conversationId: null,
-              draftConversationId: null,
-              recents: [],
-              recentsCursor: null,
-              modelOptions: [],
-              selectedModelId: "",
-              skills: [],
-              skillsLoading: false,
-              skillsError: null,
-            }
-          : {}),
-      };
     case "conversationCreated":
       return {
         ...state,
@@ -381,14 +329,10 @@ export function reducer(state: SessionState, action: SessionAction): SessionStat
             ),
           }
         : state;
-    case "runsCleared":
-      return state.runningConversationIds.length === 0
-        ? state
-        : { ...state, runningConversationIds: [] };
     case "creating":
       return { ...state, conversationCreating: action.creating };
     case "runStatus":
-      return { ...state, runStatus: action.runStatus };
+      return state.runStatus === action.runStatus ? state : { ...state, runStatus: action.runStatus };
     case "epoch":
       return { ...state, epoch: state.epoch + 1 };
     case "bootstrapped":

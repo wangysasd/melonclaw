@@ -371,4 +371,4 @@ Cookie、Origin、X-Melonclaw-User 和请求 user_id 身份断言继续验证。
 
 浏览器使用独立临时数据库与临时数据根，验证管理员共享表格、新建默认启用、只更新说明保留旧值、切换普通用户不列出共享项、个人同名覆盖及停用回退，值未出现在表格。首次建库命令在临时库验证成功，保留数据升级步骤在隔离 schema 验证可重入；现有部署未升级。冷构建通过行为测试覆盖，未对真实模型／MCP 冷启动或端到端聊天作性能承诺。
 
-相关现行设计：[环境变量与准备缓存](../../design-docs/environment-and-preparation.md)、[MCP 两层配置](../../design-docs/mcp-two-layer.md)、[聊天安装 MCP](../../design-docs/chat-mcp-install.md)、[Skill 生命周期](../../design-docs/skill-lifecycle.md)、[执行准备与流式归约去重](../../design-docs/execution-stream-performance.md)、[用户管理与开发登录](../../design-docs/user-management-login.md)、[架构](../../ARCHITECTURE.md)。
+相关现行设计：[环境变量与准备缓存](../../design-docs/environment-and-preparation.md)、[MCP 两层配置](../../design-docs/mcp-two-layer.md)、[聊天安装 MCP](../../design-docs/chat-mcp-install.md)、[Skill 生命周期](../../design-docs/skill-lifecycle.md)、[执行准备与流式归约去重](../../design-docs/environment-and-preparation.md)、[用户管理与开发登录](../../design-docs/user-management-login.md)、[架构](../../ARCHITECTURE.md)。

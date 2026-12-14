@@ -34,19 +34,6 @@ from melonclaw.output.ui_specs import (
     GenUIArtifactTransformer,
 )
 
-DISPLAY_EVENT_TYPES = frozenset(
-    {
-        "model_usage",
-        "context_usage",
-        "subagent_started",
-        "subagent_text",
-        "subagent_tool_call",
-        "subagent_tool_result",
-        "subagent_completed",
-        "subagent_failed",
-    }
-)
-
 
 def _scope_id(namespace: tuple[str, ...]) -> str:
     """为一个 v3 命名空间生成稳定、可安全放进 DOM 的 ID。"""
@@ -490,6 +477,7 @@ async def _iter_v3_research_events(
     agent_input: Any,
     config: dict[str, Any],
     *,
+    usage_enabled: bool = False,
     context: Any | None = None,
     assistant_message_id: str | None = None,
     run_id: str | None = None,
@@ -501,7 +489,7 @@ async def _iter_v3_research_events(
 
     end_marker = object()
     queue: asyncio.Queue[dict[str, Any] | BaseException | object] = asyncio.Queue()
-    if getattr(agent, "melonclaw_usage_enabled", False):
+    if usage_enabled:
         callback = ModelUsageCallback(queue.put_nowait, model_id=getattr(context, "model_id", ""))
         config = merge_configs(config, {"callbacks": [callback]})
     preflight_queue: asyncio.Queue[tuple[str, str] | None] = asyncio.Queue()
@@ -589,6 +577,7 @@ async def iter_research_events(
     agent_input: Any,
     config: dict[str, Any],
     *,
+    usage_enabled: bool = False,
     context: Any | None = None,
     assistant_message_id: str | None = None,
     run_id: str | None = None,
@@ -606,6 +595,7 @@ async def iter_research_events(
         agent,
         agent_input,
         config,
+        usage_enabled=usage_enabled,
         context=context,
         assistant_message_id=assistant_message_id,
         run_id=run_id,

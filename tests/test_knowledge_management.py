@@ -10,7 +10,6 @@ import pytest
 from account_fixtures import authenticated_route_app
 from pydantic import ValidationError
 from sqlalchemy.dialects import postgresql
-from test_model_configs import make_provider_row, make_row
 
 from melonclaw.api.app import create_app
 from melonclaw.api.routes.knowledge import CreateBase, UpdateBase
@@ -18,11 +17,10 @@ from melonclaw.core.knowledge import (
     ChunkConfig,
     KnowledgeDenied,
     KnowledgeError,
-    is_system_admin,
     knowledge_operation_item,
     require_role,
 )
-from melonclaw.core.model_catalog import resolve_knowledge_model_row, resolve_model_row
+from melonclaw.core.tenants import is_system_admin
 from melonclaw.database.knowledge_schema import EVENT_ACTIONS
 from melonclaw.repository.knowledge import (
     EVENT_DETAIL_KEYS,
@@ -31,7 +29,6 @@ from melonclaw.repository.knowledge import (
     visible_query,
 )
 from melonclaw.services.knowledge import KnowledgeService
-from melonclaw.services.knowledge_models import test_model_connection as probe_connection
 from melonclaw.services.resource_service import ModelConfigPayload, validate_model_payload
 
 
@@ -177,23 +174,16 @@ def test_chunk_and_mutation_schemas_reject_unbounded_or_legacy_fields():
     with pytest.raises(ValidationError):
         CreateBase(name="test", tenant_id="other")
     with pytest.raises(ValidationError):
-        UpdateBase(version=1, embedding_model_id=str(uuid4()))
+        UpdateBase(version=1, embedding_config_id=str(uuid4()))
     with pytest.raises(ValidationError):
         UpdateBase(version=1, name=None)
 
 
 def test_knowledge_models_never_consult_personal_or_environment_keys(monkeypatch):
     monkeypatch.setenv("TEST_API_KEY", "environment-test-only")
-    model = make_row(purpose="document_parser", model_name="parser", context_window=None)
-    provider = make_provider_row(api_key="database-shared-test", api_key_env="TEST_API_KEY")
-    assert resolve_knowledge_model_row(model, provider).api_key == "database-shared-test"
-    assert "database-shared-test" not in repr(resolve_knowledge_model_row(model, provider))
-    with pytest.raises(ValueError, match="数据库共享"):
-        resolve_knowledge_model_row(model, {**provider, "api_key": None})
     with pytest.raises(ValueError):
-        resolve_knowledge_model_row({**model, "scope": "user"}, provider)
-    with pytest.raises(ValueError, match="聊天"):
-        resolve_model_row(model, provider)
+        validate_model_payload(ModelConfigPayload("parser", "provider", "global", "p", "p",
+                                                  purpose="document_parser", context_window=None))
     with pytest.raises(ValueError):
         validate_model_payload(
             ModelConfigPayload(
@@ -220,45 +210,16 @@ def test_knowledge_models_never_consult_personal_or_environment_keys(monkeypatch
         )
 
 
-def test_fixed_probe_payload_and_validation(monkeypatch):
-    import json
-
-    import melonclaw.services.knowledge_models as module
-
-    requests = []
-
-    def capture(req):
-        requests.append(json.loads(req.content))
-        return httpx.Response(
-            200, json={"choices": [{"finish_reason": "stop", "message": {"content": "2026"}}]}
-        )
-
-    monkeypatch.setattr(
-        module, "PublicDownloadTransport", lambda **kw: httpx.MockTransport(capture)
-    )
-    row = make_row(purpose="document_parser", model_name="parser", context_window=None)
-    provider = make_provider_row(api_key="shared-probe-test")
-    storage = SimpleNamespace(
-        get_user_context=AsyncMock(return_value=SimpleNamespace(tenant_role="admin")),
-        get_model_with_provider=AsyncMock(return_value=(row, provider)),
-    )
-
-    async def run():
-        assert (await probe_connection(storage, "admin", "parser"))["ok"]
-        assert requests[0]["messages"][0]["content"][1]["image_url"]["url"] == module.TEST_IMAGE
-        storage.get_model_with_provider.return_value = ({**row, "purpose": "embedding"}, provider)
-        with pytest.raises(ValueError, match="内部服务"):
-            await probe_connection(storage, "admin", "embed")
-        assert len(requests) == 1
-
-    asyncio.run(run())
+def test_retired_knowledge_probe_has_no_route():
+    from melonclaw.api.routes.models import router
+    assert "/api/models/{model_key}/test-connection" not in {r.path for r in router.routes}
 
 
 def test_knowledge_routes_use_cookie_identity_and_do_not_echo_database_failure():
     async def run():
         repo = SimpleNamespace(
             get_user_context=AsyncMock(return_value=object()),
-            fixed_embedding_model_id=AsyncMock(return_value=uuid4()),
+            fixed_embedding_config_id=AsyncMock(return_value=uuid4()),
             knowledge_create=AsyncMock(return_value={"id": str(uuid4())}),
             knowledge_detail=AsyncMock(side_effect=RuntimeError("driver secret payload")),
         )
@@ -286,7 +247,7 @@ def test_knowledge_routes_use_cookie_identity_and_do_not_echo_database_failure()
             body = ok.json()
             assert body["published_document_count"] == 4
             assert body["name"] == "Test"
-            assert "embedding_model_id" not in body
+            assert "embedding_config_id" not in body
             assert repo.knowledge_detail.await_args.args[0] == "verified-user"
         service = KnowledgeService(repo, object())
         with pytest.raises(ValueError):
@@ -377,26 +338,12 @@ def test_audit_rejects_request_payload_and_sensitive_or_unbounded_details():
     asyncio.run(run())
 
 
-def test_knowledge_remote_model_list_uses_only_shared_key():
-    from test_model_configs import FakeStorage, make_service
-
-    async def run():
-        storage = FakeStorage()
-        storage.providers["my-gateway"] = make_provider_row(api_key="database-test-only")
-        storage.user_keys[("my-gateway", "admin-1")] = "personal-test-only"
-        service = make_service(storage)
-        service._request_remote_models = AsyncMock(return_value={"items": []})
-        await service.fetch_remote_models("admin-1", "my-gateway", purpose="document_parser")
-        assert (
-            service._request_remote_models.call_args.args[1]["Authorization"]
-            == "Bearer database-test-only"
-        )
-        assert service._request_remote_models.call_args.kwargs == {"knowledge": True}
-        storage.providers["my-gateway"]["api_key"] = None
-        with pytest.raises(ValueError, match="共享 Key"):
-            await service.fetch_remote_models("admin-1", "my-gateway", purpose="document_parser")
-
-    asyncio.run(run())
+def test_parser_remote_list_is_rejected_before_provider_access():
+    from melonclaw.services.resource_service import ResourcePermissionError, ResourceService
+    storage = AsyncMock()
+    with pytest.raises(ResourcePermissionError):
+        asyncio.run(ResourceService(storage).fetch_remote_models("admin", "provider", purpose="document_parser"))
+    storage.get_provider_row.assert_not_awaited()
 
 
 def test_operation_item_shows_scope_change_and_only_recorded_reasons():

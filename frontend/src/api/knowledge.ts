@@ -1,5 +1,6 @@
+import { downloadBlob } from "../lib/resultExport";
 import { requestHeaders } from "./auth";
-import { API_BASE_URL, apiRequest, parseErrorResponse } from "./client";
+import { API_BASE_URL, apiRequest, fetchAuthorizedBlob, parseErrorResponse } from "./client";
 
 export type KnowledgeRole = "viewer" | "editor" | "owner" | "system_admin";
 export type KnowledgeMode = "vector";
@@ -38,8 +39,6 @@ export interface KnowledgeOperation {
   id: string; created_at: string; actor_user_id: string | null; actor_label: string;
   kb_id: string; kb_name: string; action: string; action_label: string; detail: string;
 }
-const dispositionActions = new Set(["base_suspended", "base_restored", "base_deleted"]);
-export const isDispositionAction = (action: string) => dispositionActions.has(action);
 const path = (id: string) => `/api/knowledge-bases/${encodeURIComponent(id)}`;
 export const knowledgeApi = {
   search: (id: string, body: KnowledgeSearchInput, signal?: AbortSignal) => apiRequest<KnowledgeSearchResult>(`${path(id)}/search`, { method: "POST", body, signal }),
@@ -53,13 +52,9 @@ export const knowledgeApi = {
     if (!response.ok) throw await parseErrorResponse(response, headers.Authorization);
     return response.json();
   },
-  download: async (id: string, document: KnowledgeDocument) => {
-    const headers = requestHeaders();
-    const response = await fetch(`${API_BASE_URL}${path(id)}/documents/${document.id}/source`, { cache: "no-store", headers });
-    if (!response.ok) throw await parseErrorResponse(response, headers.Authorization);
-    const url = URL.createObjectURL(await response.blob());
-    const link = window.document.createElement("a"); link.href = url; link.download = document.display_name;
-    link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
+  download: async (id: string, document: KnowledgeDocument, signal?: AbortSignal) => {
+    const url = `${API_BASE_URL}${path(id)}/documents/${document.id}/source`;
+    downloadBlob(await fetchAuthorizedBlob(url, signal), document.display_name);
   },
   list: (page: number, search: string, signal?: AbortSignal, pageSize = 20) => apiRequest<{ items: KnowledgeBase[]; total: number }>("/api/knowledge-bases", { query: { page, page_size: pageSize, search }, signal }),
   detail: (id: string) => apiRequest<KnowledgeBase>(path(id)),

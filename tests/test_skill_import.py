@@ -51,13 +51,13 @@ class FakeStorage:
     async def list_visible_mcp_rows(self, user_id):
         return []
 
-    async def create_skill_row(self, **kwargs):
+    async def create_skill_row(self, *, binding=None, **kwargs):
         kwargs["id"] = kwargs.pop("skill_id", uuid4())
         kwargs.setdefault("version", 1)
         self.created.append(kwargs)
         return kwargs
 
-    async def update_skill_row(self, skill_id, **fields):
+    async def update_skill_row(self, skill_id, *, binding=None, expected_version=None, **fields):
         self.updated.append((skill_id, fields))
         row = await self.get_skill_row(skill_id)
         if row:

@@ -9,6 +9,7 @@ import httpx
 from melonclaw.core.knowledge_embedding import EMBEDDING_PROVIDER_KEY
 from melonclaw.core.model_catalog import ModelConfigError
 from melonclaw.core.reasoning import protocol_options
+from melonclaw.repository.accounts import check_current_account
 
 _MAX_RESPONSE_BYTES = 1024 * 1024
 _PROBE_LIMIT = asyncio.Semaphore(8)
@@ -90,4 +91,5 @@ async def probe_unsaved_model(resources, user_id: str, provider_key: str, scope:
         key = personal["api_key"] if personal else None
     if not key:
         raise ModelConfigError("未配置可用的 API Key。")
+    await check_current_account(resources.storage)
     await probe_chat_model(provider, key, name)

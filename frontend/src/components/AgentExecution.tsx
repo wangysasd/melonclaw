@@ -3,6 +3,7 @@ import { useState } from "react";
 import { Icon, type IconName } from "./Icon";
 import { ExecutionNode } from "./ExecutionNode";
 import { Markdown } from "./Markdown";
+import { hasFailure, projectTimeline, type TimelineEntry } from "../lib/timeline";
 import { ToolTimeline } from "./ToolTimeline";
 import { confirmedTaskPlan, currentRunStage } from "../lib/runActivity";
 import { useElapsedMs } from "../hooks/useRunClock";
@@ -151,10 +152,10 @@ function ReasoningItem({ step, running }: { step: AssistantProgressStep; running
   </details>;
 }
 
-function ToolCallItem({ tool }: { tool: ToolCallStep }) {
+function ToolCallItem({ tool, descendants = [] }: { tool: ToolCallStep; descendants?: TimelineEntry[] }) {
   // 展开状态只跟随当前状态：状态变化后回到默认值，不做持久化。
   const [override, setOverride] = useState<{ status: AssistantToolStatus; open: boolean } | null>(null);
-  const open = override?.status === tool.status ? override.open : tool.status === "failed";
+  const open = override?.status === tool.status ? override.open : tool.status === "failed" || descendants.some(hasFailure);
   const duration = formatDuration(tool.durationMs);
   const summary = toolCallSummary(tool.argsPreview);
   const hasDetails = Boolean(tool.argsPreview || tool.resultPreview || tool.error);
@@ -199,7 +200,8 @@ function ToolCallItem({ tool }: { tool: ToolCallStep }) {
             <pre>{tool.error}</pre>
           </>
         ) : null}
-        {hasDetails ? null : (
+        <ToolTimeline timeline={descendants} />
+        {hasDetails || descendants.length ? null : (
           <div className="agent-tool-detail-label">暂无更多细节</div>
         )}
     </ExecutionNode>
@@ -215,6 +217,8 @@ export function ExecutionTimeline({
   events: DisplayEvent[];
   messageStatus: MessageStatus | "streaming" | null;
 }) {
+  const { root, attachments } = projectTimeline(events, messageStatus,
+    run.steps.flatMap(step => step.type === "tool_call" ? [step.toolCallId] : []));
   if (run.steps.length === 0 && events.length === 0) {
     return null;
   }
@@ -228,13 +232,13 @@ export function ExecutionTimeline({
         ) : (
           <div key={group.id} className="agent-tool-list">
             {group.tools.map((tool) => (
-              <ToolCallItem key={tool.id} tool={tool} />
+              <ToolCallItem key={tool.id} tool={tool} descendants={attachments.get(tool.toolCallId)} />
             ))}
           </div>
         ),
       )}
       {events.length > 0 ? (
-        <ToolTimeline events={events} messageStatus={messageStatus} />
+        <ToolTimeline timeline={root} />
       ) : null}
     </div>
   );

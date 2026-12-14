@@ -8,8 +8,8 @@ import { INITIAL_CHAT_STATE, reducer, type ChatMessage } from "../src/state/chat
 import type { AssistantToolCall, DisplayEvent } from "../src/types/api";
 
 function message(tools: AssistantToolCall[] = [], patch: Partial<ChatMessage> = {}): ChatMessage {
-  return { id: "a", role: "assistant", status: "streaming", content: "", markdown: false, phases: [], events: [],
-    assistantSteps: [{ id: "s", ordinal: 0, status: "running", content: "", is_final: false, tool_calls: tools }], ...patch };
+  return { id: "a", role: "assistant", status: "streaming", content: "", markdown: false, phases: [], observations: [],
+    steps: [{ id: "s", ordinal: 0, status: "running", content: "", is_final: false, tool_calls: tools }], ...patch };
 }
 function tool(name: string, status: AssistantToolCall["status"], patch: Partial<AssistantToolCall> = {}): AssistantToolCall {
   return { call_id: name, name, batch_index: 0, status, ...patch };
@@ -84,7 +84,7 @@ describe("explicit task plan", () => {
 describe("stop outcome", () => {
   it("reports preserved reasoning when generation stops before a final answer", () => {
     const source = message([], { status: "cancelled" });
-    source.assistantSteps[0].content_blocks = [{ type: "reasoning", text: "已分析部分问题" }];
+    source.steps[0].content_blocks = [{ type: "reasoning", text: "已分析部分问题" }];
     const run = buildAgentRun(source);
     expect(stoppedRunSummary(run, []).preserved).toEqual(["思考内容"]);
   });

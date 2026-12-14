@@ -108,7 +108,7 @@ class ChatEnvironmentService:
         self.chat = chat
         self.management = EnvironmentService(chat.runtime)
 
-    async def stage(self, draft, context, conversation_id, request_id):
+    async def prepare_input(self, draft, context):
         operations = draft["operations"] if "operations" in draft else [draft["operation"]]
         rows = await self.management.storage.list_environment(context.user_id)
         scope = environment_scope(context)
@@ -133,26 +133,16 @@ class ChatEnvironmentService:
             "scope": scope, "owner_user_id": changes[0]["owner_user_id"],
             "created_by": context.user_id, "changes": changes,
         }
-        await self.management.storage.stage_environment(
-            draft["id"], context.user_id, conversation_id, request_id, payload
-        )
+        return draft["id"], payload
 
     async def _draft(self, context, identifier):
-        if context is None or not context.conversation_id or not context.user_message_id:
-            raise EnvironmentError("环境变量维护需要当前聊天上下文。")
-        user = await self.management.identity(context.user_id)
-        if user.tenant_id != context.tenant_id:
-            raise EnvironmentError("用户所属租户已变化。")
+        from melonclaw.services.resource_context import resource_context
         storage = self.management.storage
-        conversation = await storage.get_conversation(UUID(context.conversation_id), user.user_id)
-        if conversation is None or (conversation.get("project_id") or "") != (
-            context.project_id or ""
-        ):
-            raise EnvironmentError("会话归属已变化。")
+        user, binding = await resource_context(storage, self.management.identity, context, EnvironmentError)
         draft = await storage.environment_operation(
             identifier, user.user_id, context.conversation_id
         )
-        if draft["request_id"] != context.request_id:
+        if draft["request_id"] != context.request_id or draft["binding"] != binding:
             raise EnvironmentError("操作不属于当前消息。")
         scope = (draft["payload"] or draft["manifest"] or {}).get("scope")
         if scope != environment_scope(user):
@@ -205,8 +195,7 @@ class ChatEnvironmentService:
 
     async def confirm(self, context, change):
         try:
-            async with self.management.storage.account_guard():
-                return await self._confirm(context, change)
+            return await self._confirm(context, change)
         except Exception:
             return {"status": "error", "message": "环境变量未提交，请核对当前身份与操作有效期。"}
 
@@ -245,11 +234,15 @@ async def reject_environment_decisions(storage, pending, command, user_id, conve
     """决定已由 HITL 校验；拒绝立即擦除敏感暂存，永久保留拒重状态。"""
     for item in pending:
         if not any(
-            action.get("name") == "confirm_environment_change" for action in item["action_requests"]
+            action.get("name") in {"confirm_environment_change", "confirm_mcp_install"} for action in item["action_requests"]
         ):
             continue
         decisions = command.resume[str(item["id"])]["decisions"]
         for action, decision in zip(item["action_requests"], decisions):
+            if action.get("name") == "confirm_mcp_install" and decision["type"] == "reject":
+                identifier = action.get("args", {}).get("installation", {}).get("draft_id")
+                if identifier:
+                    await storage.reject_mcp_install(identifier, user_id, conversation_id)
             if action.get("name") == "confirm_environment_change" and decision["type"] == "reject":
                 identifier = action.get("args", {}).get("change", {}).get("draft_id")
                 if identifier:

@@ -88,7 +88,7 @@ def _message_dict(row: Mapping[str, Any]) -> dict[str, Any]:
         "role": str(row["role"]),
         "content": str(row["content"]),
         "status": str(row["status"]),
-        "assistant_steps": row["assistant_steps"],
+        "execution_snapshot": row["execution_snapshot"],
         "ui_specs": list(row.get("ui_specs") or []),
         "execution_duration_ms": row["execution_duration_ms"],
         "display_metadata": row["display_metadata"],

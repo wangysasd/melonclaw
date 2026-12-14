@@ -8,9 +8,7 @@ import httpx
 
 from melonclaw.core.model_catalog import (
     catalog_item,
-    custom_model_id,
     resolve_model_row,
-    validate_model_provider,
     validate_provider_protocol,
 )
 from melonclaw.services.resource_service import (
@@ -127,17 +125,18 @@ class ValidateProviderPayloadTests(unittest.TestCase):
 
 
 class ValidateModelPayloadTests(unittest.TestCase):
+    def assert_invalid(self, message, **fields):
+        with self.assertRaisesRegex(ModelConfigError, message):
+            validate_model_payload(make_payload(**fields))
+
     def test_rejects_uppercase_model_key(self):
-        with self.assertRaises(ModelConfigError):
-            validate_model_payload(make_payload(model_key="MyGPT"))
+        self.assert_invalid("模型标识", model_key="MyGPT")
 
     def test_rejects_missing_provider_key(self):
-        with self.assertRaises(ModelConfigError):
-            validate_model_payload(make_payload(provider_key="  "))
+        self.assert_invalid("供应商标识", provider_key="  ")
 
     def test_rejects_empty_model_name(self):
-        with self.assertRaises(ModelConfigError):
-            validate_model_payload(make_payload(model_name="  "))
+        self.assert_invalid("模型名称", model_name="  ")
 
 
 class ProviderPublicDictTests(unittest.TestCase):
@@ -188,9 +187,13 @@ class PublicDictTests(unittest.TestCase):
 
 
 class ResolveModelRowTests(unittest.TestCase):
+    def assert_unavailable(self, message, model, provider):
+        with self.assertRaisesRegex(ValueError, message):
+            resolve_model_row(model, provider)
+
     def test_resolves_with_versions_in_cache_key(self):
         resolved = resolve_model_row(make_row(), make_provider_row())
-        self.assertEqual(resolved.profile_id, custom_model_id("my-gpt"))
+        self.assertEqual(resolved.profile_id, "my-gpt")
         self.assertEqual(resolved.source, "system")
         self.assertEqual(resolved.provider, "my-gateway")
         self.assertEqual(resolved.adapter_type, "openai_compatible")
@@ -200,7 +203,7 @@ class ResolveModelRowTests(unittest.TestCase):
         self.assertEqual(
             resolved.cache_key,
             (
-                "custom:my-gpt",
+                "my-gpt",
                 3,
                 2,
                 "my-gateway",
@@ -216,7 +219,7 @@ class ResolveModelRowTests(unittest.TestCase):
             make_provider_row(provider_key="deepseek", source_type="system"),
         )
         self.assertEqual(resolved.source, "system")
-        self.assertEqual(resolved.profile_id, "custom:deepseek-flash")
+        self.assertEqual(resolved.profile_id, "deepseek-flash")
 
     def test_modalities_come_from_row(self):
         resolved = resolve_model_row(
@@ -226,16 +229,13 @@ class ResolveModelRowTests(unittest.TestCase):
         self.assertEqual(resolved.input_modalities, frozenset({"text", "image"}))
 
     def test_disabled_model_row_rejected(self):
-        with self.assertRaises(ValueError):
-            resolve_model_row(make_row(enabled=False), make_provider_row())
+        self.assert_unavailable("所选模型已被停用", make_row(enabled=False), make_provider_row())
 
     def test_disabled_provider_row_rejected(self):
-        with self.assertRaises(ValueError):
-            resolve_model_row(make_row(), make_provider_row(enabled=False))
+        self.assert_unavailable("供应商已被停用", make_row(), make_provider_row(enabled=False))
 
     def test_missing_api_key_rejected(self):
-        with self.assertRaises(ValueError):
-            resolve_model_row(make_row(), make_provider_row(api_key=None))
+        self.assert_unavailable("未配置 API Key", make_row(), make_provider_row(api_key=None))
 
     def test_catalog_item_unavailable_without_key_or_disabled(self):
         item = catalog_item(make_row(), make_provider_row(api_key=None))
@@ -290,8 +290,6 @@ class FakeStorage:
     async def update_provider_row(self, provider_key, **fields):
         row = {**self.providers[provider_key], **fields}
         validate_provider_protocol(row["provider_type"], row["request_headers"], row["extra_config"])
-        for model in await self.list_models_of_provider(provider_key):
-            validate_model_provider(model["purpose"], row["provider_type"])
         self.providers[provider_key].update(fields)
 
     async def delete_provider_row(self, provider_key):
@@ -303,6 +301,11 @@ class FakeStorage:
             for row in self.rows.values()
             if row["provider_key"] == provider_key
         ]
+
+    async def provider_summaries(self, user_id):
+        rows = await self.list_visible_model_rows(user_id)
+        return [dict(p, enabled_count=sum(r["enabled"] and r["provider_key"] == key for r in rows),
+                     has_my_key=(key, user_id) in self.user_keys) for key, p in self.providers.items()]
 
     async def list_provider_rows(self, *, include_disabled=False):
         return [
@@ -346,7 +349,6 @@ class FakeStorage:
     async def create_model_row(self, **fields):
         fields.setdefault("id", "00000000-0000-0000-0000-000000000001")
         fields.setdefault("purpose", "chat")
-        validate_model_provider(fields["purpose"], self.providers[fields["provider_key"]]["provider_type"])
         fields.setdefault("is_default", False)
         fields.setdefault("input_modalities", ["text"])
         self.rows[fields["model_key"]] = dict(fields, version=1)
@@ -364,6 +366,17 @@ class FakeStorage:
 
     async def delete_model_row(self, model_key):
         self.rows.pop(model_key, None)
+
+    async def visible_model_pairs(self, user_id, **options):
+        pairs = []
+        for model in await self.list_visible_model_rows(user_id, **options):
+            key = model["provider_key"]
+            provider = self.providers.get(key)
+            if provider:
+                personal = self.user_keys.get((key, user_id))
+                effective = personal if model["scope"] == "user" else personal or provider["api_key"]
+                pairs.append((model, dict(provider, api_key=effective)))
+        return pairs
 
     async def list_visible_model_rows(self, user_id, *, include_disabled=False, purpose="chat"):
         return [
@@ -455,14 +468,9 @@ class AnthropicProviderTests(unittest.IsolatedAsyncioTestCase):
         storage = FakeStorage()
         service = make_service(storage)
         await service.create_provider("admin-1", make_provider_payload())
-        await service.create_model(
-            "admin-1", make_payload(purpose="document_parser", context_window=None)
-        )
         with self.assertRaises(ModelConfigError):
-            await service.update_provider(
-                "admin-1", "my-gateway", provider_type="anthropic", extra_config={}
-            )
-        storage.rows.clear()
+            await service.create_model("admin-1", make_payload(purpose="document_parser", context_window=None))
+        self.assertFalse(storage.rows)
         await service.update_provider(
             "admin-1", "my-gateway", provider_type="anthropic", extra_config={}
         )
@@ -928,15 +936,14 @@ class ModelImageInputTests(unittest.IsolatedAsyncioTestCase):
         await service.update_model("admin-1", "my-gpt", supports_image_input=True)
         self.assertIn("image", resolve_model_row(row, provider).input_modalities)
 
-    async def test_document_parser_retains_fixed_image_capability(self):
+    async def test_document_parser_cannot_register_image_capability(self):
         storage = FakeStorage()
         service = make_service(storage)
         await service.create_provider("admin-1", make_provider_payload())
         payload = make_payload(purpose="document_parser", context_window=None)
-        await service.create_model("admin-1", payload)
         with self.assertRaises(ModelConfigError):
-            await service.update_model("admin-1", "my-gpt", supports_image_input=False)
-        self.assertEqual(storage.rows["my-gpt"]["input_modalities"], ["text", "image"])
+            await service.create_model("admin-1", payload)
+        self.assertFalse(storage.rows)
 
 
 class ModelContextWindowTests(unittest.IsolatedAsyncioTestCase):

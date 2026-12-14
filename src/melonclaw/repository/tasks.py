@@ -14,6 +14,7 @@ from melonclaw.core.task_errors import TaskError, task_not_found
 from melonclaw.core.task_messages import task_conversation, task_setup_message
 from melonclaw.core.task_schedule import TaskSchedule, next_run
 from melonclaw.core.task_snapshot import task_thread_id
+from melonclaw.core.tenants import is_system_admin as is_system_identity
 from melonclaw.database.schema import (
     chat_conversations,
     chat_messages,
@@ -24,6 +25,7 @@ from melonclaw.database.schema import (
     tenants,
     users,
 )
+from melonclaw.repository.accounts import shared_account_lock
 from melonclaw.repository.mappers import _now
 from melonclaw.repository.models import UserContext
 from melonclaw.repository.task_delivery import append_run, sync_run
@@ -57,14 +59,12 @@ def scope(table, user_id):
 
 def is_system_admin(user):
     """活动租户内的系统管理员。列表查询使用同一 user_id 与 system 租户条件。"""
-    return user.user_id == "admin" and user.tenant_id == "system"
+    return is_system_identity(user.user_id, user.tenant_id)
 
 
 async def task_lock(conn):
     # 与账户管理同一锁：账户变更不能穿过任务保存/领取。
-    await conn.execute(
-        text("SELECT pg_advisory_xact_lock_shared(hashtext(current_schema()), 741923)")
-    )
+    await shared_account_lock(conn)
     # 短事务全局锁统一配额/归档/领取/终态；不持有到模型执行结束。
     await conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(current_schema()), 741924)"))
 
@@ -443,10 +443,10 @@ class TaskRepository:
                 ).mappings()
                 lookup = {r["task_id"]: dict(r) for r in latest}
                 model_keys = sorted({
-                    str(r["definition"]["model_id"]).removeprefix("custom:")
+                    str(r["definition"]["model_id"])
                     for r in rows
                     if isinstance(r.get("definition"), dict)
-                    and str(r["definition"].get("model_id", "")).startswith("custom:")
+                    and r["definition"].get("model_id")
                 })
                 if model_keys:
                     model_rows = (
@@ -457,7 +457,7 @@ class TaskRepository:
                         )
                     ).mappings()
                     model_names = {
-                        f"custom:{row['model_key']}": row["display_name"] for row in model_rows
+                        row["model_key"]: row["display_name"] for row in model_rows
                     }
             for row in rows:
                 row["latest_run"] = lookup.get(row["id"])

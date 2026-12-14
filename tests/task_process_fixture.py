@@ -12,9 +12,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_task_agent import Model, resolved_model, settings_for
 
+from melonclaw.agent import task as task_agent
 from melonclaw.api import lifespan
 from melonclaw.api.app import create_app
-from melonclaw.core import task_agent
 from melonclaw.repository import BusinessRepository
 from melonclaw.services import task_scheduler
 from melonclaw.services.tasks import TaskService

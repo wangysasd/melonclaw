@@ -170,10 +170,15 @@ async def discover_mcp_tools(
             transient.add(server_name)
             continue
         allowlist = (tool_allowlists or {}).get(server_name)
-        by_name = {tool.name: tool for tool in discovered}
-        selected_names, _ = select_mcp_tool_names(list(by_name), allowlist)
-        selected = [by_name[name] for name in selected_names]
         try:
+            by_name, conflicts = {}, set()
+            for tool in discovered:
+                if by_name.setdefault(tool.name, tool) is not tool:
+                    conflicts.add(tool.name)
+            selected_names, _ = select_mcp_tool_names(list(by_name), allowlist)
+            if conflicts.intersection(selected_names):
+                raise ValueError("同一 MCP 服务存在重名工具。")
+            selected = [by_name[name] for name in selected_names]
             wrapped = [wrap_mcp_tool(server_name, tool, valid[server_name]) for tool in selected]
         except Exception:
             failures[server_name] = "工具定义无效，请检查 MCP 服务。"

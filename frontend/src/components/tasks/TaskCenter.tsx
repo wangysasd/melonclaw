@@ -1,3 +1,4 @@
+import { sharedRead } from "../../api/sharedRead";
 import { tablePagination } from "../tablePresentation";
 import { Alert, App, Button, Dropdown, Input, Select, Space } from "antd";
 import { ResponsiveManagementTable } from "../ResponsiveManagementTable";
@@ -18,10 +19,9 @@ import { useTaskPolling } from "./useTaskPolling";
 import "../../styles/tasks.css";
 
 export default function TaskCenter({ onClose, onOpenConversation }: { onClose: () => void; onOpenConversation?: (conversationId: string) => void }) {
-  const session = useSession();
+  const session = useSession("directory");
   const { message, modal } = App.useApp();
-  // admin 不能离开 system 租户，当前 userId 即 system/admin。
-  const systemAdmin = session.userId === "admin";
+  const systemAdmin = session.account.permissions.manage_other_tasks;
   const owns = (task: Task) => !task.owner_user_id || task.owner_user_id === session.userId;
   const [name, setName] = useState("");
   const [status, setStatus] = useState<string>();
@@ -33,9 +33,9 @@ export default function TaskCenter({ onClose, onOpenConversation }: { onClose: (
   const pendingTasks = useRef(new Set<string>());
   const keys = useRef(new Map<string, string>());
   const load = useCallback(async (signal: AbortSignal) => {
-    const [list, health] = await Promise.all([taskApi.list({ name, status, page }, signal), taskApi.status(signal)]);
+    const [list, health] = await Promise.all([sharedRead(["tasks", session.userId, name, status, page, revision], signal, s => taskApi.list({ name, status, page }, s)), sharedRead(["health", session.userId, revision], signal, s => taskApi.status(s))]);
     return { list, health, revision };
-  }, [name, status, page, revision]);
+  }, [session.userId, name, status, page, revision]);
   const { data, error } = useTaskPolling(load, 10000);
   const act = async (task: Task, action: "runs" | "archive" | "enabled" | "delete") => {
     if (pendingTasks.current.has(task.id)) return;

@@ -22,11 +22,11 @@
 
 | 责任 | 入口 |
 |---|---|
-| Cookie API 与严格输入 | `api/routes/knowledge.py`、`core/knowledge.py` |
+| JWT API 与严格输入 | `api/routes/knowledge.py`、`core/knowledge.py` |
 | 库、成员与权限事务 | `services/knowledge.py`、`repository/knowledge.py` |
 | 上传、幂等和文档版本 | `services/knowledge_documents.py`、`repository/knowledge_documents.py` |
 | 执行与解析编排 | `services/knowledge_executor.py`、`services/knowledge_processing.py`、`parsers/knowledge_worker.py` |
-| 固定服务与内部引用 | `core/knowledge_embedding.py`、`core/knowledge_ocr.py`、`repository/knowledge_embedding.py` |
+| 固定服务与配置摘要 | `core/knowledge_embedding.py`、`core/knowledge_ocr.py`、`repository/knowledge_embedding.py` |
 | 原件和私有派生文件 | `storage/knowledge.py` |
 | 查询编排与 SQL | `services/knowledge_search.py`、`services/knowledge_query.py`、对应 `repository/` 模块 |
 | 聊天工具和结构化来源 | `tool/knowledge.py`、`output/knowledge_sources.py` |
@@ -97,7 +97,7 @@
 
 ## 模型与凭据
 
-知识库嵌入和 OCR 由开发维护，用户和管理员均没有配置、选择、启停或测试入口。创建 API 拒绝 `embedding_model_id`，公共响应隐藏内部引用；不保存解析模型引用，也不解析聊天模型默认值。
+知识库嵌入和 OCR 由开发维护，用户和管理员均没有配置、选择、启停或测试入口。创建 API 不允许传入内部配置或模型字段，公共响应使用字段白名单；不保存解析模型引用，也不解析聊天模型默认值。
 
 | 配置 | 来源与用途 |
 |---|---|
@@ -110,7 +110,7 @@
 
 配置统一从根 `.env` 经 `core/config.py` 进入 Settings。嵌入工厂不硬编码上述具体值，不读个人 Key、数据库供应商 Key 或 SDK 默认凭据；使用原始文本、float 编码、16 条批次、60 秒请求超时、零自动重试及禁用环境代理/重定向的客户端。
 
-首次建库自动登记无凭据内部模型引用，仅满足外键及向量空间一致性；引用不参与实例配置。登记复用资源提交—发布边界，重复仅校验复用，冲突明确报错。内部稳定 key/UUID 不代表实际模型名。变更模型、端点或维度须评估既有向量空间；变更维度需独立 schema 升级与向量重建，不能静默混用。
+建库时对 HTTPS 协议、小写主机、有效端口、去尾斜线的路径、配置模型名与维度的有序 JSON 数组计算 SHA-256。摘要只保存在 knowledge_bases.embedding_config_id 和内部检索视图中，凭据轮换不改变它。上传事务、处理、发布及向量/关键词检索复核绑定。错配时停止并要求重建向量，禁止只更新摘要。维度改变还需独立 schema 升级。固定 OCR 及 knowledge_mode=vector 契约保留。
 
 OCR 地址固定在 `core/knowledge_ocr.py`，不传模型名，不引入用户配置的解析模型。配置不足时返回内部处理服务不可用，不能指导用户选择模型补救。初始化不创建默认模型或凭据。
 
@@ -120,7 +120,7 @@ OCR 地址固定在 `core/knowledge_ocr.py`，不传模型名，不引入用户�
 
 | 表 | 责任与关键边界 |
 |---|---|
-| knowledge_bases | 所有者、共享范围、配置、版本与 `active_pipeline_job_id`；库类型固定 vector，仅保存固定嵌入引用 |
+| knowledge_bases | 所有者、共享范围、配置、版本与 `active_pipeline_job_id`；库类型固定 vector，仅保存固定嵌入配置摘要 |
 | knowledge_members | `(kb_id, user_id)` 联合主键，角色仅 viewer/editor |
 | knowledge_documents | 稳定文档身份、软删除、`active_revision_id` |
 | knowledge_document_revisions | 不可变版本、受控原件键/哈希/大小、配方与发布时间 |
@@ -149,7 +149,7 @@ TXT/Markdown 在本地读取，其余受支持格式整份提交 DeepSeek 官方
 
 `KNOWLEDGE_OCR_TIMEOUT_SECONDS` 由 `core/config.py` 读入 Settings，默认 180 秒，须为正整数；它覆盖建立连接、上传和读取完整响应。收到保活换行也不会延长请求时限。超时时关闭本地 HTTP 响应流，作业记录 `ocr_timeout`。
 
-导入配方不保存 OCR 地址或 Key。导入配方保存原始文件名、扩展名、解析版本和分块设置。嵌入模型名、服务地址和向量维度由进程环境配置提供，继续通过固定嵌入引用和向量列校验。重试按原版本的扩展名及分块设置处理，历史配方中的 OCR 与嵌入字段不参与执行。修改 `DEEPSEEK_API_KEY` 或 `KNOWLEDGE_OCR_TIMEOUT_SECONDS` 后需重启 Web。单文件仍默认 50 MiB，页数仍默认 100，正文字符上限不变。
+导入配方不保存 OCR 地址或 Key。导入配方保存原始文件名、扩展名、解析版本和分块设置。嵌入模型名、服务地址和向量维度由进程环境配置提供，继续通过固定嵌入配置摘要和向量列校验。重试按原版本的扩展名及分块设置处理，历史配方中的 OCR 与嵌入字段不参与执行。修改 `DEEPSEEK_API_KEY` 或 `KNOWLEDGE_OCR_TIMEOUT_SECONDS` 后需重启 Web。单文件仍默认 50 MiB，页数仍默认 100，正文字符上限不变。
 
 ### 完整性校验
 
@@ -166,6 +166,8 @@ PDF 的失败页若在原件中没有可提取文字且没有图片，错误码�
 OCR 文档进入分块、向量化或发布后失败时，记录重试可能再次计费的提示。界面在状态标签下方直接展示摘要，用户可自行选择重试或替换。重试从原件开始。本地并发仍由 `KNOWLEDGE_CONCURRENCY` 限制。
 
 ## 执行、文件与恢复
+
+执行器监控若在发布提交后才取得行锁，仅在同一作业仍占用该库、作业已成功且对应版本已发布时停止轮询，并等待处理协程退出后释放占用。处理阶段检查和发布事务仍要求运行中状态、匹配的执行令牌和实时权限。
 
 执行器随 Web 生命周期启动，持独立 PostgreSQL 会话锁；不支持多 Web 进程或滚动重叠部署。连接失效停止领取并取消本地执行，不重连假装继续持锁。正常停服记 `service_shutdown`，启动将遗留 running 收敛为 `service_restarted`；已开始作业不自动重跑，queued 在重新授权后可继续。
 
@@ -211,7 +213,7 @@ before_chars 默认 300、最大 1600，after_chars 默认 700、最大 4000；�
 
 检索和打开原文结果由服务端生成 `source_url` 与 `citation`，包含库/文档路径、revision_id、offset 和实际 limit。回答将引用附在相应论断旁，不由模型拼 URL，不用 `#source-*` 锚点冒充知识库来源。旧版仍存在且授权有效时读取旧版；删除、清理或失权后明确不可用，不用新版冒充旧证据。
 
-完整工具结果在展示截断前由 `output/knowledge_sources.py` 提取、校验和脱敏。根 Agent 来源随 `assistant_steps`，子 Agent 来源随展示事件保存/重放；前端只从结构化 `knowledge_sources` 建立受控链接白名单，不扫描工具预览正文。元数据仅含标签、状态及版本化 URL，打开时再次授权。前端只展示受控纯文本，不执行原件脚本或宏。
+完整工具结果在展示截断前由 `output/knowledge_sources.py` 提取、校验和脱敏。根 Agent 来源随 `execution_snapshot.steps`，子 Agent 来源随展示事件保存/重放；前端只从结构化 `knowledge_sources` 建立受控链接白名单，不扫描工具预览正文。元数据仅含标签、状态及版本化 URL，打开时再次授权。前端只展示受控纯文本，不执行原件脚本或宏。
 
 ## 页面与 API
 

@@ -7,10 +7,6 @@ export const conversationStorageKey = (userId: string): string =>
 export const projectStorageKey = (userId: string): string =>
   `melonclaw.project_id.${userId}`;
 
-/** 一个用户只归属一个租户，模型选择按用户隔离。 */
-export const modelStorageKey = (userId: string): string =>
-  `melonclaw.model_id.${userId}`;
-
 export function readStorage(key: string): string | null {
   try {
     return localStorage.getItem(key);

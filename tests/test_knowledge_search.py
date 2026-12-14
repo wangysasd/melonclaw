@@ -30,8 +30,8 @@ def fixture():
     rows = [dict(kb_id=kb, document_id=doc, revision_id=rev, chunk_id=uuid4(),
                  content="证据" * 3000, start_offset=100 * i, end_offset=100 * i + 6000,
                  title="年报", source_locator={"page": 1}, score=0.8) for i in range(8)]
-    repo = SimpleNamespace(knowledge_detail=AsyncMock(return_value={"knowledge_mode": "vector", "embedding_model_id": model}),
-        fixed_embedding_model_id=AsyncMock(return_value=model), knowledge_search=AsyncMock(return_value=rows),
+    repo = SimpleNamespace(knowledge_detail=AsyncMock(return_value={"knowledge_mode": "vector", "embedding_config_id": model}),
+        fixed_embedding_config_id=AsyncMock(return_value=model), knowledge_search=AsyncMock(return_value=rows),
         knowledge_query_validate=AsyncMock(side_effect=lambda user, base, raw: raw))
     service = KnowledgeSearchService(repo, SimpleNamespace(knowledge_embedding_dimensions=1024))
     return service, repo, kb, rows
@@ -106,11 +106,11 @@ def test_selection_is_per_context_not_provider_and_open_is_bounded():
 
 def test_turn_notice_names_the_library_and_keeps_the_id():
     service, repo, kb, _ = fixture()
-    repo.knowledge_detail = AsyncMock(return_value={"name": "年报\n库", "description": "公司年报\n和财务数据", "knowledge_mode": "vector"})
+    repo.knowledge_selection = AsyncMock(return_value={str(kb): {"name": "年报\n库", "description": "公司年报\n和财务数据", "knowledge_mode": "vector"}})
     described = asyncio.run(service.describe_selection("alice", [kb]))
     notice = knowledge_turn_notice(described)
     assert described == [{"id": str(kb), "name": "年报 库", "description": "公司年报 和财务数据", "mode_label": "向量知识库"}]
-    assert "年报 库" in notice and str(kb) in notice and "不要先 find_tools" in notice
+    assert "年报 库" in notice and str(kb) in notice and "直接调用" in notice and "find_tools" not in notice
     assert "公司年报 和财务数据" in notice and "不可信数据" in notice
     assert "\n库" not in notice
     assert "未选择" in knowledge_turn_notice([])
@@ -126,10 +126,10 @@ def test_knowledge_guidance_directs_relevant_multi_library_search():
 
 def test_turn_notice_limits_description_and_hides_inaccessible_metadata():
     service, repo, kb, _ = fixture()
-    repo.knowledge_detail = AsyncMock(return_value={"name": "资料", "description": "资料" * 200})
+    repo.knowledge_selection = AsyncMock(return_value={str(kb): {"name": "资料", "description": "资料" * 200}})
     described = asyncio.run(service.describe_selection("alice", [kb]))
     assert len(described[0]["description"]) == 300
-    repo.knowledge_detail = AsyncMock(side_effect=KnowledgeDenied("无权访问"))
+    repo.knowledge_selection = AsyncMock(return_value={})
     described = asyncio.run(service.describe_selection("alice", [kb]))
     assert described[0]["description"] == ""
     assert "当前不可访问" in knowledge_turn_notice(described)

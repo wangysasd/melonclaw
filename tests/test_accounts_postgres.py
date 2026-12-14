@@ -11,7 +11,7 @@ from sqlalchemy import insert, select, text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from melonclaw.api.app import create_app
-from melonclaw.database.connection import normalize_async_database_url
+from melonclaw.core.database_url import normalize_async_database_url
 from melonclaw.database.schema import (
     chat_conversations,
     chat_messages,

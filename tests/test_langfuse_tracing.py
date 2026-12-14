@@ -177,7 +177,7 @@ def test_chat_adapter_reports_terminal_output_and_closes_events(telemetry):
     tracing, _ = telemetry
     execution = SimpleNamespace(replay_message=None, user_id="u", tenant_id="t", conversation_id=uuid4(),
         run_id=str(uuid4()), content="question", resuming=False, project_id=None,
-        model=SimpleNamespace(profile_id="custom:test"), request_id="r", assistant_message_id=uuid4())
+        model=SimpleNamespace(profile_id="test"), request_id="r", assistant_message_id=uuid4())
     closed = []
 
     async def events():
@@ -201,7 +201,7 @@ def test_actual_background_graph_traces_subagent_and_tool(telemetry, monkeypatch
     from langchain_core.tools import tool
     from test_task_agent import Model, build
 
-    from melonclaw.core.agent import AgentContext
+    from melonclaw.core.agent_context import AgentContext
     from melonclaw.core.task_policy import TaskRunControl
     from melonclaw.services.task_execution import execute_task_agent
 
@@ -210,7 +210,7 @@ def test_actual_background_graph_traces_subagent_and_tool(telemetry, monkeypatch
         """Return a controlled source for tracing verification."""
         return "source result"
 
-    monkeypatch.setattr("melonclaw.core.task_agent.build_task_search_tool", lambda key: internet_search)
+    monkeypatch.setattr("melonclaw.agent.task.build_task_search_tool", lambda key: internet_search)
     tracing, _ = telemetry
     model = Model(responses=[
         AIMessage(content="", tool_calls=[{"name": "task", "args": {
@@ -264,7 +264,7 @@ def test_cancelled_chat_closes_inner_stream_and_resets_trace(telemetry):
     tracing, _ = telemetry
     execution = SimpleNamespace(replay_message=None, user_id="u", tenant_id="t", conversation_id=uuid4(),
         run_id=str(uuid4()), content="question", resuming=False, project_id=None,
-        model=SimpleNamespace(profile_id="custom:test"), request_id="r", assistant_message_id=uuid4())
+        model=SimpleNamespace(profile_id="test"), request_id="r", assistant_message_id=uuid4())
     closed = []
 
     async def events():
@@ -293,7 +293,7 @@ def test_sse_preserves_trace_context_across_events_and_close(telemetry, stop_ear
     closed = []
     execution = SimpleNamespace(replay_message=None, user_id="u", tenant_id="t", conversation_id=uuid4(),
         run_id=str(uuid4()), content="question", resuming=False, project_id=None,
-        model=SimpleNamespace(profile_id="custom:test"), request_id="r", assistant_message_id=uuid4())
+        model=SimpleNamespace(profile_id="test"), request_id="r", assistant_message_id=uuid4())
 
     async def events():
         try:

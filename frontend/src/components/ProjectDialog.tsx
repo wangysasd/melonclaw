@@ -1,3 +1,4 @@
+import { modalDismissal } from "./modalDismissal";
 import { useEffect, useState } from "react";
 import { Input, Modal } from "antd";
 
@@ -60,7 +61,7 @@ export function ProjectDialog({ open, moveConversationId, onClose }: ProjectDial
       confirmLoading={submitting}
       okButtonProps={{ disabled: !name.trim() }}
       destroyOnHidden={false}
-      mask={{ closable: !submitting }}
+      {...modalDismissal(submitting)}
       afterClose={() => setError(null)}
     >
       <div className="project-dialog-body">

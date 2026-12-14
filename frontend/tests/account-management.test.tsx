@@ -1,4 +1,4 @@
-import { App } from "antd";
+import { App, ConfigProvider } from "antd";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { AccountManagement } from "../src/components/AccountManagement";
@@ -7,6 +7,12 @@ import { apiRequest } from "../src/api/client";
 vi.mock("../src/api/client", () => ({ apiRequest: vi.fn() }));
 vi.mock("../src/state/session", () => ({ useSession: () => ({ userId: "admin", refreshUsers: vi.fn().mockResolvedValue(undefined) }) }));
 const user = { user_id: "alice", user_name_zh: "测试用户", tenant_id: "system", tenant_name_zh: "系统", tenant_enabled: true, created_at: "2026-10-06T00:00:00Z" };
+function showAccounts() {
+  render(<ConfigProvider theme={{ token: { motion: false } }}>
+    <App><AccountManagement onClose={vi.fn()} /></App>
+  </ConfigProvider>);
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   Object.defineProperty(window, "matchMedia", { writable: true, value: vi.fn().mockImplementation(() => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() })) });
@@ -14,7 +20,7 @@ beforeEach(() => {
 });
 
 it("edits a name without sending an immutable ID or password, then unmounts the form", async () => {
-  render(<App><AccountManagement onClose={vi.fn()} /></App>);
+  showAccounts();
   await screen.findByText("测试用户");
   fireEvent.click(screen.getByRole("button", { name: /编\s*辑/ }));
   expect((screen.getByLabelText("用户 ID") as HTMLInputElement).disabled).toBe(true);
@@ -26,7 +32,7 @@ it("edits a name without sending an immutable ID or password, then unmounts the 
 });
 
 it("uses a separate password form and keeps errors reviewable", async () => {
-  render(<App><AccountManagement onClose={vi.fn()} /></App>);
+  showAccounts();
   await screen.findByText("测试用户");
   fireEvent.click(screen.getByRole("button", { name: "修改密码" }));
   fireEvent.change(screen.getByLabelText("新密码"), { target: { value: "another-password" } });
@@ -40,7 +46,7 @@ it("uses a separate password form and keeps errors reviewable", async () => {
 
 
 it("returns keyboard focus to the account action after cancelling its dialog", async () => {
-  render(<App><AccountManagement onClose={vi.fn()} /></App>);
+  showAccounts();
   await screen.findByText("测试用户");
   const trigger = screen.getByRole("button", { name: "创建用户" });
   trigger.focus();
@@ -52,7 +58,7 @@ it("returns keyboard focus to the account action after cancelling its dialog", a
 });
 
 it("uses the shared deletion layout and only deletes after explicit confirmation", async () => {
-  render(<App><AccountManagement onClose={vi.fn()} /></App>);
+  showAccounts();
   await screen.findByText("测试用户");
   fireEvent.click(screen.getByRole("button", { name: /删\s*除/ }));
   let dialog = await screen.findByRole("dialog");
@@ -97,9 +103,11 @@ it("displays unified phone verification details across registration, later bindi
     return { items: [] };
   });
 
-  render(<App><AccountManagement onClose={vi.fn()} /></App>);
-  const trigger = await screen.findByRole("button", { name: "alice 的手机号核验详情" });
-  expect(screen.queryByRole("button", { name: "admin 的手机号核验详情" })).toBeNull();
+  showAccounts();
+  const active = within((await screen.findByText("测试用户")).closest("tr")!);
+  const trigger = active.getByRole("button", { name: "alice 的手机号核验详情" });
+  const adminRow = within(screen.getByText("管理员").closest("tr")!);
+  expect(adminRow.queryByRole("button", { name: "admin 的手机号核验详情" })).toBeNull();
   fireEvent.click(trigger);
   const dialog = await screen.findByRole("dialog");
   expect(within(dialog).getByText("手机号核验详情")).toBeTruthy();
@@ -112,16 +120,18 @@ it("displays unified phone verification details across registration, later bindi
   fireEvent.click(within(dialog).getByRole("button", { name: /关\s*闭/ }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 
-  fireEvent.change(screen.getByRole("textbox", { name: "搜索用户 ID、名称或验证编号" }), {
+  const toolbar = within(screen.getByText("含已删除用户").closest<HTMLElement>(".account-toolbar")!);
+  const search = toolbar.getByRole("textbox", { name: "搜索用户 ID、名称或验证编号" });
+  fireEvent.change(search, {
     target: { value: verificationId },
   });
   expect(screen.queryByText("管理员")).toBeNull();
-  fireEvent.click(screen.getByRole("checkbox", { name: "含已删除用户" }));
+  fireEvent.click(toolbar.getByRole("checkbox", { name: "含已删除用户" }));
   const row = (await screen.findByText("已删除")).closest("tr")!;
   expect(within(row).queryByRole("button", { name: "修改密码" })).toBeNull();
   expect(within(row).getByRole("button", { name: "alice 的手机号核验详情" })).toBeTruthy();
   expect(row.textContent).toContain("***8000");
-  fireEvent.change(screen.getByRole("textbox", { name: "搜索用户 ID、名称或验证编号" }), { target: { value: deletedBindId } });
+  fireEvent.change(search, { target: { value: deletedBindId } });
   const unverifiedRow = (await screen.findByText("无注册核验用户")).closest("tr")!;
   expect(within(unverifiedRow).getByText("已删除")).toBeTruthy();
   const oldPhone = within(unverifiedRow).getByRole("button", { name: "bob 的手机号核验详情" });
@@ -146,7 +156,7 @@ it("distinguishes a verified current binding from registration evidence", async 
     bound_verification_id: bindVerificationId,
   };
   vi.mocked(apiRequest).mockImplementation(async (path) => path === "/api/admin/users" ? { items: [bound] } : { items: [] });
-  render(<App><AccountManagement onClose={vi.fn()} /></App>);
+  showAccounts();
   const binding = await screen.findByRole("button", { name: "alice 的手机号核验详情" });
   expect(binding.textContent).toBe("***8000");
   fireEvent.click(binding);

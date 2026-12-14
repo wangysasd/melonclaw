@@ -90,9 +90,11 @@ def without_column(table_name: str, column_name: str) -> list[tuple[str, str]]:
 
 class SchemaVerificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_consistent_schema_passes(self):
-        with patch("melonclaw.database.schema_validation.verify_model_purpose", new_callable=AsyncMock) as verify:
+        with (patch("melonclaw.database.schema_validation.verify_chat_catalog", new_callable=AsyncMock) as verify,
+              patch("melonclaw.database.schema_validation.verify_knowledge", new_callable=AsyncMock) as knowledge):
             await make_database().verify_schema(require_checkpointer=False)
             verify.assert_awaited_once()
+            knowledge.assert_awaited_once()
 
     async def test_missing_column_is_reported(self):
         database = make_database(

@@ -35,7 +35,7 @@
 
 ## 环境和命令
 
-完整静态/离线回归：`scripts/check.sh`。数据库测试仅在受控环境设置 MELONCLAW_TEST_DATABASE_URL 后执行，创建并删除随机 test_tasks_* schema，不修改业务 schema。进程测试使用真实 FastAPI/Cookie/Web 内置 APScheduler，模型为离线替身。前端生产构建执行 `npm --prefix frontend run build`。
+完整静态/离线回归：`scripts/check.sh`。数据库测试仅在受控环境设置 MELONCLAW_TEST_DATABASE_URL 后执行，创建并删除随机 test_tasks_* schema，不修改业务 schema。进程测试使用真实 FastAPI/JWT/Web 内置 APScheduler，模型为离线替身。前端生产构建执行 `npm --prefix frontend run build`。
 
 当前回归映射见上表；最新本机检查与跳过项见[质量记录](../QUALITY_SCORE.md)。服务器 systemd、日志轮转、真实外部模型与线上负载需单独验证，本轮没有复测这些环境。
 

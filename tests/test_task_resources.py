@@ -9,16 +9,25 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
-from langchain_core.tools import tool
+from langchain_core.tools import StructuredTool, tool
 from test_mcp_service import make_row as mcp_row
 from test_task_agent import Model, build, settings_for
 
 from melonclaw.backend.task_skills import TaskSkillBackend
-from melonclaw.core.agent import AgentContext
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.task_policy import TaskRunControl
 from melonclaw.repository.resource_versions import ResourceVersions
 from melonclaw.services.task_execution import execute_task_agent
 from melonclaw.services.task_resources import load_task_resources
+
+
+def extra_read(name="extra_read"):
+    return StructuredTool.from_function(lambda: "ok", name=name, description="Other authorized read",
+                                        metadata={"mcp": True})
+
+
+async def discovery_catalog(*args):
+    return [extra_read(), extra_read("another_read")]
 
 
 def skill(tmp_path, name="finance", *, scope="global", enabled=True, user_enabled=None, body="初版规则"):
@@ -133,7 +142,8 @@ def test_skill_backend_only_reads_authorized_regular_files(tmp_path):
 
 
 @pytest.mark.parametrize("delegate", [False, True])
-def test_background_main_and_child_read_skill_and_call_current_mcp(monkeypatch, tmp_path, delegate):
+@pytest.mark.parametrize("large", [True, False], ids=["discovery", "direct"])
+def test_background_main_and_child_read_skill_and_call_current_mcp(monkeypatch, tmp_path, delegate, large):
     calls, bindings = [], []
     directory, row = skill(tmp_path)
 
@@ -155,7 +165,7 @@ def test_background_main_and_child_read_skill_and_call_current_mcp(monkeypatch, 
         async def get_tools(self, *, server_name):
             if server_name == "broken":
                 raise ConnectionError("不得泄露远端原始错误")
-            return [query_finance, hidden_write]
+            return [query_finance, hidden_write, extra_read()]
 
     monkeypatch.setattr("melonclaw.tool.tools.MultiServerMCPClient", Client)
 
@@ -184,10 +194,15 @@ def test_background_main_and_child_read_skill_and_call_current_mcp(monkeypatch, 
                 catalog = json.loads(results[-1].content)
                 assert catalog["failed_server_count"] == 1
                 names = [n for server in catalog["servers"] for n in server["tools"]]
-                assert len(names) == 1 and "hidden_write" not in names[0]
-                assert names[0] not in visible
-                name, args = "find_tools", {"tool_names": names}
-            elif len(results) == 4:
+                assert len(names) == (2 if large else 1) and not any("hidden_write" in n for n in names)
+                name = next(n for n in names if "query_finance" in n)
+                if large:
+                    assert name not in visible
+                    name, args = "find_tools", {"tool_names": [name]}
+                else:
+                    assert name in visible and "find_tools" not in visible
+                    args = {"symbol": "EXAMPLE"}
+            elif large and len(results) == 4:
                 receipt = json.loads(results[-1].content)
                 assert receipt["status"] == "selected"
                 name, args = receipt["added_tools"][0], {"symbol": "EXAMPLE"}
@@ -200,19 +215,19 @@ def test_background_main_and_child_read_skill_and_call_current_mcp(monkeypatch, 
             ))])
 
     async def run():
-        settings = settings_for(tmp_path)
+        settings = settings_for(tmp_path, tool_pool_size=1)
         resources = await load_task_resources(Resources([row]), settings, "u")
         agent, control, _ = await build(
             monkeypatch, tmp_path, Research(responses=[]), settings=settings,
             skill_mounts=resources.skill_mounts,
             mcp_servers={"finance": {"transport": "http", "url": "https://offline.invalid/mcp"},
                          "broken": {"transport": "http", "url": "https://offline.invalid/broken"}},
-            mcp_tool_allowlists={"finance": ("query_finance",)},
+            mcp_tool_allowlists={"finance": ("query_finance", "extra_read") if large else ("query_finance",)},
         )
         outcome = await execute(agent, control, settings, "parent" if delegate else "执行研究")
         assert outcome.status == "succeeded", outcome
         assert calls == ["EXAMPLE"]
-        assert len(control._discoveries) == 1
+        assert len(control._discoveries) == int(large)
         for user, visible in bindings:
             assert not visible & {"execute", "write_file", "ask_user", "configure_task", "eval", "hidden_write"}
             if user == "child":
@@ -224,7 +239,7 @@ def test_background_main_and_child_read_skill_and_call_current_mcp(monkeypatch, 
 def test_missing_tools_return_normal_success_without_selector_call(monkeypatch, tmp_path):
     async def run():
         model = Model(responses=[
-            AIMessage(content="", tool_calls=[{"name": "find_tools", "args": {"query": "缺少的财务工具"}, "id": "find"}]),
+            AIMessage(content="", tool_calls=[{"name": "list_mcp_tools", "args": {}, "id": "find"}]),
             AIMessage(content="当前没有财务查询工具，本次跳过估值计算。"),
         ])
         agent, control, settings = await build(monkeypatch, tmp_path, model)
@@ -236,6 +251,8 @@ def test_missing_tools_return_normal_success_without_selector_call(monkeypatch, 
 
 @pytest.mark.parametrize("budget,expected", [(TaskRunControl(3, 20), "model_limit"), (TaskRunControl(20, 2), "tool_limit")])
 def test_repeated_discovery_is_stopped_by_run_budget(monkeypatch, tmp_path, budget, expected):
+    monkeypatch.setattr("melonclaw.agent.task.build_mcp_tools", discovery_catalog)
+
     class Loop(Model):
         async def _agenerate(self, messages, **kwargs):
             count = len([m for m in messages if isinstance(m, ToolMessage)])
@@ -244,7 +261,8 @@ def test_repeated_discovery_is_stopped_by_run_budget(monkeypatch, tmp_path, budg
             }]))])
 
     async def run():
-        agent, control, settings = await build(monkeypatch, tmp_path, Loop(responses=[]), control=budget)
+        agent, control, settings = await build(monkeypatch, tmp_path, Loop(responses=[]), control=budget,
+                                               settings=settings_for(tmp_path, tool_pool_size=1))
         outcome = await execute(agent, control, settings)
         assert outcome.status == "failed" and outcome.error_code == expected, outcome
         assert len(control._discoveries) <= settings.tool_selection_max_requests
@@ -254,7 +272,12 @@ def test_repeated_discovery_is_stopped_by_run_budget(monkeypatch, tmp_path, budg
 def test_discovery_allowance_is_shared_with_child(monkeypatch, tmp_path):
     receipts = []
 
+    monkeypatch.setattr("melonclaw.agent.task.build_mcp_tools", discovery_catalog)
+
     class Delegate(Model):
+        def with_structured_output(self, schema, **kwargs):
+            return RunnableLambda(lambda messages: {"tools": []})
+
         async def _agenerate(self, messages, **kwargs):
             user = next(m for m in reversed(messages) if isinstance(m, HumanMessage))
             results = [m for m in messages[messages.index(user) + 1:] if isinstance(m, ToolMessage)]
@@ -273,7 +296,7 @@ def test_discovery_allowance_is_shared_with_child(monkeypatch, tmp_path):
             }]))])
 
     async def run():
-        settings = settings_for(tmp_path, tool_selection_max_requests=1)
+        settings = settings_for(tmp_path, tool_pool_size=1, tool_selection_max_requests=1)
         agent, control, _ = await build(monkeypatch, tmp_path, Delegate(responses=[]), settings=settings)
         outcome = await execute(agent, control, settings, "parent")
         assert outcome.status == "succeeded", outcome
@@ -291,9 +314,9 @@ def test_selector_model_call_consumes_shared_budget(monkeypatch, tmp_path):
 
     async def mcp(*args):
         read_data.metadata = {"mcp": True}
-        return [read_data]
+        return [read_data, extra_read()]
 
-    monkeypatch.setattr("melonclaw.core.task_agent.build_mcp_tools", mcp)
+    monkeypatch.setattr("melonclaw.agent.task.build_mcp_tools", mcp)
 
     class Select(Model):
         def with_structured_output(self, schema, **kwargs):
@@ -306,7 +329,7 @@ def test_selector_model_call_consumes_shared_budget(monkeypatch, tmp_path):
         agent, control, settings = await build(
             monkeypatch, tmp_path,
             Select(responses=[AIMessage(content="", tool_calls=[{"name": "find_tools", "args": {"query": "read data"}, "id": "find"}])]),
-            control=TaskRunControl(2, 20),
+            control=TaskRunControl(2, 20), settings=settings_for(tmp_path, tool_pool_size=1),
         )
         outcome = await execute(agent, control, settings)
         assert selections and outcome.error_code == "model_limit", outcome

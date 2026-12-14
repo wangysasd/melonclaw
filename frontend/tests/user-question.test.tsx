@@ -74,8 +74,8 @@ describe("UserQuestionPanel", () => {
         question={withSingleQuestion({
           question: "选择每天 19:25 执行晚安任务的模型",
           options: [
-            { id: "custom:deepseek-flash", label: "DeepSeek-V4.1-Flash" },
-            { id: "custom:minimax-m3", label: "MiniMax-M3" },
+            { id: "deepseek-flash", label: "DeepSeek-V4.1-Flash" },
+            { id: "minimax-m3", label: "MiniMax-M3" },
           ],
           allow_custom_answer: false,
         })}
@@ -86,7 +86,7 @@ describe("UserQuestionPanel", () => {
     await user.click(screen.getByRole("button", { name: "提交回答并继续" }));
     expect(onSubmit).toHaveBeenCalledWith({
       type: "batch",
-      answers: { "question-1": { type: "option", option_id: "custom:minimax-m3" } },
+      answers: { "question-1": { type: "option", option_id: "minimax-m3" } },
     });
   });
 

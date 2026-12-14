@@ -52,7 +52,7 @@ vi.mock("antd", async (importOriginal) => {
 });
 
 const session = {
-  users: [],
+  account: { user_name_zh: "u1" },
   userId: "u1",
   projectId: "",
   conversationId: "c1" as string | null,
@@ -163,7 +163,7 @@ describe("chatview draft", () => {
   it("copies the displayed user text from the footer outside the bubble", async () => {
     const userMessage: ChatMessage = {
       id: "user-copy", role: "user", content: "第一行\n\n第二行", status: "completed",
-      markdown: false, events: [], assistantSteps: [], phases: [], artifacts: [],
+      markdown: false, observations: [], steps: [], phases: [], artifacts: [],
     };
     chatState.messages = [
       userMessage,
@@ -186,7 +186,7 @@ describe("chatview draft", () => {
 
   it("renders task results with the ordinary assistant layout and no task actions or schedule labels", () => {
     const common: ChatMessage = { id: "normal", role: "assistant", content: "普通回复", status: "completed",
-      markdown: true, events: [], assistantSteps: [], phases: [], artifacts: [] };
+      markdown: true, observations: [], steps: [], phases: [], artifacts: [] };
     chatState.messages = [common, { ...common, id: "scheduled", content: "日报正文", taskContext: { task_run: {
       run_id: "run", task_id: "task", name: "不应展示的任务名", status: "succeeded", trigger_type: "schedule",
       queued_at: "2026-10-15T01:00:00Z", scheduled_for: "2026-10-15T01:00:00Z", error_message: null,
@@ -215,7 +215,7 @@ describe("chatview draft", () => {
   it("stops read-aloud when sending, stopping, switching, leaving, or unmounting", async () => {
     chatState.messages = [{
       id: "a1", role: "assistant", content: "可以朗读", status: "completed",
-      markdown: true, events: [], assistantSteps: [], phases: [], artifacts: [],
+      markdown: true, observations: [], steps: [], phases: [], artifacts: [],
     }];
     const view = render(<ChatView />);
     fireEvent.click(screen.getByRole("button", { name: "朗读" }));
@@ -258,7 +258,7 @@ describe("chatview draft", () => {
 
   it.each(["running", "failed", "cancelled"] as const)("keeps task body visible with ordinary %s feedback", (status) => {
     chatState.messages = [{ id: "scheduled", role: "assistant", content: "已生成的正文", status: status === "running" ? "pending" : status,
-      markdown: true, events: [], assistantSteps: [], phases: [], artifacts: [], taskContext: { task_run: {
+      markdown: true, observations: [], steps: [], phases: [], artifacts: [], taskContext: { task_run: {
         run_id: "run", task_id: "task", name: "任务", status, trigger_type: "schedule",
         queued_at: "2026-10-15T01:00:00Z", scheduled_for: null, error_message: null,
         result_is_partial: true, cancel_requested: false,
@@ -378,7 +378,7 @@ describe("chatview draft", () => {
 
 
 describe("long-running chat feedback", () => {
-  const assistantMessage = (): ChatMessage => ({ id: "a1", role: "assistant", content: "", status: "streaming", markdown: false, events: [], assistantSteps: [], phases: ["responding"] });
+  const assistantMessage = (): ChatMessage => ({ id: "a1", role: "assistant", content: "", status: "streaming", markdown: false, observations: [], steps: [], phases: ["responding"] });
   it("shows streaming text and reasoning in the message, then reconciles tool and final output", () => {
     const usageEvents = [
       { type: "model_usage", call_id: "main", kind: "main", status: "started", input_tokens: null, output_tokens: null },
@@ -390,7 +390,7 @@ describe("long-running chat feedback", () => {
     const step = { id: "s1", ordinal: 0, content: "先分析临时回答", status: "streaming" as const, is_final: false, tool_calls: [], content_blocks: [
       { type: "reasoning" as const, text: "先分析" }, { type: "text" as const, text: "临时回答" },
     ] };
-    chatState.messages = [{ ...assistantMessage(), events: usageEvents, assistantSteps: [step] }];
+    chatState.messages = [{ ...assistantMessage(), observations: usageEvents, steps: [step] }];
     const view = render(<ChatView />);
     expect(view.container.querySelector(".message-body")?.textContent).toContain("临时回答");
     expect(view.container.querySelector(".assistant-reasoning")?.textContent).toContain("先分析");
@@ -399,12 +399,12 @@ describe("long-running chat feedback", () => {
     expect(screen.queryByText(/模型用量|最近一次主模型上下文/)).toBeNull();
 
     const toolStep = { ...step, tool_calls: [{ call_id: "c1", name: "read_file", batch_index: 0, status: "running" as const }] };
-    chatState.messages = [{ ...assistantMessage(), events: usageEvents, assistantSteps: [toolStep] }];
+    chatState.messages = [{ ...assistantMessage(), observations: usageEvents, steps: [toolStep] }];
     view.rerender(<ChatView />);
     expect(view.container.querySelector(".message-body")?.textContent).not.toContain("临时回答");
     expect(view.container.querySelector(".agent-execution-body")?.textContent).toContain("临时回答");
 
-    chatState.messages = [{ ...assistantMessage(), events: usageEvents, status: "completed", content: "最终答复", assistantSteps: [
+    chatState.messages = [{ ...assistantMessage(), observations: usageEvents, status: "completed", content: "最终答复", steps: [
       { ...toolStep, status: "completed", tool_calls: [{ ...toolStep.tool_calls[0], status: "completed" as const }] },
       { id: "s2", ordinal: 1, content: "最终答复", status: "completed", is_final: true, tool_calls: [] },
     ] }];
@@ -455,7 +455,7 @@ describe("long-running chat feedback", () => {
     view.unmount(); vi.unstubAllGlobals();
   });
   it("shows stopped content and uncertain operations with a sync action", () => {
-    chatState.messages = [{ ...assistantMessage(), status: "cancelled", content: "保留下来的回答", assistantSteps: [{
+    chatState.messages = [{ ...assistantMessage(), status: "cancelled", content: "保留下来的回答", steps: [{
       id: "s", ordinal: 0, content: "过程说明", status: "running", is_final: false,
       tool_calls: [{ call_id: "c", name: "execute", batch_index: 0, status: "running", args_preview: '{"command":"job"}' }],
     }] }];
@@ -472,8 +472,8 @@ describe("long-running chat feedback", () => {
 
 it("disables historical recovery buttons while the current conversation is running", () => {
   chatState.messages = [
-    { id: "failed", role: "assistant", content: "", status: "failed", markdown: true, phases: [], events: [], assistantSteps: [] },
-    { id: "stopped", role: "assistant", content: "", status: "cancelled", markdown: true, phases: [], events: [], assistantSteps: [
+    { id: "failed", role: "assistant", content: "", status: "failed", markdown: true, phases: [], observations: [], steps: [] },
+    { id: "stopped", role: "assistant", content: "", status: "cancelled", markdown: true, phases: [], observations: [], steps: [
       { id: "s1", ordinal: 0, content: "", status: "running", is_final: false, tool_calls: [{ call_id: "c", name: "execute", batch_index: 0, status: "running" }] },
     ] },
   ];
@@ -517,7 +517,7 @@ describe("navigation visibility", () => {
 it("preserves the mounted card while reloading history for the same conversation", async () => {
   chatState.messages = [{
     id: "reload", role: "assistant", content: "预览", status: "completed",
-    markdown: true, events: [], assistantSteps: [], phases: [], artifacts: [],
+    markdown: true, observations: [], steps: [], phases: [], artifacts: [],
     uiSpecs: [{
       version: 1, ui_id: "ui_12345678", title: "筛选", mode: "interactive",
       spec: { root: "x", state: { q: "" }, elements: {

@@ -60,3 +60,18 @@ it("lets a user restore personal use from the menu after choosing not to use a s
 
   await waitFor(() => expect(addMcp).toHaveBeenCalledWith(item, "member"));
 });
+
+it("focuses cancel without a Modal deprecation warning when deleting MCP", async () => {
+  const errors = vi.spyOn(console, "error");
+  try {
+    vi.mocked(listMcp).mockResolvedValue({ items: [server("Demo")] });
+    render(<App><McpManager userId="admin" isAdmin notify={notify} /></App>);
+    fireEvent.click(await screen.findByRole("button", { name: "Demo 菜单" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "删除" }));
+    const cancel = await screen.findByRole("button", { name: /取\s*消/ });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    expect(errors.mock.calls.some(([message]) => String(message).includes("autoFocusButton"))).toBe(false);
+  } finally {
+    errors.mockRestore();
+  }
+});

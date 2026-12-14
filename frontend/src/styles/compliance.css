@@ -5,13 +5,13 @@
   border-top: 1px solid var(--line);
   text-align: left;
   color: var(--muted);
-  font-size: 14px;
+  font-size: var(--text-base);
   line-height: 1.8;
   overflow-wrap: anywhere;
 }
 .compliance-statement h2 {
   margin: 0 0 12px;
-  font-size: 14px;
+  font-size: var(--text-base);
   font-weight: 600;
 }
 .compliance-statement p { margin: 0 0 12px; }

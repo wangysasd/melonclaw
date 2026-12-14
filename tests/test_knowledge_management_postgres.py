@@ -12,12 +12,12 @@ from sqlalchemy import insert, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from melonclaw.core.database_url import normalize_async_database_url
 from melonclaw.core.knowledge import KnowledgeConflict, KnowledgeDenied, KnowledgeForbidden
-from melonclaw.core.knowledge_embedding import EMBEDDING_MODEL_KEY, EMBEDDING_PROVIDER_KEY
-from melonclaw.database.connection import normalize_async_database_url
+from melonclaw.core.knowledge_embedding import EMBEDDING_PROVIDER_KEY
 from melonclaw.database.knowledge_ddl import ensure_vector
 from melonclaw.database.knowledge_schema import SEARCH_VIEW_SQL
-from melonclaw.database.model_ddl import verify_model_purpose
+from melonclaw.database.model_ddl import verify_chat_catalog
 from melonclaw.database.schema import KNOWLEDGE_TABLES, metadata, tenants, users
 from melonclaw.repository import BusinessRepository
 from melonclaw.repository.mappers import _now
@@ -48,7 +48,7 @@ async def isolated_repository():
         async with engine.begin() as conn:
             await conn.run_sync(metadata.create_all)
             await conn.execute(text(SEARCH_VIEW_SQL))
-            await verify_model_purpose(conn)
+            await verify_chat_catalog(conn)
             await conn.execute(
                 insert(tenants),
                 [
@@ -82,23 +82,11 @@ async def isolated_repository():
             created_by="owner",
             enabled=True,
         )
-        for key, purpose in [
-            ("chat", "chat"),
-            ("embed", "embedding"),
-            ("parser", "document_parser"),
-        ]:
-            await repo.create_model_row(
-                model_key=key,
-                provider_key="provider",
-                scope="global",
-                source_type="manual",
-                display_name=key,
-                model_name="BAAI/bge-m3" if purpose == "embedding" else key,
-                purpose=purpose,
-                context_window=10000 if purpose == "chat" else None,
-                created_by="owner",
-            )
-            await repo.set_default_model(key)
+        await repo.create_model_row(
+            model_key="chat", provider_key="provider", scope="global", source_type="manual",
+            display_name="chat", model_name="chat", context_window=10000, created_by="owner",
+        )
+        await repo.set_default_model("chat")
         yield repo
     finally:
         await engine.dispose()
@@ -239,20 +227,8 @@ def test_permission_transfer_models_and_cache_publication():
                     )
                     is None
                 )
-            # 文档解析模型不被固定 OCR 引用；固定嵌入引用仍受保护。
-            await repo.update_model_row("parser", model_name="changed", is_default=True)
-            await repo.delete_model_row("parser")
-            with pytest.raises(KnowledgeConflict):
-                await repo.delete_model_row(EMBEDDING_MODEL_KEY)
-            with pytest.raises(KnowledgeConflict):
-                await repo.update_model_row(EMBEDDING_MODEL_KEY, model_name="changed")
-            for changes in [
-                {"base_url": "https://different.example/v1"},
-                {"request_headers": {"X-Revision": "new"}},
-                {"extra_config": {"dimensions": 512}},
-            ]:
-                with pytest.raises(KnowledgeConflict):
-                    await repo.update_provider_row(EMBEDDING_PROVIDER_KEY, **changes)
+            assert await repo.get_provider_row(EMBEDDING_PROVIDER_KEY) is None
+            assert await repo.get_model_row("knowledge-embedding-bge-m3") is None
             before = await repo.resource_versions.read("owner")
             await repo.update_provider_row(
                 "provider", api_key="test-rotated", extra_config={"timeout": 60}
@@ -260,9 +236,9 @@ def test_permission_transfer_models_and_cache_publication():
             assert (await repo.resource_versions.read("owner"))[0] > before[0]
             assert await repo.get_system_default_model_key() == "chat"
             assert [r["model_key"] for r in await repo.list_visible_model_rows("owner")] == ["chat"]
-            await repo.set_default_model("embed")
-            assert (await repo.knowledge_detail("target", kid))["embedding_model_id"] == base[
-                "embedding_model_id"
+            await repo.update_model_row("chat", model_name="changed")
+            assert (await repo.knowledge_detail("target", kid))["embedding_config_id"] == base[
+                "embedding_config_id"
             ]
             with pytest.raises(KnowledgeConflict):
                 await repo.delete_account_user("target")
@@ -313,7 +289,6 @@ def test_tenant_move_keeps_named_grants_and_jobs():
 def test_concurrent_binding_and_semantic_edit_are_serialized():
     async def run():
         async with isolated_repository() as repo:
-            await repo.update_model_row("parser", is_default=False)
             result = await asyncio.wait_for(
                 asyncio.gather(
                     create_base(repo),
@@ -323,8 +298,8 @@ def test_concurrent_binding_and_semantic_edit_are_serialized():
                 10,
             )
             assert isinstance(result[0], dict)
-            # 编辑先发生则绑定到新端点；绑定先发生则编辑明确冲突。
-            assert result[1] is None or isinstance(result[1], KnowledgeConflict)
+            assert result[1] is None
+            assert result[0]["embedding_config_id"] == (await create_base(repo, name="另一库"))["embedding_config_id"]
             # 审计与业务一起回滚，不留下半条授权。
             original = repo._knowledge_event
 

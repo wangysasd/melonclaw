@@ -1,6 +1,7 @@
 """每轮刷新已授权快照的 Skill 摘要，并以精简模板在静态前缀区渲染 Skill 列表。"""
 
 from collections.abc import Callable, Collection, Sequence
+from copy import deepcopy
 from typing import Any
 
 from deepagents.backends.protocol import BackendProtocol
@@ -80,10 +81,7 @@ class SkillRefreshMiddleware(AgentMiddleware):
 
     @staticmethod
     def _copy_update(update: dict) -> dict:
-        copied = {"skills_load_errors": [], **update}
-        if isinstance(copied.get("skills_metadata"), list):
-            copied["skills_metadata"] = list(copied["skills_metadata"])
-        return copied
+        return {"skills_load_errors": [], **deepcopy(update)}
 
     def before_agent(self, state, runtime: Runtime, config: RunnableConfig):
         # 不传旧的 skills_metadata；框架自己的 SkillsMiddleware 负责 prompt 渲染。

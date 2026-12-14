@@ -23,8 +23,8 @@
 | active/2026-09-26-model-provider-yuxi-parity.md | 初始模型种子、私有供应商与清库方案已被替代；保留[当前模型设计](../../design-docs/custom-models.md)及 model_configs/runtime/model 管理测试 |
 | completed/mcp-health-badge.md | McpManager 列表不再自动探测或显示健康胶囊；[MCP 设计](../../design-docs/mcp-two-layer.md)保留主动详情发现、白名单、缓存及取消 |
 | completed/one-tenant-per-user.md | 旧演示用户、客户端身份和重建记录已过时；[唯一租户归属](../../design-docs/one-tenant-per-user.md)与[账户设计](../../design-docs/user-management-login.md)承接现行 Cookie/归属规则 |
-| completed/2026-10-03-response-fluency.md | 按轮次初选被 ToolPoolMiddleware 取代；[按需工具池](../../design-docs/on-demand-tool-pool.md)与[回复协议](../../design-docs/response-fluency.md)承接现行协议和并行工具结果 |
-| completed/2026-10-03-live-response-visibility.md | 旧按轮次预选与单段思考展示已替代；[消息流](../../design-docs/assistant-message-stream.md)保留即时正文、快照对账与隔离边界 |
+| completed/2026-10-03-response-fluency.md | 按轮次初选被 ToolPoolMiddleware 取代；[按需工具池](../../design-docs/on-demand-tool-pool.md)与[回复协议](../../design-docs/custom-models.md)承接现行协议和并行工具结果 |
+| completed/2026-10-03-live-response-visibility.md | 旧按轮次预选与单段思考展示已替代；[消息流](../../design-docs/execution-projection.md)保留即时正文、快照对账与隔离边界 |
 | completed/2026-10-04-execution-visibility.md | 旧独立思考栏与旧失败记录不再作为当前验收；[执行展示](../../design-docs/agent-execution-display.md)保留当前有序思考/工具条目及折叠规则 |
 | note/沙箱原理学习-yuxi-octop.md | 外部项目研究不是本仓库沙箱实现；架构继续明确 LocalShellBackend 非沙箱 |
 | note/上传附件技术设计.md | 保留已实现的类型/权限/请求副本边界到[附件设计](../../design-docs/chat-attachments.md)；未实现 OCR、对象存储与过时依赖源码行号不作为现行功能 |
@@ -33,7 +33,7 @@
 | note/用户租户管理与登录页-MVP需求设计.md | 需求草案的覆盖式约定已由现行账户、租户和两品牌登录设计取代 |
 | note/目录方案.md | [部署](../../deployment.md)、[首次上线](../../first-deployment.md)、[持久文件](../../design-docs/persistent-user-files.md)保留现行目录与模板安装约定 |
 | note/聊天交互优化建议.md | 已实现部分在确认卡、结果组件、长任务反馈与错误恢复设计中；未交付建议不作为产品说明保留 |
-| note/code-review-20261006.md | 四项账户问题已有[修复设计](../../design-docs/account-review-fixes.md)及回归；两项尚存后台流边界明确写入 D13 和质量记录，保留 strict xfail 测试 |
+| note/code-review-20261006.md | 四项账户问题已有[修复设计](../../design-docs/user-management-login.md)及回归；两项尚存后台流边界明确写入 D13 和质量记录，保留 strict xfail 测试 |
 
 共删除 6 份执行计划、11 份本地 Markdown；note/note.md 改为当前能力定位表。note/middleware-luna-review.md 仍对应存在的离线中间件测试，保留带日期的验收证据；本地图片未纳入此次 Markdown 删除范围，也不作为当前状态证明。
 

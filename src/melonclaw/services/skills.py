@@ -64,6 +64,11 @@ class SkillDefinition:
 
 
 def read_skill(directory: Path) -> tuple[str, dict[str, Any]]:
+    content, metadata, _ = read_skill_source(directory)
+    return content, metadata
+
+
+def read_skill_source(directory: Path) -> tuple[str, dict[str, Any], bytes]:
     """只解析普通 UTF-8 文件；诊断不回显 YAML 正文或宿主路径。"""
     if directory.is_symlink() or not SAFE_DIRECTORY_RE.fullmatch(directory.name):
         raise ValueError("技能目录名不合法或目录是符号链接。")
@@ -75,7 +80,8 @@ def read_skill(directory: Path) -> tuple[str, dict[str, Any]]:
     if path.stat().st_size > MAX_SKILL_FILE_SIZE:
         raise ValueError("SKILL.md 超过 10MB 上限。")
     try:
-        content = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
+        content = raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
     except (OSError, UnicodeDecodeError) as exc:
         raise ValueError("SKILL.md 无法读取为 UTF-8 文本。") from exc
     match = FRONTMATTER_RE.match(content)
@@ -97,7 +103,7 @@ def read_skill(directory: Path) -> tuple[str, dict[str, Any]]:
     description = metadata.get("description")
     if not isinstance(description, str) or not description.strip():
         raise ValueError("frontmatter 缺少非空 description。")
-    return content, metadata
+    return content, metadata, raw
 
 
 class SkillCatalog:
@@ -120,16 +126,17 @@ class SkillCatalog:
                 except (ValueError, OSError) as exc:
                     logger.warning("跳过无效 Skill %s：%s", directory.name, type(exc).__name__)
                     continue
-                definitions.append(
-                    SkillDefinition(
-                        id=directory.name,
-                        display_name=self._display_name(metadata, content, directory.name),
-                        description=metadata["description"].strip()[:MAX_SKILL_DESCRIPTION_LENGTH],
-                        virtual_path=f"{root.route_prefix}{directory.name}/SKILL.md",
-                        scope=root.scope,
-                    )
-                )
+                definitions.append(self.definition(root, directory, content, metadata))
         return sorted(definitions, key=lambda item: (item.display_name.casefold(), item.key))
+
+    def definition(self, root, directory, content, metadata) -> SkillDefinition:
+        return SkillDefinition(
+            id=directory.name,
+            display_name=self._display_name(metadata, content, directory.name),
+            description=metadata["description"].strip()[:MAX_SKILL_DESCRIPTION_LENGTH],
+            virtual_path=f"{root.route_prefix}{directory.name}/SKILL.md",
+            scope=root.scope,
+        )
 
     def get(self, skill_id: str | None) -> SkillDefinition | None:
         return next((item for item in self.list() if item.key == skill_id), None)

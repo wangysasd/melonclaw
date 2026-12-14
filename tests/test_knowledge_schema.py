@@ -3,8 +3,8 @@ import asyncio
 import os
 
 import pytest
-from sqlalchemy import create_mock_engine, inspect, text
-from sqlalchemy.ext.asyncio import create_async_engine
+from isolated_postgres import isolated_engine
+from sqlalchemy import create_mock_engine, text
 
 from melonclaw.database.knowledge_ddl import create_knowledge
 from melonclaw.database.schema import KNOWLEDGE_TABLES, metadata
@@ -44,14 +44,7 @@ def test_knowledge_ddl_has_fixed_vector_and_cyclic_foreign_key():
 @pytest.mark.skipif(not os.getenv('MELONCLAW_TEST_DATABASE_URL'), reason='需要隔离 PostgreSQL 测试库及 pgvector')
 def test_knowledge_postgres_upgrade_and_constraints():
     async def run():
-        engine = create_async_engine(os.environ['MELONCLAW_TEST_DATABASE_URL'])
-        async with engine.connect() as preflight:
-            existing = await preflight.run_sync(lambda sync: inspect(sync).get_table_names())
-            if existing:
-                await engine.dispose()
-                pytest.skip('此测试要求专用空测试数据库，不修改已有表')
-        # 此测试仅接受由执行者提供的专用测试库，事务回滚所有业务对象。
-        async with engine.connect() as conn:
+        async with isolated_engine() as engine, engine.connect() as conn:
             transaction = await conn.begin()
             try:
                 await conn.execute(text('CREATE TABLE users(user_id varchar(64) PRIMARY KEY, tenant_id varchar(64))'))
@@ -89,7 +82,6 @@ def test_knowledge_postgres_upgrade_and_constraints():
                 assert await conn.scalar(text('SELECT count(*) FROM knowledge_search_chunks')) == 0
             finally:
                 await transaction.rollback()
-                await engine.dispose()
     asyncio.run(run())
 
 
@@ -99,13 +91,7 @@ def test_knowledge_init_schema_is_valid():
     from melonclaw.database.knowledge_schema import SEARCH_VIEW_SQL
 
     async def run():
-        engine = create_async_engine(os.environ['MELONCLAW_TEST_DATABASE_URL'])
-        async with engine.connect() as preflight:
-            existing = await preflight.run_sync(lambda sync: inspect(sync).get_table_names())
-            if existing:
-                await engine.dispose()
-                pytest.skip('此测试要求专用空测试数据库，不修改已有表')
-        async with engine.connect() as conn:
+        async with isolated_engine() as engine, engine.connect() as conn:
             tx = await conn.begin()
             try:
                 await ensure_vector(conn)
@@ -114,5 +100,4 @@ def test_knowledge_init_schema_is_valid():
                 await verify_knowledge(conn, KNOWLEDGE_TABLES)
             finally:
                 await tx.rollback()
-                await engine.dispose()
     asyncio.run(run())

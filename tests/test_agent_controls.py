@@ -18,7 +18,8 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from melonclaw.core.agent_controls import build_agent_controls
+from melonclaw.agent.controls import build_agent_controls
+from melonclaw.agent.profile import CHAT_CHILD
 from melonclaw.core.agent_errors import execution_error_code, retry_transient_model_error
 from melonclaw.core.chat_model import ModelInvocationError
 from melonclaw.core.config import Settings, load_settings
@@ -138,8 +139,7 @@ def test_real_v3_stream_retries_failure_before_first_fragment(monkeypatch):
         monkeypatch.setattr(ChatOpenAI, '_astream', stream)
         model = ProviderChatOpenAI(model='offline', api_key='offline-placeholder', max_retries=0)
         agent = create_agent(model, middleware=controls(agent_retry_initial_delay=0, agent_retry_max_delay=0))
-        agent.melonclaw_usage_enabled = True
-        events = [e async for e in iter_research_events(agent, {'messages': [HumanMessage(content='hi', id='u')]}, {})]
+        events = [e async for e in iter_research_events(agent, {'messages': [HumanMessage(content='hi', id='u')]}, {}, usage_enabled=True)]
         assert len(attempts) == 2
         assert 'success' in ''.join(e.get('delta', '') for e in events)
         assert {e['status'] for e in events if e['type'] == 'model_usage'} >= {'completed', 'failed'}
@@ -169,7 +169,7 @@ def test_context_overflow_triggers_summary_fallback_without_transient_retry():
 
 
 def test_official_todo_is_optional_and_updates_graph_state():
-    from melonclaw.core.agent_controls import TODO_TOOL_DESCRIPTION
+    from melonclaw.agent.controls import TODO_TOOL_DESCRIPTION
 
     async def run():
         enabled = controls()
@@ -477,7 +477,7 @@ def test_task_run_control_stop_drains_and_maps_graph_drained():
 
     from langgraph.errors import GraphDrained
 
-    from melonclaw.core.agent import AgentContext
+    from melonclaw.core.agent_context import AgentContext
     from melonclaw.core.task_policy import TaskRunControl
     from melonclaw.services.task_execution import execute_task_agent
 
@@ -630,13 +630,13 @@ def test_per_tool_soft_limit_config_validation_and_scope():
     main_names = {
         mw.name
         for mw in build_agent_controls(
-            Model(responses=[AIMessage(content='ok')]), StateBackend(), settings, scope='main',
+            Model(responses=[AIMessage(content='ok')]), StateBackend(), settings,
         )
     }
     child_names = {
         mw.name
         for mw in build_agent_controls(
-            Model(responses=[AIMessage(content='ok')]), StateBackend(), settings, scope='subagent',
+            Model(responses=[AIMessage(content='ok')]), StateBackend(), settings, profile=CHAT_CHILD,
         )
     }
     assert 'ToolCallLimitMiddleware[internet_search]' not in main_names

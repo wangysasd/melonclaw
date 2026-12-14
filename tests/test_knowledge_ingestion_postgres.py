@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -13,6 +14,7 @@ from test_knowledge_management_postgres import create_base, isolated_repository
 from melonclaw.core.knowledge import KnowledgeConflict, KnowledgeDenied
 from melonclaw.database.schema import KNOWLEDGE_TABLES
 from melonclaw.repository.mappers import _now
+from melonclaw.services.knowledge_executor import KnowledgeExecutor
 
 pytestmark = pytest.mark.skipif(
     not os.getenv("MELONCLAW_TEST_DATABASE_URL"), reason="需要隔离 test PostgreSQL 及 pgvector"
@@ -31,7 +33,7 @@ async def uploaded(repo, base, actor="owner", doc_id=None):
         source_byte_size=10,
         mime_type="text/plain",
         request_id=str(uuid4()),
-        processing_spec={"extension": ".txt"},
+        embedding_config_id=base["embedding_config_id"], processing_spec={"extension": ".txt"},
         replace=doc_id is not None,
     )
 
@@ -48,6 +50,44 @@ def records(content):
             "vector": json.dumps([1.0] + [0.0] * 1023),
         }
     ]
+
+
+def test_monitor_waits_for_cleanup_when_publication_wins_the_race(tmp_path, caplog):
+    async def run():
+        async with isolated_repository() as repo:
+            await uploaded(repo, await create_base(repo))
+            job = await repo.knowledge_claim((await repo.knowledge_queue())[0])
+            executor = KnowledgeExecutor(SimpleNamespace(data_root=tmp_path, knowledge_job_timeout_seconds=10), repo)
+            checking, published, cleaned = asyncio.Event(), asyncio.Event(), asyncio.Event()
+            check = repo.knowledge_job_check
+
+            async def monitor(*args, **kwargs):
+                checking.set()
+                await published.wait()
+                result = await check(*args, **kwargs)
+                cleaned.set()
+                return result
+
+            async def process(job):
+                await checking.wait()
+                await repo.knowledge_publish(job, "测试", records("测试"))
+                published.set()
+                await cleaned.wait()
+
+            await check(job, "publishing")
+            repo.knowledge_job_check = monitor
+            executor.processor.run = process
+            await executor.execute(job)
+            assert published.is_set() and cleaned.is_set()
+            assert "knowledge job failed" not in caplog.text
+            with pytest.raises(KnowledgeConflict):
+                await check(job, "embedding")
+            async with repo.engine.connect() as conn:
+                assert await conn.scalar(select(jobs.c.status)) == "succeeded"
+                assert await conn.scalar(select(jobs.c.execution_exited))
+                assert await conn.scalar(select(bases.c.active_pipeline_job_id)) is None
+
+    asyncio.run(run())
 
 
 def test_publish_is_atomic_and_published_content_is_immutable():
@@ -202,4 +242,21 @@ def test_document_list_selects_latest_source_jobs_with_stable_ties():
             assert item['source_job']['id'] == latest['id']
             assert by_id[missing['document_id']]['source_job']['id'] == missing['id']
 
+    asyncio.run(run())
+
+
+def test_wrong_embedding_space_cannot_upload_or_publish():
+    async def run():
+        async with isolated_repository() as repo:
+            base = await create_base(repo)
+            with pytest.raises(KnowledgeConflict):
+                await uploaded(repo, {**base, "embedding_config_id": "0" * 64})
+            assert not await repo.knowledge_queue()
+            await uploaded(repo, base)
+            job = await repo.knowledge_claim((await repo.knowledge_queue())[0])
+            with pytest.raises(KnowledgeConflict):
+                await repo.knowledge_publish({**job, "embedding_config_id": "0" * 64}, "test", records("test"))
+            async with repo.engine.connect() as conn:
+                assert not await conn.scalar(select(func.count()).select_from(chunks))
+                assert await conn.scalar(select(documents.c.active_revision_id)) is None
     asyncio.run(run())

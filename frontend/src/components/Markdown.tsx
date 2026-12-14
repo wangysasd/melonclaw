@@ -1,3 +1,4 @@
+import { lazyView } from "./lazyView";
 import { Component, lazy, memo, Suspense, useState, type ReactNode } from "react";
 import { XMarkdown, type ComponentProps, type XMarkdownProps } from "@ant-design/x-markdown";
 import "@ant-design/x-markdown/themes/light.css";
@@ -13,7 +14,8 @@ import { useKnowledgeCitation, useKnowledgeSourceAllow } from "./KnowledgeCitati
 
 const CodeHighlighter = lazy(() => import("@ant-design/x/es/code-highlighter"));
 const MathMarkdown = lazy(() => import("./MathMarkdown"));
-const MermaidDiagram = lazy(() => import("./MermaidDiagram"));
+const MermaidDiagram = lazyView("图表", () => import("./MermaidDiagram"),
+  ({ source }) => <pre><code>{source}</code></pre>);
 
 /** Markdown 扩展失败时只影响当前回复，并保留可读纯文本。 */
 export class MarkdownBoundary extends Component<

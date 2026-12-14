@@ -7,6 +7,8 @@ import type { McpServer, ModelOption, ServiceStatus, SkillOption } from "../type
 interface ToolCatalogDialogProps {
   open: boolean;
   userId: string;
+  knownSkills?: SkillOption[];
+  skillsLoading?: boolean;
   status: ServiceStatus | null;
   modelOptions: ModelOption[];
   onClose: () => void;
@@ -54,7 +56,8 @@ const skillTools = TOOL_CATALOG.filter(tool => SKILL_TOOLS.has(tool.name));
 const mcpTools = TOOL_CATALOG.filter(tool => tool.category === "mcp");
 const initialDirectory = { items: [], error: "", loading: true };
 
-export function ToolCatalogDialog({ open, userId, status, modelOptions, onClose }: ToolCatalogDialogProps) {
+export function ToolCatalogDialog({ open, userId, knownSkills, skillsLoading, status, modelOptions, onClose }: ToolCatalogDialogProps) {
+  const hasSkills = Boolean(knownSkills);
   const [catalog, setCatalog] = useState<{ userId: string; skills: Directory<SkillOption>; mcp: Directory<McpServer> } | null>(null);
   useEffect(() => {
     if (!open) return;
@@ -68,10 +71,10 @@ export function ToolCatalogDialog({ open, userId, status, modelOptions, onClose 
         if (!controller.signal.aborted) setCatalog(current => current ? { ...current, [kind]: { items: [], loading: false, error: "目录暂时无法加载，请重新打开重试。" } } : current);
       }
     };
-    void load("skills");
+    if (!hasSkills) void load("skills");
     void load("mcp");
     return () => controller.abort();
-  }, [open, userId]);
+  }, [open, userId, hasSkills]);
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => { if (event.key === "Escape") onClose(); };
@@ -79,7 +82,7 @@ export function ToolCatalogDialog({ open, userId, status, modelOptions, onClose 
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [onClose, open]);
   if (!open) return null;
-  const skills = catalog?.userId === userId ? catalog.skills : initialDirectory;
+  const skills = knownSkills ? { items: knownSkills, loading: Boolean(skillsLoading), error: "" } : catalog?.userId === userId ? catalog.skills : initialDirectory;
   const mcp = catalog?.userId === userId ? catalog.mcp : initialDirectory;
   const availableModels = modelOptions.filter(model => model.available);
   const enabledMcp = mcp.items.filter(server => server.effective_enabled);

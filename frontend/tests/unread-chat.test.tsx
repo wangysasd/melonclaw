@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { useUnreadChat } from "../src/hooks/useUnreadChat";
 import type { ChatMessage } from "../src/state/chatStream";
 
-const message: ChatMessage = { id: "a", role: "assistant", content: "", status: "streaming", markdown: false, events: [], assistantSteps: [], phases: [] };
+const message: ChatMessage = { id: "a", role: "assistant", content: "", status: "streaming", markdown: false, observations: [], steps: [], phases: [] };
 
 describe("unread updates while reading history", () => {
   it("does not mark scrolling alone, marks text deltas, and clears on acknowledgement or returning", () => {
@@ -22,7 +22,7 @@ describe("unread updates while reading history", () => {
   });
   it("includes tool results and terminal status but never carries unread across contexts or history reloads", () => {
     const { result, rerender } = renderHook(({ messages, key, loading }) => useUnreadChat(messages, key, true, loading), { initialProps: { messages: [message], key: "user:c1", loading: false } });
-    const updated = { ...message, assistantSteps: [{ id: "s", ordinal: 0, status: "completed" as const, content: "", is_final: false, tool_calls: [{ call_id: "c", name: "read_file", batch_index: 0, status: "completed" as const }] }] };
+    const updated = { ...message, steps: [{ id: "s", ordinal: 0, status: "completed" as const, content: "", is_final: false, tool_calls: [{ call_id: "c", name: "read_file", batch_index: 0, status: "completed" as const }] }] };
     rerender({ messages: [updated], key: "user:c1", loading: false });
     expect(result.current.hasUnread).toBe(true);
     rerender({ messages: [message], key: "user:c2", loading: false });

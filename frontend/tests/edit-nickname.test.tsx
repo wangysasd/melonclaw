@@ -4,12 +4,17 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { AccountSettingsDialog } from "../src/components/AccountSettingsDialog";
 import { GlobalNav } from "../src/components/GlobalNav";
 import { UserPicker } from "../src/components/UserPicker";
-import { getAuthConfig, getAuthSession, logout, updateProfile } from "../src/api/auth";
+import { logout, updateProfile } from "../src/api/auth";
 
 const { refreshUsers, mockSession } = vi.hoisted(() => ({
   refreshUsers: vi.fn(),
   mockSession: {
     userId: "alice",
+    smsLogin: false,
+    account: {
+      user_name_zh: "王小明", tenant_name_zh: "用户alice", tenant_status: "active", phone_tail: "1234",
+      permissions: { bind_phone: false, switch_user: false },
+    },
     users: [
       {
         user_id: "alice",
@@ -30,8 +35,6 @@ const { refreshUsers, mockSession } = vi.hoisted(() => ({
 }));
 
 vi.mock("../src/api/auth", () => ({
-  getAuthConfig: vi.fn(),
-  getAuthSession: vi.fn(),
   logout: vi.fn(),
   updateProfile: vi.fn(),
 }));
@@ -39,22 +42,24 @@ vi.mock("../src/state/session", () => ({
   useSession: () => ({ ...mockSession, refreshUsers }),
 }));
 
+function showNavigation() {
+  render(
+    <App>
+      <GlobalNav
+        view="chat"
+        onHome={vi.fn()}
+        onResources={vi.fn()}
+      />
+    </App>,
+  );
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   refreshUsers.mockResolvedValue(undefined);
-  vi.mocked(getAuthConfig).mockResolvedValue({
-    passwordless: false,
-    assistant_name: "Melon",
-    registration: false,
-    sms_login: false,
-  });
-  vi.mocked(getAuthSession).mockResolvedValue({
-    user_id: "alice",
-    user_name_zh: "王小明",
-    tenant_id: "u1",
-    tenant_name_zh: "用户alice",
-    phone_tail: "1234",
-  });
+  mockSession.smsLogin = false;
+  mockSession.account.phone_tail = "1234";
+  mockSession.account.permissions = { bind_phone: false, switch_user: false };
   vi.mocked(logout).mockResolvedValue(undefined);
   Object.defineProperty(window, "matchMedia", {
     configurable: true,
@@ -108,17 +113,7 @@ it("validates blank input and trims the nickname before submitting", async () =>
 it("opens one account dialog from the avatar and restores focus on close", async () => {
   vi.mocked(updateProfile).mockResolvedValue({ ok: true, user_name_zh: "李大明" });
 
-  render(
-    <App>
-      <GlobalNav
-        view="chat"
-        onHome={vi.fn()}
-        onResources={vi.fn()}
-        onAmp={vi.fn()}
-        onMindera={vi.fn()}
-      />
-    </App>,
-  );
+  showNavigation();
 
   const avatarButton = await screen.findByRole("button", { name: "当前用户：王小明" });
   expect(screen.queryByRole("button", { name: "当前用户：王小明-用户alice" })).toBeNull();
@@ -161,31 +156,10 @@ it("opens one account dialog from the avatar and restores focus on close", async
 }, 15_000);
 
 it("offers direct phone binding inside security tab when sms login is enabled for unbound users", async () => {
-  vi.mocked(getAuthConfig).mockResolvedValue({
-    passwordless: false,
-    assistant_name: "Melon",
-    registration: false,
-    sms_login: true,
-  });
-  vi.mocked(getAuthSession).mockResolvedValue({
-    user_id: "alice",
-    user_name_zh: "王小明",
-    tenant_id: "u1",
-    tenant_name_zh: "用户alice",
-    phone_tail: "",
-  });
-
-  render(
-    <App>
-      <GlobalNav
-        view="chat"
-        onHome={vi.fn()}
-        onResources={vi.fn()}
-        onAmp={vi.fn()}
-        onMindera={vi.fn()}
-      />
-    </App>,
-  );
+  mockSession.smsLogin = true;
+  mockSession.account.phone_tail = "";
+  mockSession.account.permissions.bind_phone = true;
+  showNavigation();
 
   const avatarButton = await screen.findByRole("button", { name: "当前用户：王小明" });
   fireEvent.click(avatarButton);
@@ -199,12 +173,7 @@ it("offers direct phone binding inside security tab when sms login is enabled fo
 });
 
 it("shows only user name without tenant suffix in UserPicker", async () => {
-  vi.mocked(getAuthConfig).mockResolvedValue({
-    passwordless: true,
-    assistant_name: "Melon",
-    registration: false,
-    sms_login: false,
-  });
+  mockSession.account.permissions.switch_user = true;
 
   render(
     <App>
@@ -213,6 +182,7 @@ it("shows only user name without tenant suffix in UserPicker", async () => {
   );
 
   const trigger = await screen.findByRole("button", { name: "更换用户" });
-  expect(trigger.textContent).toContain("王小明");
-  expect(trigger.textContent).not.toContain("王小明-用户alice");
+  fireEvent.click(trigger);
+  const item = await screen.findByRole("menuitem", { name: "王小明" });
+  expect(item.textContent).not.toContain("王小明-用户alice");
 });

@@ -22,7 +22,7 @@ export function McpManager({ userId, isAdmin, notify }: {
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [editor, setEditor] = useState<{ existing?: McpServer; fixedSlug?: string } | null>(null);
+  const [editor, setEditor] = useState<{ existing?: McpServer } | null>(null);
   const [toolDialog, setToolDialog] = useState<McpToolDialog | null>(null);
   const alive = useRef(true);
   const generation = useRef(0);
@@ -109,7 +109,7 @@ export function McpManager({ userId, isAdmin, notify }: {
         : "此连接器及凭据将被永久删除，删除后将无法继续使用此服务。"}</p>
       <p className="mcp-confirm-note">此操作无法撤销，配置变更从下一条消息生效。</p>
     </div>,
-    okText: item.shadows_global ? "删除并恢复共享" : "确认删除", cancelText: "取消", autoFocusButton: "cancel",
+    okText: item.shadows_global ? "删除并恢复共享" : "确认删除", cancelText: "取消", focusable: { autoFocusButton: "cancel" },
     okButtonProps: { danger: true }, onOk: () => action(() => deleteMcp(item, userId)),
   });
   return <div className="resource-section mcp-manager">
@@ -209,7 +209,7 @@ export function McpManager({ userId, isAdmin, notify }: {
       {!items.length && <p className="resource-empty">还没有 MCP 服务。</p>}
     </Spin>
     {toolDialog && <McpToolDetails key={toolDialog.item.id} dialog={toolDialog} onClose={closeTools} onDiscover={() => void loadTools(toolDialog.item)} />}
-    {editor && <McpEditor userId={userId} isAdmin={isAdmin} existing={editor.existing} fixedSlug={editor.fixedSlug}
+    {editor && <McpEditor userId={userId} isAdmin={isAdmin} existing={editor.existing}
       onClose={() => setEditor(null)} onSaved={() => { setEditor(null); void reload().catch(error => notify.error(String(error))); }} />}
   </div>;
 }

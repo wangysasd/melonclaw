@@ -20,12 +20,12 @@ MelonClaw 是持续演进的 Deep Agents 应用。开发围绕可运行能力、
 | 配置来源、模型与凭据 | [配置](docs/configuration.md)、[模型目录](docs/design-docs/custom-models.md) |
 | Skill / MCP、持久文件 | [资源管理](docs/design-docs/user-skills-and-mcp.md)、[持久文件](docs/design-docs/persistent-user-files.md) |
 | Agent 环境变量、准备流程或缓存失效 | [环境变量与缓存](docs/design-docs/environment-and-preparation.md) |
-| 工具、审批与 PTC | [用户交互与审批](docs/design-docs/user-input-hitl.md)、[按需工具池](docs/design-docs/on-demand-tool-pool.md) |
+| 工具、审批与 PTC | [执行投影与恢复](docs/design-docs/execution-projection.md)、[用户交互与审批](docs/design-docs/user-input-hitl.md)、[按需工具池](docs/design-docs/on-demand-tool-pool.md) |
 | 用户、租户与会话身份 | [账户与登录](docs/design-docs/user-management-login.md)、[JWT 登录](docs/design-docs/jwt-login.md)、[短信注册与登录](docs/design-docs/sms-registration-login.md)、[隐私说明](docs/design-docs/privacy-notice.md)、[唯一租户](docs/design-docs/one-tenant-per-user.md) |
 | 定时任务、对话配置任务、后台 Agent | [定时任务](docs/design-docs/task-center.md)、[当前资源与执行保护](docs/design-docs/task-resources-and-execution-guards.md) |
 | 知识库、固定嵌入、导入、检索与引用 | [知识库设计](docs/design-docs/knowledge-base.md) |
 | 普通聊天附件 | [附件处理](docs/design-docs/chat-attachment-processing.md)、[存储与绑定](docs/design-docs/chat-attachments.md) |
-| 数据库变更、部署、升级与备份 | [架构](docs/ARCHITECTURE.md)、[部署](docs/deployment.md)；知识库另读 [pgvector 安装](ops/PGVECTOR.md) |
+| 数据库变更、部署、升级与备份 | [架构](docs/ARCHITECTURE.md)、[部署](docs/deployment.md)、[切换与回退](docs/database-cutover.md)；知识库另读 [pgvector 安装](ops/PGVECTOR.md) |
 | 复杂改动、分阶段实施 | [执行计划规范](docs/exec-plans/README.md) |
 | 其他设计、质量差距与环境陷阱 | [设计索引](docs/design-docs/index.md)、[质量评分](docs/QUALITY_SCORE.md)、[技术债](docs/exec-plans/tech-debt-tracker.md) |
 | 安装、启动、功能使用与排障 | [README](README.md) |
@@ -35,8 +35,8 @@ MelonClaw 是持续演进的 Deep Agents 应用。开发围绕可运行能力、
 ### 代码边界与固定入口
 
 - 后端位于 `src/melonclaw/`，前端位于 `frontend/`。优先扩展既有模块或提炼可复用组件，保持 Web、Agent、工具、持久化分层；职责独立时才新增包，避免单文件集中实现。
-- 依赖方向由 `tests/test_architecture.py` 强制。新增包先在 `FORBIDDEN_IMPORTS` 声明规则，允许依赖关系见架构文档。
-- 下列后端路径均相对 `src/melonclaw/`：配置走 `core/config.py`；模型目录走 `core/model_catalog.py`，实例走 `core/chat_model.py`；MCP 数据库装配走 `services/mcp.py`，配置校验与白名单走 `core/mcp_config.py`；长期记忆走 `memory/MemoryService`；监控走 `core/tracing.py`；业务数据读写走 `repository/`。不另开旁路。
+- 依赖方向由 `tests/test_architecture.py` 强制。新增包先在 `FORBIDDEN_IMPORTS` 声明规则，允许依赖关系见架构文档。仅 services 可跨包导入 agent，core 不依赖兄弟包。
+- 下列后端路径均相对 `src/melonclaw/`：普通与后台装配走 `agent/chat.py`、`agent/task.py`，角色和工具目录走 `agent/profile.py`、`agent/directory.py`，配置走 `core/config.py`；模型目录走 `core/model_catalog.py`，实例走 `core/chat_model.py`；MCP 数据库装配走 `services/mcp.py`，配置校验与白名单走 `core/mcp_config.py`；长期记忆走 `memory/MemoryService`；监控走 `core/tracing.py`；业务数据读写走 `repository/`。不另开旁路。
 - 监控只使用运行副本，不写业务表或缓存 Agent。新增资源写入口必须遵守 `repository/resource_versions.py` 的提交—发布失效边界，不能仅改数据库而不失效缓存。
 - 缓存预热命中不查询资源版本、不扫描 Skill、不重新解析模型；每请求实时解析身份与会话/项目归属，同次准备复用，恢复请求重验。保留锁、幂等和事务内权限检查；手工 SQL/文件变更后重启。
 - 依赖以 `pyproject.toml`、`uv.lock` 为准，用 `uv sync` 管理；`requirements.txt` 仅维护为 pip 安装清单。
@@ -54,7 +54,7 @@ MelonClaw 是持续演进的 Deep Agents 应用。开发围绕可运行能力、
 | Agent 环境变量资源 | 只从业务数据库经 `services/environment.py` 读取，管理员 global、普通用户 user；个人启用覆盖共享，停用/删除回退共享。基础 HOME/LANG/TZ/LC_* 与 PATH 自动提供，不恢复旧环境透传名单 |
 
 - 初始化只写入无凭据、未启用的供应商模板，不创建默认模型，不从环境变量导入模型。
-- 知识库嵌入与解析均不向用户或管理员开放配置/选择入口。内部模型引用仅用于嵌入外键，不保留解析模型字段。嵌入维度来自配置，但必须匹配当前 `vector(1024)`；更改维度需要独立结构升级及向量重建。
+- 知识库嵌入与解析均不向用户或管理员开放配置/选择入口。知识库仅绑定无凭据的嵌入配置摘要，不写聊天目录，不保存解析模型字段。嵌入维度来自配置，但必须匹配当前 `vector(1024)`；更改维度需要独立结构升级及向量重建。
 - Agent 环境变量聊天输入先脱敏，再经 HITL 提交；值不进入消息、Checkpoint 或追踪。管理页只显示前后各 4 位的脱敏预览，短值全部遮盖；数据库与备份按含凭据数据保护。
 
 ### 数据库与持久数据
@@ -73,7 +73,7 @@ MelonClaw 是持续演进的 Deep Agents 应用。开发围绕可运行能力、
 - 普通聊天主/子 Agent 的 `write_file`、`edit_file`、`delete` 及已启用、白名单允许的 MCP 工具免逐次审批，不用 `ask_user` 请求调用批准；仍受路径、作用域、启用状态、白名单和远端凭据约束。聊天安装/测试 MCP 配置仍走 HITL。
 - 其他有副作用工具须有明确 HITL 或受控权限边界。Shell 的免审批例外仅适用于受信任本地开发；`LocalShellBackend` 不是安全沙箱，共享部署能力须明确隔离方案与限制。
 - PTC/Interpreter 仅纳入已确认无需逐次审批且副作用明确受限的工具；文件写入、Shell、数据库写入、发消息、交易、部署及外部 MCP 不进入 PTC。不能依赖主 Agent 的 HITL 为 PTC 内调用提供保护。
-- 新增工具须说明输入校验、权限、错误处理、脱敏、审批及 PTC 资格；需审批的在 `core/hitl.py` 登记，免审批须注明理由。多模态、文件类型和工具权限由本仓库显式声明，不依赖上游类型推断。
+- 新增工具须说明输入校验、权限、错误处理、脱敏、审批及 PTC 资格；需审批的在 `core/hitl.py` 登记，审批与用户提问分别经 `services/hitl.py` 恢复，免审批须注明理由。多模态、文件类型和工具权限由本仓库显式声明，不依赖上游类型推断。
 - 当前仅支持单 Web 进程，不支持多进程或滚动重叠部署。定时任务在 Web 生命周期内执行，无独立 Worker；锁连接失效即停止，不重连接管，停服/重启终止的运行不自动重跑。
 - 后台任务按所属用户当前权限解析 Skill/MCP，不存资源内容快照；Skill 只读且逐层拒绝符号链接，不开放主机/项目文件、Shell、脚本或文件产物。主/子共用预算与停止保护，缺资源如实说明；运行成功不等于有限目标完成，暂停计划须显式 `complete_task` 并通过终态/版本检查。
 - 对话 `configure_task` 仅限普通聊天主 Agent 操作当前非项目会话，运行时注入身份与真实用户消息；先 inspect 后 save，复用 TaskService 的版本/幂等事务。属于受控写入，无额外 HITL，不进入子 Agent/后台/PTC；新建省略模型只用全局系统默认，缺失时明确报错。

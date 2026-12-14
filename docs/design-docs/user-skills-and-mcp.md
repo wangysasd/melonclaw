@@ -35,3 +35,7 @@ Web 统一使用 JWT，业务 user_id 仅作当前身份断言；服务层再次
 ## 验证
 
 现有覆盖包括 test_skill_lifecycle.py、test_skill_index.py、test_skill_snapshot.py、test_skill_refresh.py、test_mcp_management.py、test_mcp_discovery.py 和对应前端资源测试。数据库场景只使用专用测试连接和随机隔离 schema；外部 Skill、真实 MCP、真实供应商与生产部署需要分别验证。
+
+## 提交与恢复边界
+
+聊天输入先做识别和脱敏，再把配置草稿与消息放入同一事务。services/resource_context.py 复核身份、租户、会话、项目、请求和用户消息，repository/resource_binding.py 在写事务内重验。保留分类型存储及资源提交后的缓存失效。MCP 偏好按用户与 slug 关联，个人同名项停用或失败不回退。Skill 仅有效个人项遮蔽共享。Env 个人停用或删除后回退共享。

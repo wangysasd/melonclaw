@@ -1,3 +1,4 @@
+import { StrictMode } from "react";
 import { App as AntdApp } from "antd";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -25,7 +26,7 @@ async function show(isAdmin: boolean, hasMyKey: boolean, providerType = "openai_
     effective_has_key: true, enabled_models_count: 0, created_by: "admin",
   }] });
   vi.mocked(listManageableModels).mockResolvedValue({ items: [] });
-  render(<AntdApp><ModelSection userId={isAdmin ? "admin" : "member"} isAdmin={isAdmin} notify={notify} /></AntdApp>);
+  render(<AntdApp><ModelSection userId={isAdmin ? "admin" : "member"} isAdmin={isAdmin} canManageGlobalModels={isAdmin} notify={notify} /></AntdApp>);
   await screen.findByText("DeepSeek");
 }
 
@@ -249,4 +250,39 @@ it("shows remote errors and retries with the refresh button", async () => {
   expect((await screen.findByRole("alert")).textContent).toContain("远端暂时不可用");
   fireEvent.click(screen.getByRole("button", { name: "刷新远端模型" }));
   expect(await screen.findByText("恢复的模型")).toBeTruthy();
+});
+
+it("loads each catalog once in StrictMode and starts fresh reads on refresh", async () => {
+  vi.mocked(listManageableProviders).mockClear().mockResolvedValue({ items: [] });
+  vi.mocked(listManageableModels).mockClear().mockResolvedValue({ items: [] });
+  render(<StrictMode><AntdApp><ModelSection userId="member" isAdmin={false} canManageGlobalModels={false} notify={notify} /></AntdApp></StrictMode>);
+  await screen.findByText(/还没有模型供应商/);
+  expect(listManageableProviders).toHaveBeenCalledTimes(1);
+  expect(listManageableModels).toHaveBeenCalledTimes(1);
+  fireEvent.click(screen.getByRole("button", { name: "刷新供应商列表" }));
+  await waitFor(() => expect(listManageableModels).toHaveBeenCalledTimes(2));
+  expect(listManageableProviders).toHaveBeenCalledTimes(2);
+});
+
+it("aborts both old catalog reads and ignores late failures on identity change", async () => {
+  let rejectOld!: (reason: Error) => void;
+  vi.mocked(listManageableProviders).mockClear().mockImplementationOnce(
+    () => new Promise((_, reject) => { rejectOld = reject; }),
+  ).mockResolvedValue({ items: [] });
+  vi.mocked(listManageableModels).mockClear().mockImplementationOnce(
+    () => new Promise(() => {}),
+  ).mockResolvedValue({ items: [] });
+  notify.error.mockClear();
+  const view = (userId: string) => (
+    <AntdApp><ModelSection userId={userId} isAdmin={false} canManageGlobalModels={false} notify={notify} /></AntdApp>
+  );
+  const { rerender } = render(view("first"));
+  await waitFor(() => expect(listManageableModels).toHaveBeenCalledOnce());
+  rerender(view("second"));
+  await waitFor(() => expect(listManageableModels).toHaveBeenCalledTimes(2));
+  expect(vi.mocked(listManageableProviders).mock.calls[0][1]?.aborted).toBe(true);
+  expect(vi.mocked(listManageableModels).mock.calls[0][1]?.aborted).toBe(true);
+  rejectOld(new Error("stale"));
+  await screen.findByText(/还没有模型供应商/);
+  expect(notify.error).not.toHaveBeenCalled();
 });

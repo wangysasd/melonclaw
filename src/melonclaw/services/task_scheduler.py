@@ -6,13 +6,15 @@ from datetime import UTC, datetime
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
-from melonclaw.core.agent import AgentContext, build_research_agent
-from melonclaw.core.task_agent import TaskAgentOptions
+from melonclaw.agent.chat import build_research_agent
+from melonclaw.agent.task import TaskAgentOptions
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.task_errors import TaskError
 from melonclaw.core.task_policy import TaskExecutionError, TaskRunControl
 from melonclaw.core.tracing import Tracing
 from melonclaw.repository.task_history import load_history
 from melonclaw.repository.task_queue import TaskQueueRepository
+from melonclaw.services.mcp_tool_cache import DiscoveryInvalidated
 from melonclaw.services.task_execution import TaskOutcome, TaskProgress, execute_task_agent
 from melonclaw.services.task_history import RunHistoryProvider, prepare_history
 from melonclaw.services.task_resources import load_task_resources
@@ -203,36 +205,46 @@ class TaskScheduler:
 
         async def invoke_agent(user, definition, model, deadline):
             await self.queue.save_model_display_name(run, model.display_name)
-            resources = await load_task_resources(self.service.storage, settings, user.user_id)
             async with self.service.storage.engine.connect() as conn:
                 rows = await load_history(conn, user.user_id, run["config_snapshot"]["history"])
             snapshot = await prepare_history(run["config_snapshot"]["history"], rows, model, settings, content=definition.instruction, control=control)
             await self.queue.save_history(run, snapshot)
             history = RunHistoryProvider(self.service.storage.engine, user.user_id, user.tenant_id, snapshot, rows)
-            mcp_discovery = (
-                await self.mcp_tool_cache.get_or_discover(
-                    resources.mcp_servers, resources.mcp_tool_allowlists
+            for _ in range(3):
+                epoch = self.mcp_tool_cache.epoch_for(user.user_id) if self.mcp_tool_cache else None
+                resources = await load_task_resources(self.service.storage, settings, user.user_id)
+                try:
+                    mcp_discovery = (
+                        await self.mcp_tool_cache.get_or_discover(
+                            resources.mcp_servers, resources.mcp_tool_allowlists, domains=resources.domains
+                        )
+                        if self.mcp_tool_cache is not None and resources.mcp_servers
+                        else None
+                    )
+                except DiscoveryInvalidated:
+                    continue
+                agent = await build_research_agent(
+                    settings,
+                    workspace_dir=settings.workspace_root,
+                    model=model,
+                    checkpointer=self.checkpointer,
+                    unattended=TaskAgentOptions(
+                        control,
+                        search_authorized=bool(settings.deepseek_api_key.strip()),
+                        execution_at=run["started_at"],
+                        scheduled_for=run["scheduled_for"],
+                        history_provider=history,
+                        skill_mounts=resources.skill_mounts,
+                        mcp_servers=resources.mcp_servers,
+                        mcp_tool_allowlists=resources.mcp_tool_allowlists,
+                        mcp_discovery=mcp_discovery,
+                    ),
                 )
-                if self.mcp_tool_cache is not None and resources.mcp_servers
-                else None
-            )
-            agent = await build_research_agent(
-                settings,
-                workspace_dir=settings.workspace_root,
-                model=model,
-                checkpointer=self.checkpointer,
-                unattended=TaskAgentOptions(
-                    control,
-                    search_authorized=bool(settings.deepseek_api_key.strip()),
-                    execution_at=run["started_at"],
-                    scheduled_for=run["scheduled_for"],
-                    history_provider=history,
-                    skill_mounts=resources.skill_mounts,
-                    mcp_servers=resources.mcp_servers,
-                    mcp_tool_allowlists=resources.mcp_tool_allowlists,
-                    mcp_discovery=mcp_discovery,
-                ),
-            )
+                if (resources.generation == await self.service.storage.resource_versions.read(user.user_id)
+                        and (self.mcp_tool_cache is None or self.mcp_tool_cache.epoch_for(user.user_id) == epoch)):
+                    break
+            else:
+                raise TaskExecutionError("resources_changed", "资源配置持续变化，请稍后重新运行。")
             when = deadline.when()
             remaining = (
                 max(0.01, when - asyncio.get_running_loop().time())
@@ -240,7 +252,7 @@ class TaskScheduler:
                 else float(settings.task_execution_timeout_seconds)
             )
             return await execute_task_agent(
-                agent,
+                agent.graph,
                 run_id=run["id"],
                 instruction=definition.instruction,
                 control=control,

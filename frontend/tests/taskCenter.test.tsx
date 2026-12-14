@@ -4,13 +4,14 @@ import { beforeEach, expect, it, vi } from "vitest";
 import TaskCenter from "../src/components/tasks/TaskCenter";
 import { taskApi, type Task, type TaskRun } from "../src/api/tasks";
 
-const sessionState = vi.hoisted(() => ({ userId: "alice", modelOptions: [{ id: "custom:test", display_name: "任务执行模型" }] }));
+const sessionState = vi.hoisted(() => ({ userId: "alice", account: { permissions: { manage_other_tasks: false } }, modelOptions: [{ id: "test", display_name: "任务执行模型" }] }));
 vi.mock("../src/state/session", () => ({ useSession: () => sessionState }));
 vi.mock("../src/api/tasks", () => ({ taskApi: {
   list: vi.fn(), status: vi.fn(), get: vi.fn(), history: vi.fn(), run: vi.fn(), action: vi.fn(), remove: vi.fn(),
 } }));
 
 beforeEach(() => {
+  sessionState.account.permissions.manage_other_tasks = false;
   sessionState.userId = "alice";
   vi.clearAllMocks();
   Object.defineProperty(document, "hidden", { configurable: true, value: false });
@@ -20,7 +21,7 @@ beforeEach(() => {
   const original = window.getComputedStyle;
   vi.spyOn(window, "getComputedStyle").mockImplementation(element => original(element));
   const task = (id: string) => ({ id, conversation_id: `chat-${id}`, name: id, version: 2, status: "enabled", latest_run: run(id), definition: {
-    name: id, instruction: id, model_id: "custom:test", schedule: { kind: "manual" },
+    name: id, instruction: id, model_id: "test", schedule: { kind: "manual" },
   } } as Task);
   const run = (id: string) => ({ id: `run-${id}`, task_id: id, status: "failed", result_is_partial: true,
     result_markdown: `REPORT-${id}`, created_at: "2026-10-14T00:00:00Z" } as TaskRun);
@@ -36,7 +37,7 @@ it("shows separate list columns, Beijing schedule and run times, and compact act
   const open = vi.fn();
   vi.mocked(taskApi.list).mockResolvedValue({ items: [{
     id: "weekly", conversation_id: "chat-weekly", name: "每周行业报告", version: 2, status: "enabled",
-    definition: { name: "每周行业报告", instruction: "整理报告", model_id: "custom:test", schedule: { kind: "weekly", weekday: 0, local_time: "09:00" } },
+    definition: { name: "每周行业报告", instruction: "整理报告", model_id: "test", schedule: { kind: "weekly", weekday: 0, local_time: "09:00" } },
     next_run_at: "2026-10-19T01:00:00Z",
     latest_run: { id: "last", status: "succeeded", created_at: "2026-10-12T00:59:00Z", started_at: "2026-10-12T01:00:00Z" } as TaskRun,
   } as Task], total: 1 });
@@ -63,7 +64,7 @@ it("shows why no future run is scheduled and preserves archived action restricti
     { id: "ended", name: "一次任务", status: "enabled", schedule: { kind: "once", run_at: "2026-10-14T01:00:00Z" } },
     { id: "manual", name: "手动任务", status: "enabled", schedule: { kind: "manual" } },
   ].map(({ schedule, ...task }) => ({ ...task, conversation_id: `chat-${task.id}`, version: 1,
-    definition: { name: task.name, instruction: "整理报告", model_id: "custom:test", schedule },
+    definition: { name: task.name, instruction: "整理报告", model_id: "test", schedule },
   } as Task));
   vi.mocked(taskApi.list).mockResolvedValue({ items: tasks, total: tasks.length });
   render(<App><TaskCenter onClose={vi.fn()} /></App>);
@@ -175,9 +176,10 @@ it("keeps each task's action pending independently when requests finish out of o
 
 it("lets system admin archive or delete any task and keeps other actions with the owner", async () => {
   sessionState.userId = "admin";
+  sessionState.account.permissions.manage_other_tasks = true;
   const task = (id: string, name: string, owner: string, status: Task["status"] = "enabled", overrides: Partial<Task> = {}): Task => ({
     id, conversation_id: `chat-${id}`, owner_user_id: owner, name, version: 3, status,
-    definition: { name, instruction: "整理报告", model_id: "custom:test", schedule: { kind: "manual" } },
+    definition: { name, instruction: "整理报告", model_id: "test", schedule: { kind: "manual" } },
     latest_run: { id: `run-${id}`, task_id: id, status: "succeeded", result_is_partial: false, created_at: "2026-10-14T00:00:00Z" } as TaskRun,
     ...overrides,
   });
@@ -186,7 +188,7 @@ it("lets system admin archive or delete any task and keeps other actions with th
       task("mine", "我的任务", "admin"),
       task("other", "他人日报", "alice", "enabled", {
         model_display_name: "爱丽丝个人模型",
-        definition: { name: "他人日报", instruction: "整理报告", model_id: "custom:alice-personal", schedule: { kind: "manual" } },
+        definition: { name: "他人日报", instruction: "整理报告", model_id: "alice-personal", schedule: { kind: "manual" } },
       }),
       task("old", "已归档他人任务", "bob", "archived"),
     ],
@@ -195,7 +197,8 @@ it("lets system admin archive or delete any task and keeps other actions with th
   vi.mocked(taskApi.remove).mockResolvedValue({ deleted: true, id: "other" });
   const open = vi.fn();
   render(<App><TaskCenter onClose={vi.fn()} onOpenConversation={open} /></App>);
-  const mine = (await screen.findByRole("button", { name: "我的任务" })).closest("tr")!;
+  const mine = (await screen.findByText("我的任务")).closest("tr")!;
+  expect(within(mine).getByRole("button", { name: "我的任务" })).toBeTruthy();
   const other = screen.getByText("他人日报").closest("tr")!;
   expect(within(other).getAllByRole("cell")[1].textContent).toBe("爱丽丝个人模型");
   expect(within(other).queryByRole("button", { name: "他人日报" })).toBeNull();
@@ -203,11 +206,12 @@ it("lets system admin archive or delete any task and keeps other actions with th
   expect((within(other).getByRole("button", { name: /^运\s*行$/ }) as HTMLButtonElement).disabled).toBe(true);
   expect((within(mine).getByRole("button", { name: /^运\s*行$/ }) as HTMLButtonElement).disabled).toBe(false);
   fireEvent.click(within(other).getByRole("button", { name: /更多操作/ }));
+  const actions = within(await screen.findByRole("menu"));
   for (const name of ["查看会话", "编辑", "暂停"]) {
-    expect((await screen.findByRole("menuitem", { name })).getAttribute("aria-disabled")).toBe("true");
+    expect(actions.getByRole("menuitem", { name }).getAttribute("aria-disabled")).toBe("true");
   }
-  expect((await screen.findByRole("menuitem", { name: "结束任务" })).getAttribute("aria-disabled")).not.toBe("true");
-  fireEvent.click(await screen.findByRole("menuitem", { name: "删除任务" }));
+  expect(actions.getByRole("menuitem", { name: "结束任务" }).getAttribute("aria-disabled")).not.toBe("true");
+  fireEvent.click(actions.getByRole("menuitem", { name: "删除任务" }));
   const dialog = await screen.findByRole("dialog");
   expect(dialog.textContent).toContain("删除任务？");
   expect(within(dialog).getByText("他人日报")).toBeTruthy();
@@ -222,6 +226,7 @@ it("lets system admin archive or delete any task and keeps other actions with th
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   const archivedRow = screen.getByText("已归档他人任务").closest("tr")!;
   fireEvent.click(within(archivedRow).getByRole("button", { name: /更多操作/ }));
-  expect((await screen.findByRole("menuitem", { name: "结束任务" })).getAttribute("aria-disabled")).toBe("true");
-  expect((await screen.findByRole("menuitem", { name: "删除任务" })).getAttribute("aria-disabled")).not.toBe("true");
+  const archivedActions = within(await screen.findByRole("menu"));
+  expect(archivedActions.getByRole("menuitem", { name: "结束任务" }).getAttribute("aria-disabled")).toBe("true");
+  expect(archivedActions.getByRole("menuitem", { name: "删除任务" }).getAttribute("aria-disabled")).not.toBe("true");
 });

@@ -6,9 +6,39 @@ from deepagents import create_deep_agent
 from deepagents.backends import FilesystemBackend
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
+from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.memory import InMemorySaver
 
 from melonclaw.middleware.skill_refresh import SkillRefreshMiddleware
+
+
+def spare_tool():
+    return StructuredTool.from_function(lambda: "ok", name="other_mcp", description="Other",
+                                        metadata={"mcp": True})
+
+
+def offline_inputs(tmp_path):
+    from melonclaw.core.config import Settings
+    from melonclaw.core.model_catalog import ResolvedModel
+
+    settings = Settings(
+        workspace_root=tmp_path / "ws",
+        data_root=tmp_path / "data",
+        tool_pool_size=1,
+        agent_usage_enabled=False,
+        agent_todo_enabled=False,
+    )
+    resolved = ResolvedModel(
+        profile_id="offline",
+        display_name="offline",
+        source="custom",
+        adapter_type="openai_compatible",
+        provider="offline",
+        model_name="offline",
+        base_url="https://offline.invalid/v1",
+        api_key="offline-placeholder",
+    )
+    return settings, resolved
 
 
 class ToolModel(FakeMessagesListChatModel):
@@ -27,7 +57,6 @@ def test_same_checkpoint_uses_current_authorized_skill_catalog(tmp_path):
     agent = create_deep_agent(model=model, backend=backend, skills=["/skills/"],
                              middleware=[SkillRefreshMiddleware(backend, ["/skills/"])],
                              checkpointer=checkpointer)
-    agent.melonclaw_skill_references = []  # Compiled graph 支持应用层快照标记。
     config = {"configurable": {"thread_id": "same-thread"}}
 
     async def run():
@@ -73,6 +102,8 @@ def test_cached_snapshot_avoids_rescanning_immutable_skills(tmp_path):
         assert first["skills_metadata"][0]["description"] == "snapshot-v1"
         assert second["skills_metadata"][0]["description"] == "snapshot-v1"
         # 返回副本，防止外部修改污染缓存
+        first["skills_metadata"][0]["description"] = "changed"
+        assert second["skills_metadata"][0]["description"] == "snapshot-v1"
         first["skills_metadata"].clear()
         third = await middleware.abefore_agent({}, None, {})
         assert len(third["skills_metadata"]) == 1
@@ -87,10 +118,9 @@ def test_reading_skill_discloses_only_authorized_include_tools_without_find_tool
     from langchain_core.outputs import ChatGeneration, ChatResult
     from langchain_core.tools import tool
 
-    from melonclaw.core import agent as agent_module
-    from melonclaw.core.agent import AgentContext, build_research_agent
-    from melonclaw.core.config import Settings
-    from melonclaw.core.model_catalog import ResolvedModel
+    from melonclaw.agent import chat as agent_module
+    from melonclaw.agent.chat import build_research_agent
+    from melonclaw.core.agent_context import AgentContext
 
     skill_dir = tmp_path / "skills_shared" / "finance-brief"
     skill_dir.mkdir(parents=True)
@@ -147,36 +177,22 @@ def test_reading_skill_discloses_only_authorized_include_tools_without_find_tool
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content="done"))])
 
     async def fake_build_tools(*args, **kwargs):
-        return [mcp_authorized_quote]
+        return [mcp_authorized_quote, spare_tool()]
 
     model = CapturingToolModel(responses=[])
     monkeypatch.setattr(agent_module, "build_chat_model", lambda *args, **kwargs: model)
     monkeypatch.setattr(agent_module, "build_agent_tools", fake_build_tools)
 
     async def run():
-        settings = Settings(
-            workspace_root=tmp_path / "ws",
-            data_root=tmp_path / "data",
-            agent_usage_enabled=False,
-            agent_todo_enabled=False,
-        )
-        resolved = ResolvedModel(
-            profile_id="offline",
-            display_name="offline",
-            source="custom",
-            adapter_type="openai_compatible",
-            provider="offline",
-            model_name="offline",
-            base_url="https://offline.invalid/v1",
-            api_key="offline-placeholder",
-        )
-        agent = await build_research_agent(
+        settings, resolved = offline_inputs(tmp_path)
+        built = await build_research_agent(
             settings,
             workspace_dir=tmp_path / "ws" / "conv",
             model=resolved,
             checkpointer=InMemorySaver(),
             skill_dirs=(("/skills/", tmp_path / "skills_shared"),),
         )
+        agent = built.graph
         cfg = {"configurable": {"thread_id": "skill-tool-disclosure"}}
         context = AgentContext(
             user_id="u1",
@@ -208,13 +224,14 @@ def test_reading_skill_discloses_only_authorized_include_tools_without_find_tool
 
         filtered_model._agenerate = _answer_only
         monkeypatch.setattr(agent_module, "build_chat_model", lambda *args, **kwargs: filtered_model)
-        filtered_agent = await build_research_agent(
+        built_filtered_agent = await build_research_agent(
             settings,
             workspace_dir=tmp_path / "ws" / "conv",
             model=resolved,
             checkpointer=InMemorySaver(),
             skill_dirs=(("/skills/", tmp_path / "skills_shared"),),
         )
+        filtered_agent = built_filtered_agent.graph
         await filtered_agent.ainvoke(
             {
                 "messages": [
@@ -249,11 +266,9 @@ def test_authorized_skill_tool_resolver_and_unattended_disclosure(monkeypatch, t
     from langchain_core.outputs import ChatGeneration, ChatResult
     from langchain_core.tools import tool
 
-    from melonclaw.core import task_agent as task_agent_module
-    from melonclaw.core.agent import AgentContext
-    from melonclaw.core.config import Settings
-    from melonclaw.core.model_catalog import ResolvedModel
-    from melonclaw.core.task_agent import TaskAgentOptions, build_unattended_agent
+    from melonclaw.agent import task as task_agent_module
+    from melonclaw.agent.task import TaskAgentOptions, build_unattended_agent
+    from melonclaw.core.agent_context import AgentContext
     from melonclaw.core.task_policy import TaskRunControl
     from melonclaw.middleware.skill_refresh import build_authorized_skill_tool_resolver
 
@@ -318,30 +333,15 @@ def test_authorized_skill_tool_resolver_and_unattended_disclosure(monkeypatch, t
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content="task done"))])
 
     async def fake_build_mcp_tools(*args, **kwargs):
-        return [mcp_report_fetch]
+        return [mcp_report_fetch, spare_tool()]
 
     model = UnattendedCapturingModel(responses=[])
     monkeypatch.setattr(task_agent_module, "build_chat_model", lambda *args, **kwargs: model)
     monkeypatch.setattr(task_agent_module, "build_mcp_tools", fake_build_mcp_tools)
 
     async def run():
-        settings = Settings(
-            workspace_root=tmp_path / "ws",
-            data_root=tmp_path / "data",
-            agent_usage_enabled=False,
-            agent_todo_enabled=False,
-        )
-        resolved = ResolvedModel(
-            profile_id="offline",
-            display_name="offline",
-            source="custom",
-            adapter_type="openai_compatible",
-            provider="offline",
-            model_name="offline",
-            base_url="https://offline.invalid/v1",
-            api_key="offline-placeholder",
-        )
-        agent = await build_unattended_agent(
+        settings, resolved = offline_inputs(tmp_path)
+        built = await build_unattended_agent(
             settings,
             model=resolved,
             checkpointer=InMemorySaver(),
@@ -351,6 +351,7 @@ def test_authorized_skill_tool_resolver_and_unattended_disclosure(monkeypatch, t
             ),
             context_schema=AgentContext,
         )
+        agent = built.graph
         result = await agent.ainvoke(
             {"messages": [HumanMessage(id="t1", content="生成每日简报")]},
             {"configurable": {"thread_id": "unattended-skill-tools"}},
@@ -371,10 +372,9 @@ def test_subagent_inherits_skill_filter_and_blocks_filtered_skill_tool_disclosur
     from langchain_core.outputs import ChatGeneration, ChatResult
     from langchain_core.tools import tool
 
-    from melonclaw.core import agent as agent_module
-    from melonclaw.core.agent import AgentContext, build_research_agent
-    from melonclaw.core.config import Settings
-    from melonclaw.core.model_catalog import ResolvedModel
+    from melonclaw.agent import chat as agent_module
+    from melonclaw.agent.chat import build_research_agent
+    from melonclaw.core.agent_context import AgentContext
 
     skill_dir = tmp_path / "skills_shared" / "finance-brief"
     skill_dir.mkdir(parents=True)
@@ -439,36 +439,22 @@ def test_subagent_inherits_skill_filter_and_blocks_filtered_skill_tool_disclosur
             return ChatResult(generations=[ChatGeneration(message=AIMessage(content="child done"))])
 
     async def fake_build_tools(*args, **kwargs):
-        return [mcp_authorized_quote]
+        return [mcp_authorized_quote, spare_tool()]
 
     model = SubagentCapturingModel(responses=[])
     monkeypatch.setattr(agent_module, "build_chat_model", lambda *args, **kwargs: model)
     monkeypatch.setattr(agent_module, "build_agent_tools", fake_build_tools)
 
     async def run():
-        settings = Settings(
-            workspace_root=tmp_path / "ws",
-            data_root=tmp_path / "data",
-            agent_usage_enabled=False,
-            agent_todo_enabled=False,
-        )
-        resolved = ResolvedModel(
-            profile_id="offline",
-            display_name="offline",
-            source="custom",
-            adapter_type="openai_compatible",
-            provider="offline",
-            model_name="offline",
-            base_url="https://offline.invalid/v1",
-            api_key="offline-placeholder",
-        )
-        agent = await build_research_agent(
+        settings, resolved = offline_inputs(tmp_path)
+        built = await build_research_agent(
             settings,
             workspace_dir=tmp_path / "ws" / "conv",
             model=resolved,
             checkpointer=InMemorySaver(),
             skill_dirs=(("/skills/", tmp_path / "skills_shared"),),
         )
+        agent = built.graph
         result = await agent.ainvoke(
             {"messages": [HumanMessage(id="m1", content="delegate-subagent")]},
             {"configurable": {"thread_id": "subagent-skill-filter", "skills": []}},
@@ -497,10 +483,9 @@ def test_skill_disclosed_sensitive_tool_still_enforces_hitl_approval_and_resume(
     from langchain_core.tools import tool
     from langgraph.types import Command
 
-    from melonclaw.core import agent as agent_module
-    from melonclaw.core.agent import AgentContext, build_research_agent
-    from melonclaw.core.config import Settings
-    from melonclaw.core.model_catalog import ResolvedModel
+    from melonclaw.agent import chat as agent_module
+    from melonclaw.agent.chat import build_research_agent
+    from melonclaw.core.agent_context import AgentContext
 
     skill_dir = tmp_path / "skills_shared" / "installer"
     skill_dir.mkdir(parents=True)
@@ -563,29 +548,15 @@ def test_skill_disclosed_sensitive_tool_still_enforces_hitl_approval_and_resume(
     monkeypatch.setattr(agent_module, "build_agent_tools", fake_build_tools)
 
     async def run():
-        settings = Settings(
-            workspace_root=tmp_path / "ws",
-            data_root=tmp_path / "data",
-            agent_usage_enabled=False,
-            agent_todo_enabled=False,
-        )
-        resolved = ResolvedModel(
-            profile_id="offline",
-            display_name="offline",
-            source="custom",
-            adapter_type="openai_compatible",
-            provider="offline",
-            model_name="offline",
-            base_url="https://offline.invalid/v1",
-            api_key="offline-placeholder",
-        )
-        agent = await build_research_agent(
+        settings, resolved = offline_inputs(tmp_path)
+        built = await build_research_agent(
             settings,
             workspace_dir=tmp_path / "ws" / "conv",
             model=resolved,
             checkpointer=InMemorySaver(),
             skill_dirs=(("/skills/", tmp_path / "skills_shared"),),
         )
+        agent = built.graph
         cfg = {"configurable": {"thread_id": "skill-hitl"}}
         context = AgentContext(
             user_id="u1",
@@ -600,7 +571,7 @@ def test_skill_disclosed_sensitive_tool_still_enforces_hitl_approval_and_resume(
         )
         assert paused.get("__interrupt__")
         assert executed == []
-        assert "confirm_skill_install" not in step_tools[0]
+        assert "confirm_skill_install" in step_tools[0] and "find_tools" not in step_tools[0]
         assert "confirm_skill_install" in step_tools[1]
 
         resumed = await agent.ainvoke(

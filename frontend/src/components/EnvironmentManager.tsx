@@ -61,7 +61,7 @@ export function EnvironmentManager({ userId, isAdmin }: Props) {
   }
   return <section className="resource-section environment-manager" aria-label="环境变量管理">
     <div className="resource-section">
-      {error && <Alert type="error" showIcon message={error} action={<Button onClick={() => { const signal = controller.current?.signal; if (signal) void reload(signal); }}>重试</Button>} />}
+      {error && <Alert type="error" showIcon title={error} action={<Button onClick={() => { const signal = controller.current?.signal; if (signal) void reload(signal); }}>重试</Button>} />}
       <div className="resource-actions skill-resource-actions"><Input className="skill-search" prefix={<Icon name="search" size={14} />} aria-label="搜索环境变量" placeholder="搜索变量名或说明" value={search} onChange={event => setSearch(event.target.value)} allowClear />
         <div className="skill-actions-trailing"><Button type="primary" icon={<Icon name="plus" size={14} />} onClick={() => edit()} disabled={busy}>新增环境变量</Button>
           <Button className="action-secondary" icon={<Icon name="refresh-cw" size={14} />} loading={loading} disabled={busy} aria-label="刷新环境变量列表" onClick={() => { const signal = controller.current?.signal; if (signal) void reload(signal); }} />
@@ -99,7 +99,7 @@ export function EnvironmentManager({ userId, isAdmin }: Props) {
             placeholder={editor.row ? "已配置（不回显）；留空保留，输入新值并保存即可更新" : "输入变量值（只保存不回显）"} /></Form.Item>
         <Form.Item name="description" label="说明"><Input.TextArea rows={3} maxLength={500} /></Form.Item>
         <Form.Item name="enabled" label="启用" valuePropName="checked"><Switch /></Form.Item>
-        {error && <Alert type="error" message={error} showIcon />}
+        {error && <Alert type="error" title={error} showIcon />}
       </Form>}
     </Modal>
   </section>;

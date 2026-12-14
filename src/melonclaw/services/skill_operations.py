@@ -108,7 +108,8 @@ class SkillOperations:
                     await storage.update_skill_row(row["id"], **operation["old"])
         shutil.rmtree(journal)
 
-    async def install(self, storage, source: Path, *, row: dict | None, fields: dict, enabled: bool = False) -> dict:
+    async def install(self, storage, source: Path, *, row: dict | None, fields: dict, enabled: bool = False,
+                      binding: dict | None = None) -> dict:
         """调用者持锁且完成版本校验。启停/归属/ID 更新时保持不变。"""
         target = self.target(fields["storage_path"])
         if row is None and target.exists():
@@ -133,18 +134,19 @@ class SkillOperations:
             "new": new,
         }
         write_json(journal / "operation.json", operation)
+        guard = {"binding": binding} if binding else {}
         try:
             if row is None:
                 await storage.create_skill_row(
-                    **fields, skill_id=UUID(skill_id), status="installing", enabled=False
+                    **fields, **guard, skill_id=UUID(skill_id), status="installing", enabled=False
                 )
             else:
-                await storage.update_skill_row(row["id"], status="updating")
+                await storage.update_skill_row(row["id"], status="updating", expected_version=row["version"], **guard)
             target.parent.mkdir(parents=True, exist_ok=True)
             if target.exists():
                 target.rename(journal / "old")
             (journal / "new").rename(target)
-            await storage.update_skill_row(UUID(skill_id), **new)
+            await storage.update_skill_row(UUID(skill_id), expected_version=row["version"] if row else 1, **guard, **new)
         except Exception:
             await self._recover_one(storage, journal, operation)
             raise

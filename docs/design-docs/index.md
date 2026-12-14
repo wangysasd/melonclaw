@@ -1,71 +1,75 @@
 # 设计文档索引
 
-设计文档记录“为什么这样设计”，而不是“代码怎么写的”。实现类细节请写进 `docs/ARCHITECTURE.md` 或对应模块的注释。
+先按领域定位现行契约。权限以服务端复验为准，页面入口和可调用接口分别描述。操作步骤、历史性能和验证结果分开维护。
 
-## 清单
+## 身份、权限与安全
 
-| 文档 | 状态 | 说明 |
-|---|---|---|
-| [个人与共享知识库](knowledge-base.md) | 导入、混合检索与普通聊天已实现 | 固定嵌入，OCR 整份提交到 DeepSeek 官方接口，凭据复用 `DEEPSEEK_API_KEY`。聊天默认关键词+向量 RRF 混合，支持受控降级、有限补查和按需上下文；管理页保留三模式对照。system/admin 可按整库停用、恢复或逻辑删除。后台定时任务仍不读取知识库。共享为所有人、同租户或指定人 |
-| [知识库共享范围](knowledge-base.md#共享范围设计) | 已实现 | 库归个人；所有人、同租户、指定人三选一。同租户按所有者当前租户实时计算，点名授权可跨租户。成员限查看者和编辑者；不迁移早期知识库结构 |
-| [知识库审查修复](knowledge-base.md#授权与账户变化) | 已实现，阶段验证见记录 | 当前账户/作业边界、完整结构化引用、文档最新作业有界查询；历史验证见[执行记录](../exec-plans/completed/2026-11-10-knowledge-review-fixes.md) |
-| [清透磨砂聊天工作区](glass-workspace.md) | 已实现 | 本地玻璃图标、侧栏装饰、欢迎卡片与可访问性边界；侧栏纳入聊天统一面板、纯浅蓝灰分区见 ui-consistency |
-| [Langfuse 调用链监控](langfuse-tracing.md) | 已实现 | 可选开关、普通聊天/恢复/后台任务、运行隔离回调、文本与导出属性脱敏、内容开关、禁止媒体自动上传和停服排空 |
-| [欢迎页研究方向引导](welcome-research-prompts.md) | 已归档 | 欢迎页研究分类和推荐问题卡片已移除 |
-| [定时任务](task-center.md) | 已实现 | 2026-10-15 对话/表单共用配置，聊天创建绑定当前会话；Web 内置 APScheduler（三表、单实例、随 Web 启停）、系统默认模型、当前配置重新运行、北京时间计划、普通 AI 回复布局、累计历史执行/追问、有界摘要和原文读取、有限目标结束；列表分开展示计划与最近/下一次运行，保留五个操作、名称直达会话、运行记录抽屉、移除独立详情与通知前后端；侧栏 30 秒服务端筛选任务摘要、分页合并去重；摘要时限/调用预算、变化落库、只读锁、操作回执保留和增量升级；不维护旧开发结构迁移，[验收记录](task-center-acceptance.md)；列表普通用户仅看自己，system/admin 可查看全部，并可归档或删除任意任务；编辑、运行、运行记录和固定会话仍限所有者 |
-| [定时任务的当前资源与执行保护](task-resources-and-execution-guards.md) | 已实现 | 执行时按当前权限使用只读 Skill/MCP/工具，无资源内容快照；缺失和跳过由结果说明，成功只表示工程正常结束；正常收尾指引与主/子共享发现额度、调用预算、总时限两层保护 |
-| [站点备案展示](compliance-notice.md) | 已实现 | 首次访问直接进入登录页，不展示风险确认弹窗；登录页挂备案号，工作区不挂完整页脚声明 |
-| [用户持久文件与代码升级](persistent-user-files.md) | 已实现 | 运行时 Skill 数据默认移出仓库，明确工作区、数据库和模板的部署边界 |
-| [常驻全局导航](global-navigation.md) | 已实现 | 全局窄栏、定时任务闹钟选中黑色圆盘与白色指针、拓展图标右上方块旋转 45°、rms 品牌开关控制 A/M/登录页及侧栏字标/助手头像/Browser Tab、Home 独立折叠、拓展 TAB 记忆和聊天状态保留 |
-| [Agent 运行控制与用量](agent-runtime-controls.md) | 已实现 | 数据库模型窗口与可见工具摘要计数、任务调用预算（全局模型 1000／工具 5000 + `internet_search`/`web_fetch`/`eval`/`task` 单工具软限额）、工具结果落 Checkpoint 与 v3 工具流前的凭据脱敏、最多两次取数的提示指引、瞬时重试、显式 Todo 启停与跨模型用量账本；主／子装配及审批恢复、流中断行为验收覆盖，无新增表 |
-| [DeepSeek 联网搜索与网页读取](deepseek-web-tools.md) | 已实现 | 普通聊天主/子 Agent 常驻搜索与读取，不占动态工具池；搜索支持发布日期筛选；共用协议校验、有限重试与节流；后台只开放授权搜索 |
-| [聊天语音输入](speech-input.md) | 已实现（含离开聊天时取消） | 浏览器录制 WAV，后端校验上传并代理 DeepSeek ASR，文字插入光标处 |
-| [朗读助手回复](speech-read-aloud.md) | 已实现（含流取消与结束处理） | 已结束助手回复可朗读。服务端代理 DeepSeek PCM，浏览器边收边播 |
-| [按需官方工具选择与会话池](on-demand-tool-pool.md) | 已实现 | 官方选择、find_tools 最终回执与真实名称精确加载、Skill `metadata.include_tools` 授权按需披露、跨消息复用、目录失效、父子隔离与并行预算；内置 DeepSeek 搜索（`internet_search`）与网页读取（`web_fetch`）在装配入口统一包装，真实构建路径已覆盖回归验证 |
-| [MelonClaw 登录页](melonclaw-login-page.md) | 已实现 | 非 RMS 与空品牌的浅蓝玻璃 AI 登录页、响应式表单与原认证链路 |
-| [RMS 登录页](rms-login-page.md) | 已实现 | RMS 品牌左右分栏式登录、玻璃环本地配图、精简文案与原认证链路 |
-| [前端视觉一致性](ui-consistency.md) | 已实现（2026-10-18 精修） | 共享 Token、Ant Design 主题、统一 WorkspaceHeader 顶栏、聊天一体化圆角面板、资源卡片分区底栏、聊天与浮层、窄屏管理列表及触屏侧栏 |
-| [GenUI 聊天内生成界面](genui.md) | 已验收 | 按需图表、交互计费、实时预览和历史回放。销售图卡内筛选零请求，显式重新分析开启新一轮对话 |
-| [聊天结果组件](chat-result-components.md) | 已实现 | 图表、表格、差异和来源组件复用，文件交付沿用标准 Markdown |
-| [对话产物与 HTML 预览](conversation-artifacts.md) | 已实现 | 正文链接与末尾卡片、事务保存的可重建交付索引、完整会话产物抽屉、当前文件语义、自包含 HTML 隔离预览和源码 |
-| [会话／项目文件浏览器](workspace-file-browser.md) | 已实现 | 附件与输出第一层统一根视图、来源胶囊、真实目录原位展开、独立分页／失败重试、只读预览／下载、保留本对话产物来源，无快照 |
-| [长任务状态与停止反馈](long-task-feedback.md) | 已实现 | 观测阶段、已确认任务清单、阅读历史时的新内容提示、取消后的保留与未知结果说明 |
-| [聊天确认与问题卡](chat-interaction-cards.md) | 已实现 | 统一卡片、授权对象摘要、单项直接提交、多项明确选择、问答与授权区分、页面内决定回执；文件工具免逐次审批，保留 Skill/MCP 安装与 MCP 测试审批 |
-| [聊天生成 Skill](chat-skill-creation.md) | 已实现 | 内置 skill-creator、受限文本草稿、聊天来源、角色范围、复用安装审批与文件/数据库恢复 |
-| [聊天安装与更新 MCP](chat-mcp-install.md) | 已实现 | JSON 凭据隔离、同名版本化更新与明确字段保留、测试/保存独立审批、原子幂等回执与下一轮生效 |
-| [MCP 两层配置与 JSON 导入](mcp-two-layer.md) | 已实现 | 角色归属、个人偏好、同名不回退、JSON 单向填表、凭据明文存储与 API 不回显、连接测试、工具白名单交集与缺失诊断、探测调度/缓存、卡片仅展示使用状态、无后台检测、工具权限胶囊对齐与编辑体验、外部工具调用免逐次审批（安装/测试仍审批） |
-| [用户管理与开发登录](user-management-login.md) | 已实现 | 密码登录、本人账号设置、dev 免密、全员切换、软删除与租户启停；自助注册见短信注册与登录；身份凭证见 JWT 登录 |
-| [短信注册与登录](sms-registration-login.md) | 已实现 | 中国大陆手机号注册、短信登录、首次绑号、忘记密码重置及管理员查阅注册核验记录。号码认证服务核验，默认关闭 |
-| [隐私说明与个人信息申请](privacy-notice.md) | 已实现 | 发码前说明、公开 `/privacy`、「意见反馈」内的申请入口。运营邮箱受理，不新增表、不改删除逻辑 |
-| [JWT 登录](jwt-login.md) | 已实现 | 无状态 JWT：载荷只有用户和过期时间，有效性只查用户行；dev 免密与切换重签。不新增表或字段 |
-| [安全审计日志](security-audit-log.md) | 已实现 | 写操作追加到数据目录 `audit/`，至少保留 184 天，覆盖任意连续六个自然月；记录账号、时间、操作、源和目标地址端口、User-Agent 与设备标识。不改表，不记录口令、令牌、完整手机号和消息正文；短信相关目标只记尾号。写入失败可按部署者配置的接收地址告警；未配置或未验证送达时只保留应用警告 |
-| [安全自评与监管协查](security-assessment-operations.md) | 操作流程 | 正式站点验收、账号核验范围、投诉值守、协查台账和模拟演练 |
-| [投诉举报与反馈](reports.md) | 已实现 | 登录页匿名投诉、回复和共享文档举报、系统管理受理办结。查询码只存摘要；办结不自动停用或删除内容 |
-| [用户唯一租户归属](one-tenant-per-user.md) | 已实现 | 用户行固定归属一个租户；服务端解析租户上下文，项目与会话仍按用户归属，Tenant Memory 沿用租户隔离与角色授权 |
-| [聊天附件存储与绑定](chat-attachments.md) | 已实现 | 两阶段上传、消息原子绑定、模型请求副本、权限和清理 |
-| [普通聊天附件上传与处理](chat-attachment-processing.md) | 已实现 | 20 种扩展名、同步 OCR、视觉模型输入、多页 TIFF、XLS、生效限额和验收 |
-| [用户决策 HITL](user-input-hitl.md) | 已实现 | Agent 在关键决策不确定时通过 `ask_user` 暂停，前端展示选项，服务端校验并从原 Checkpoint 恢复；支持完整 `custom:` 模型选项 ID，包含幂等、TTL、历史恢复和当前边界 |
-| [完整 AI 消息流展示](assistant-message-stream.md) | 已实现 | 根 Agent 多轮完整 content（含推理文本）、工具调用/结果、终态保存与历史回放；内部工具选择调用源头隔离，custom 通道报告阶段；子 Agent 使用嵌套执行节点 |
-| [回复流畅性与推理协议](response-fluency.md) | 已实现 | 按需工具池配合供应商推理协议、并行工具结果、有序思考块、实时正文/思考展示、工具前后思考分段、空尾部答案回退、可见轨迹截断；高级配置内的思考格式下拉框标注常见供应商，并与扩展 JSON 同步 |
-| [Agent 执行过程展示](agent-execution-display.md) | 已实现 | 一次运行聚合为一个可折叠执行区域：运行状态与耗时、临时正文预览、按顺序交错的无边框思考条目与工具时间线、最终回答分离与折叠规则 |
-| [执行准备与流式归约去重](execution-stream-performance.md) | 已实现 | 幂等回放与锁后构建、单一消息对事务、共享步骤投影、历史懒加载和前端文本批量归约 |
-| [会话与项目工作区](conversations-and-project-workspaces.md) | 已实现 | 普通会话独立持久工作区，Project 内会话共享项目工作区；包含普通会话加入项目、附件作用域、Agent 缓存与安全边界 |
-| [侧栏项目与会话管理](sidebar-resource-management.md) | 已实现 | 项目展开、资源操作、普通会话的移动级联菜单，以及输入框项目选择器与侧栏的联动 |
-| [内置教程与聊天安装 Skill](chat-skill-install.md) | 已实现 | 教程按需问答、ZIP/GitHub/HTTPS 批量同步与合集展开、同名更新/冲突、清单绑定审批与下一轮启用 |
-| [Skill 生命周期与一致性](skill-lifecycle.md) | 已实现 | 范围身份、统一有效状态、保留身份的内容更新、持久草稿与操作恢复、正文/差异/依赖预览、运行时只读快照 |
-| [用户 Skill 与 MCP 资源管理](user-skills-and-mcp.md) | 已实现 | 管理员直接安装全局共享 Skill、管理全局 MCP，普通用户安装私有 Skill（ZIP/远程两段式）与自建 HTTP MCP；Skill 严格两级 scope、管理操作显式范围、内置源单向同步、按 scope 的 `${VAR}` 安全边界 |
-| [用户自定义模型](custom-models.md) | 已实现 | 供应商固定 global、模型 global/user（数据库与 API 约束）：23 家纯 chat 内置供应商，供应商双列表单及高级配置（显式环境变量凭据兜底、请求头和扩展请求体）、Provider Type 可选 OpenAI Completions 或 Anthropic Messages、未保存配置的只读连接测试，admin 配全局共享默认给全员，用户可配私有；各人启用集合不一样，聊天模型可显式配置图片输入；`custom:` 模型 ID 解析到 `model_configs` 表，api_key 只写不回读 |
-| [空工具名快速失败](tool-name-guard.md) | 已实现 | 出站前验证工具名，避免供应商报错后才定位 |
-| [聊天错误恢复与发送前反馈](chat-error-recovery.md) | 已实现 | 错误来源、只读同步和附件发送前门槛 |
-| [环境变量与聊天准备缓存](environment-and-preparation.md) | 已实现 | 管理员共享／普通用户个人、停用回退、只写值、单项/批量聊天 HITL 与混合消息脱敏；六因子内存缓存、提交发布及请求准备身份归属复用，MCP 业务规则不变；[补充测试矩阵](../exec-plans/completed/2026-10-18-environment-validation.md) |
-| [账户 review 修复](account-review-fixes.md) | 已实现 | 同站来源白名单、刷新乱序、散列校验与公开就绪探测 |
+- [用户／租户管理与开发登录](user-management-login.md)
+- [JWT 登录](jwt-login.md)
+- [用户唯一租户归属](one-tenant-per-user.md)
+- [短信注册与登录](sms-registration-login.md)
+- [隐私政策与个人信息申请](privacy-notice.md)
+- [安全审计日志](security-audit-log.md)
+- [投诉举报与反馈](reports.md)
+- [站点备案展示](compliance-notice.md)
 
-空会话采用[品牌字标和输入框居中布局](ui-consistency.md#空会话布局)。
+## 模型、执行与恢复
 
-## 维护约定
+- [数据库模型目录与供应商配置](custom-models.md)
+- [Agent 运行控制与用量观测](agent-runtime-controls.md)
+- [授权工具目录与按需选择](on-demand-tool-pool.md)
+- [聊天执行投影与快照契约](execution-projection.md)
+- [用户决策 HITL](user-input-hitl.md)
+- [环境变量与聊天准备缓存](environment-and-preparation.md)
+- [DeepSeek 联网搜索与网页读取](deepseek-web-tools.md)
+- [Langfuse 调用链监控](langfuse-tracing.md)
 
-本目录保留当前实现的设计与验证边界，以及已确认但待实现的设计；待实现方案必须在索引和正文明确标注，不作为当前能力说明。模块存在不代表所有页面已挂载；未验证的外部服务、数据库和生产行为必须明确标注。历史方案被替代后，将仍有效的约束合并到现行设计，再删除旧方案，避免靠末尾追加「覆盖前文」维持互相冲突的说明。
+## 资源与持久文件
 
-执行步骤与有日期的验收记录放在 exec-plans；未解决的实现缺口放在技术债清单。note 只保留当前实现的补充笔记，不作为事实来源。上游框架行为应注明核实版本，升级时复核。
+- [用户 Skill 与 MCP 资源管理](user-skills-and-mcp.md)
+- [Skill 生命周期与一致性](skill-lifecycle.md)
+- [内置教程与聊天安装 Skill](chat-skill-install.md)
+- [聊天生成 Skill](chat-skill-creation.md)
+- [MCP 两层配置与 JSON 单向导入](mcp-two-layer.md)
+- [聊天安装与更新 MCP](chat-mcp-install.md)
+- [用户持久文件与代码升级](persistent-user-files.md)
+- [会话与项目工作区](conversations-and-project-workspaces.md)
+- [对话产物与 HTML 预览](conversation-artifacts.md)
+- [会话／项目文件浏览器](workspace-file-browser.md)
 
-知识库早期方案、探针和阶段状态已移入[历史记录](../exec-plans/completed/2026-11-17-knowledge-design-history.md)。当前配置、导入和混合检索以[知识库设计](knowledge-base.md)对应章节为准；历史验收不得直接表述为当前版本已验证。
+## 知识库、附件与任务
+
+- [个人与共享知识库设计](knowledge-base.md)
+- [聊天附件上传设计](chat-attachments.md)
+- [普通聊天附件上传与处理](chat-attachment-processing.md)
+- [定时任务](task-center.md)
+- [定时任务的当前资源与执行保护](task-resources-and-execution-guards.md)
+
+## 页面、消息与交互
+
+- [前端视觉一致性](ui-consistency.md)
+- [MelonClaw 浅蓝登录页](melonclaw-login-page.md)
+- [常驻全局导航](global-navigation.md)
+- [侧栏项目与会话管理](sidebar-resource-management.md)
+- [Agent 执行过程展示](agent-execution-display.md)
+- [长任务状态与停止反馈](long-task-feedback.md)
+- [聊天错误恢复与发送前反馈](chat-error-recovery.md)
+- [聊天确认与问题卡](chat-interaction-cards.md)
+- [聊天结果组件](chat-result-components.md)
+- [MelonClaw GenUI 实施设计（v3.0）](genui.md)
+- [聊天语音输入](speech-input.md)
+- [朗读助手回复](speech-read-aloud.md)
+
+## 操作手册与可复用验收
+
+- [安全自评与监管协查](security-assessment-operations.md)
+- [定时任务简化验收](task-center-acceptance.md)
+- [语音识别与合成测试用例](speech-test-cases.md)
+
+## 部署与证据
+
+- [部署与备份](../deployment.md) · [数据库切换与回退](../database-cutover.md) · [配置来源](../configuration.md)
+- [历史决策和执行记录](../exec-plans/README.md) · [知识库设计史](../exec-plans/completed/2026-11-17-knowledge-design-history.md) · [系统复验](../exec-plans/completed/2026-12-13-phase6.md) · [Phase 6 回归修复](../exec-plans/completed/2026-12-14-phase6-regression.md)
+- [当前质量](../QUALITY_SCORE.md) · [未解决问题](../exec-plans/tech-debt-tracker.md)
+
+每篇现行设计保留一个直接入口。新增或移动时同步知识地图及所有链接。可复用场景描述环境、输入与期望，带日期的结果归执行记录。候选不可写成已上线能力。

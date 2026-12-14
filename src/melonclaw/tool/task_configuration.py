@@ -1,8 +1,10 @@
 """仅普通聊天主 Agent 可用的当前会话任务配置工具。"""
 
+import json
 from typing import Any, Literal
 
 from langchain.tools import ToolRuntime, tool
+from langchain_core.messages import HumanMessage, ToolMessage
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from melonclaw.core.task_configuration import TaskChanges
@@ -26,6 +28,26 @@ class ConfigurationInput(BaseModel):
         return self
 
 
+def _inspected_version(runtime: ToolRuntime[Any]) -> int | None:
+    """只信任本条业务消息之后已完成的工具回执。恢复后仍从图状态验证。"""
+    turn = getattr(runtime.context, "user_message_id", None)
+    messages = runtime.state.get("messages", ())
+    start = next((i for i in range(len(messages) - 1, -1, -1)
+                  if isinstance(messages[i], HumanMessage) and messages[i].id == turn), None)
+    if not turn or start is None:
+        return None
+    for result in reversed(messages[start + 1:]):
+        if isinstance(result, ToolMessage) and result.name == "configure_task":
+            try:
+                value = json.loads(result.content)
+            except (ValueError, TypeError):
+                return None
+            if isinstance(value, dict) and value.get("status") == "ready" and type(value.get("version")) is int:
+                return value["version"]
+            break
+    return None
+
+
 def build_task_configuration_tool(provider):
     @tool("configure_task", args_schema=ConfigurationInput)
     async def configure_task(action: str = "inspect", changes: TaskChanges | None = None,
@@ -47,6 +69,8 @@ def build_task_configuration_tool(provider):
         不指定任务/用户/会话 ID，不立即执行；正在运行的轮次保持原快照，后续使用新配置。
         只根据成功结果说明已保存和下次时间，失败不能声称成功，不通过 Shell/SQL 绕过。
         """
+        if action == "save" and _inspected_version(runtime) != expected_version:
+            return {"status": "error", "code": "inspect_required", "message": "请先单独读取当前任务配置并核对版本。"}
         return await provider.configure(runtime.context, runtime.tool_call_id,
                                         action=action, changes=changes,
                                         expected_version=expected_version)

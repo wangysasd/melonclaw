@@ -45,7 +45,7 @@ export function TaskEditor({ task, onClose, onSaved }: { task?: Task; onClose: (
       if (err instanceof ApiError && err.status > 0 && err.status < 500) pending.current = null;
     } finally { submitting.current = false; setBusy(false); }
   };
-  return <Drawer open title={task ? "编辑任务" : "新建任务"} size={540} onClose={() => { if (!busy) onClose(); }} maskClosable={!busy}
+  return <Drawer open title={task ? "编辑任务" : "新建任务"} size={540} onClose={() => { if (!busy) onClose(); }} mask={{ closable: !busy }}
     footer={<Space className="task-drawer-footer"><Button className="action-secondary" disabled={busy} onClick={onClose}>取消</Button><Button type="primary" disabled={busy} loading={busy} onClick={() => void submit()}>保存</Button></Space>}>
     <Alert type="info" showIcon title="任务结果自动进入固定会话" description="执行时使用当前有效的 Skill、白名单 MCP、已授权联网搜索及本任务累计历史；不读取其他聊天、项目文件或长期记忆，不开放 Shell 或写文件。所有计划按北京时间执行；错过不补跑，上一轮未结束则跳过本次。" />
     {error && <Alert className="task-alert" type="error" showIcon title={error} />}

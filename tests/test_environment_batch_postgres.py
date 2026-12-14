@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from resource_turn import resource_turn
 from test_environment_api import environment_api
 
 from melonclaw.services.environment import EnvironmentService
@@ -32,7 +33,7 @@ def test_environment_batch_atomic_replacement_receipt_and_cache_generation(user_
                 clean, draft = parse_environment_chat("配置以下永久环境变量\n" + values,
                     user_id=user_id, conversation_id=context.conversation_id, request_id=context.request_id)
                 assert "fixture" not in clean
-                await provider.stage(draft, user, context.conversation_id, context.request_id)
+                await resource_turn(storage, context, clean, environment=await provider.prepare_input(draft, user))
                 prepared = await provider.prepare(context, draft["id"])
                 assert prepared["status"] == "prepared"
                 assert "fixture" not in json.dumps(prepared)

@@ -10,6 +10,7 @@ from uuid import UUID
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg_pool import AsyncConnectionPool
 
+from melonclaw.agent.profile import BuiltAgent
 from melonclaw.core.config import Settings
 from melonclaw.database import Database
 from melonclaw.memory import MemoryService
@@ -24,6 +25,7 @@ from melonclaw.repository import (
     RequestRecord,
     UserContext,
 )
+from melonclaw.repository.accounts import check_current_account
 from melonclaw.services.attachments import AttachmentService
 from melonclaw.services.conversations import ConversationService
 from melonclaw.services.environment_chat import ChatEnvironmentService
@@ -35,6 +37,7 @@ from melonclaw.services.errors import (
 from melonclaw.services.execution import ExecutionService, PreparedExecution
 from melonclaw.services.knowledge_search import ChatKnowledgeProvider
 from melonclaw.services.mcp_install import ChatMcpInstallService
+from melonclaw.services.pending import reconcile_pending
 from melonclaw.services.preparation import prepare_context
 from melonclaw.services.resource_service import (
     ModelConfigPayload,
@@ -133,9 +136,7 @@ class ChatService:
         return self.runtime.memory_service
 
     @property
-    def workspace_agents(
-        self,
-    ) -> dict[tuple[str, tuple[str, int, str, str, str], tuple[str, ...]], Any] | None:
+    def workspace_agents(self) -> dict[Any, BuiltAgent] | None:
         return self.runtime.workspace_agents
 
     @property
@@ -148,6 +149,8 @@ class ChatService:
 
     async def initialize(self) -> None:
         await self.runtime.initialize()
+        if self.runtime.ready:
+            await reconcile_pending(self.runtime, self.conversations)
         await self.attachments.start()
 
     async def close(self) -> None:
@@ -214,13 +217,13 @@ class ChatService:
 
     async def prepare_skill_import(
         self, user_id: str, archive_bytes: bytes, target_id: str | None = None,
-        *, conversation_id: str = "", enable_on_install: bool = False,
+        *, conversation_id: str = "", enable_on_install: bool = False, binding: dict | None = None,
     ) -> dict[str, Any]:
         await self.conversations.resolve_user(user_id)
         draft = await self.skill_imports.prepare(
             user_id=user_id,
             archive_bytes=archive_bytes,
-            conversation_id=conversation_id, enable_on_install=enable_on_install,
+            conversation_id=conversation_id, enable_on_install=enable_on_install, binding=binding,
             sync_existing=bool(conversation_id),
             target_id=target_id,
             storage=self.runtime.require_ready(),
@@ -229,7 +232,7 @@ class ChatService:
 
     async def prepare_remote_skill_install(
         self, user_id: str, repo: str, target_id: str | None = None,
-        *, conversation_id: str = "", enable_on_install: bool = False,
+        *, conversation_id: str = "", enable_on_install: bool = False, binding: dict | None = None,
     ) -> dict[str, Any]:
         """从 GitHub/HTTPS 下载单个 Skill；合集使用批量入口。"""
 
@@ -237,6 +240,7 @@ class ChatService:
         source = resolve_remote_skill_source(repo)
         if source.ref:
             source = await pin_remote_source(source)
+        await check_current_account(self.runtime.require_ready())
         archive = await fetch_remote_skill_archive(source.url)
         if source.subpath is not None:
             archive = filter_archive_subdir(archive, source.subpath)
@@ -245,7 +249,7 @@ class ChatService:
         draft = await self.skill_imports.prepare(
             user_id=user_id,
             archive_bytes=archive,
-            conversation_id=conversation_id, enable_on_install=enable_on_install,
+            conversation_id=conversation_id, enable_on_install=enable_on_install, binding=binding,
             sync_existing=bool(conversation_id),
             storage=self.runtime.require_ready(),
             source_type="remote",
@@ -256,12 +260,13 @@ class ChatService:
         return draft.public_dict()
 
     async def prepare_remote_skill_bundle(
-        self, user_id: str, repo: str, *, conversation_id: str, enable_on_install: bool,
+        self, user_id: str, repo: str, *, conversation_id: str, enable_on_install: bool, binding: dict,
     ) -> list[dict[str, Any]]:
         await self.conversations.resolve_user(user_id)
         source = resolve_remote_skill_source(repo)
         if source.ref:
             source = await pin_remote_source(source)
+        await check_current_account(self.runtime.require_ready())
         archive = await fetch_remote_skill_archive(source.url)
         if source.subpath is not None:
             archive = filter_archive_subdir(archive, source.subpath)
@@ -272,7 +277,7 @@ class ChatService:
                     user_id=user_id, archive_bytes=payload, storage=self.runtime.require_ready(),
                     source_type="remote", source_url=source.source_url,
                     source_ref="/".join(filter(None, (source.ref, member))),
-                    conversation_id=conversation_id, enable_on_install=enable_on_install,
+                    conversation_id=conversation_id, enable_on_install=enable_on_install, binding=binding,
                     sync_existing=True,
                 )
                 results.append({"status": "prepared", **draft.public_dict()})
@@ -297,12 +302,6 @@ class ChatService:
 
     async def cancel_skill_import(self, user_id: str, draft_id: str) -> None:
         await self.skill_imports.cancel(draft_id=draft_id, user_id=user_id)
-
-    async def manageable_models(self, user_id: str) -> dict[str, Any]:
-        """返回该用户可管理的自定义模型全集（资源管理界面用）。"""
-
-        await self.conversations.resolve_user(user_id)
-        return await self.resources.list_models(user_id)
 
     async def create_model(self, user_id: str, payload: ModelConfigPayload) -> None:
         await self.conversations.resolve_user(user_id)
@@ -557,7 +556,6 @@ class ChatService:
             logger.warning(
                 "自动收尾用户问题失败：conversation_id=%s",
                 conversation_id,
-                exc_info=True,
             )
 
     async def prepare_approval(
@@ -598,17 +596,13 @@ class ChatService:
             answer, user_context=user_context,
         )
 
-    async def stream_execution(
+    def stream_execution(
         self,
         execution: PreparedExecution,
         *,
         agent_input: Any | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
-        async for event in self.execution.stream_execution(
-            execution,
-            agent_input=agent_input,
-        ):
-            yield event
+        return self.execution.stream_execution(execution, agent_input=agent_input)
 
 
 __all__ = [

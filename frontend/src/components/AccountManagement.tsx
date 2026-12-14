@@ -44,7 +44,7 @@ type Editor = { kind: "user"; row?: User } | { kind: "tenant"; row?: Tenant } | 
 type Values = { user_id: string; user_name_zh: string; tenant_id: string; tenant_name_zh: string; enabled: boolean; password: string; confirm_password: string };
 
 export function AccountManagement({ onClose }: { onClose: () => void }) {
-  const session = useSession();
+  const session = useSession("identity");
   const { message, modal } = App.useApp();
   const [users, setUsers] = useState<User[]>([]);
   const [tenants, setTenants] = useState<Tenant[]>([]);

@@ -20,8 +20,8 @@ function assistant(overrides: Partial<ChatMessage> = {}): ChatMessage {
     content: "",
     status: "streaming",
     markdown: false,
-    events: [],
-    assistantSteps: [],
+    observations: [],
+    steps: [],
     phases: [],
     startedAt: 1_000,
     ...overrides,
@@ -47,7 +47,7 @@ describe("agent run derivation", () => {
       { type: "text" as const, text: "行动说明" },
       { type: "reasoning" as const, text: "分析二" },
     ];
-    const run = buildAgentRun(assistant({ assistantSteps: [progressStep({ content: "分析一行动说明分析二", content_blocks: blocks })] }));
+    const run = buildAgentRun(assistant({ steps: [progressStep({ content: "分析一行动说明分析二", content_blocks: blocks })] }));
     expect(run.steps.filter((item) => item.type === "assistant_progress").map((item) => item.content)).toEqual(["分析一", "分析二"]);
     expect(groupAgentSteps(run.steps).map((group) => group.kind)).toEqual(["reasoning", "reasoning"]);
     expect(run.liveAnswer).toBe("行动说明");
@@ -55,7 +55,7 @@ describe("agent run derivation", () => {
     expect(view.container.querySelectorAll(".assistant-reasoning")).toHaveLength(2);
     expect(screen.getByText("思考过程 · 正在生成")).toBeTruthy();
     expect(screen.getByText("分析一")).toBeTruthy();
-    const completed = buildAgentRun(assistant({ status: "completed", content: "回答", assistantSteps: [progressStep({ is_final: true, content_blocks: blocks })] }));
+    const completed = buildAgentRun(assistant({ status: "completed", content: "回答", steps: [progressStep({ is_final: true, content_blocks: blocks })] }));
     expect(groupAgentSteps(completed.steps).map((group) => group.kind)).toEqual(["reasoning", "reasoning"]);
     expect(completed.finalAnswer).toBe("回答");
     view.rerender(<AgentExecution run={completed} />);
@@ -64,19 +64,19 @@ describe("agent run derivation", () => {
   });
 
   it.each(["streaming", "completed"] as const)("omits empty reasoning for a %s answer", (status) => {
-    const run = buildAgentRun(assistant({ status, content: "你好", assistantSteps: [progressStep({ is_final: true, content: "你好" })] }));
+    const run = buildAgentRun(assistant({ status, content: "你好", steps: [progressStep({ is_final: true, content: "你好" })] }));
     const { container } = render(<AgentExecution run={run} />);
     expect(container.querySelector(".assistant-reasoning")).toBeNull();
   });
 
   it("omits whitespace-only reasoning", () => {
-    const run = buildAgentRun(assistant({ status: "completed", assistantSteps: [progressStep({ content_blocks: [{ type: "reasoning", text: " \n " }] })] }));
+    const run = buildAgentRun(assistant({ status: "completed", steps: [progressStep({ content_blocks: [{ type: "reasoning", text: " \n " }] })] }));
     const { container } = render(<AgentExecution run={run} />);
     expect(container.querySelector(".assistant-reasoning")).toBeNull();
   });
 
   it("keeps adjacent reasoning blocks from one model step in one box", () => {
-    const run = buildAgentRun(assistant({ status: "completed", assistantSteps: [progressStep({
+    const run = buildAgentRun(assistant({ status: "completed", steps: [progressStep({
       content_blocks: [
         { type: "reasoning", text: "先分析" }, { type: "reasoning", text: "再确认" },
       ],
@@ -88,19 +88,19 @@ describe("agent run derivation", () => {
   });
 
   it("keeps typed deltas ordered through completion and timing reconciliation", () => {
-    let state = { ...INITIAL_CHAT_STATE, messages: [assistant({ status: "streaming", assistantSteps: [progressStep()] })] };
+    let state = { ...INITIAL_CHAT_STATE, messages: [assistant({ status: "streaming", steps: [progressStep()] })] };
     state = reducer(state, { type: "assistantTextDelta", messageId: "a1", stepId: "run:step:0", delta: "分析", contentKind: "reasoning" });
     state = reducer(state, { type: "assistantTextDelta", messageId: "a1", stepId: "run:step:0", delta: "说明", contentKind: "text" });
-    expect(state.messages[0].assistantSteps[0].content_blocks).toEqual([
+    expect(state.messages[0].steps[0].content_blocks).toEqual([
       { type: "reasoning", text: "分析" }, { type: "text", text: "说明" },
     ]);
     state = reducer(state, { type: "runActivity", activity: { type: "run_activity", id: "model", kind: "model", status: "started" } });
     state = reducer(state, { type: "runActivity", activity: { type: "run_activity", id: "model", kind: "model", status: "completed", duration_ms: 200, first_reasoning_ms: 10 } });
     expect(state.messages[0].timings?.activities).toHaveLength(1);
-    const snapshot = state.messages[0].assistantSteps;
-    state = reducer(state, { type: "completed", messageId: "a1", content: "说明", assistantSteps: snapshot, timings: { preparation_ms: 30, activities: state.messages[0].timings!.activities } });
+    const snapshot = state.messages[0].steps;
+    state = reducer(state, { type: "completed", messageId: "a1", content: "说明", steps: snapshot, timings: { preparation_ms: 30, activities: state.messages[0].timings!.activities } });
     expect(state.messages[0].timings?.preparation_ms).toBe(30);
-    expect(state.messages[0].assistantSteps[0].content_blocks).toHaveLength(2);
+    expect(state.messages[0].steps[0].content_blocks).toHaveLength(2);
   });
   it("keeps progress text and tool calls in causal order inside one run", () => {
     const steps: AssistantStep[] = [
@@ -115,7 +115,7 @@ describe("agent run derivation", () => {
       }),
       progressStep({ id: "run:step:1", ordinal: 1, content: "正在整理建议……", status: "streaming" }),
     ];
-    const run = buildAgentRun(assistant({ assistantSteps: steps }));
+    const run = buildAgentRun(assistant({ steps: steps }));
 
     expect(run.status).toBe("running");
     expect(run.steps.map((step) => step.id)).toEqual([
@@ -138,7 +138,7 @@ describe("agent run derivation", () => {
         ],
       }),
     ];
-    const run = buildAgentRun(assistant({ assistantSteps: steps }));
+    const run = buildAgentRun(assistant({ steps: steps }));
     const tools = run.steps.filter((step): step is ToolCallStep => step.type === "tool_call");
 
     expect(tools).toHaveLength(2);
@@ -157,7 +157,7 @@ describe("agent run derivation", () => {
         ],
       }),
     ];
-    const tools = buildAgentRun(assistant({ assistantSteps: steps })).steps
+    const tools = buildAgentRun(assistant({ steps: steps })).steps
       .filter((step): step is ToolCallStep => step.type === "tool_call");
 
     expect(tools[0].durationMs).toBe(1_200);
@@ -176,7 +176,7 @@ describe("agent run derivation", () => {
       }),
     ];
     const run = buildAgentRun(
-      assistant({ status: "completed", content: "最终答复", assistantSteps: steps, executionDurationMs: 16_400 }),
+      assistant({ status: "completed", content: "最终答复", steps: steps, executionDurationMs: 16_400 }),
     );
 
     expect(run.status).toBe("completed");
@@ -187,7 +187,7 @@ describe("agent run derivation", () => {
 
   it("shows the current tool-free message as a provisional answer", () => {
     const steps: AssistantStep[] = [progressStep({ id: "run:step:0", content: "我先说明一下思路" })];
-    const run = buildAgentRun(assistant({ assistantSteps: steps }));
+    const run = buildAgentRun(assistant({ steps: steps }));
 
     expect(run.finalAnswer).toBeNull();
     expect(run.liveAnswer).toBe("我先说明一下思路");
@@ -196,9 +196,9 @@ describe("agent run derivation", () => {
 
   it("returns provisional text to the timeline when the same step declares a tool", () => {
     const step = progressStep({ content: "先核对数据" });
-    expect(buildAgentRun(assistant({ assistantSteps: [step] })).liveAnswer).toBe("先核对数据");
+    expect(buildAgentRun(assistant({ steps: [step] })).liveAnswer).toBe("先核对数据");
     const withTool = progressStep({ ...step, tool_calls: [{ call_id: "c1", name: "read_file", batch_index: 0, status: "running" }] });
-    const run = buildAgentRun(assistant({ assistantSteps: [withTool] }));
+    const run = buildAgentRun(assistant({ steps: [withTool] }));
     expect(run.liveAnswer).toBeNull();
     expect(run.steps.map((item) => item.type)).toEqual(["assistant_progress", "tool_call"]);
   });
@@ -246,7 +246,7 @@ describe("agent step grouping", () => {
     });
     view.rerender(<AgentExecution run={buildAgentRun(state.messages[0])} />);
     expect(await screen.findByText("我先检索。正在组织检索参数。")).toBeTruthy();
-    expect(state.messages[0].assistantSteps[0].tool_calls[0].status).toBe("running");
+    expect(state.messages[0].steps[0].tool_calls[0].status).toBe("running");
     expect(view.container.querySelector(".agent-execution-body")).not.toBeNull();
   });
 
@@ -262,7 +262,7 @@ describe("agent step grouping", () => {
       }),
     ];
     const { container } = render(
-      <AgentExecution run={buildAgentRun(assistant({ status: "completed", assistantSteps: steps }))} />,
+      <AgentExecution run={buildAgentRun(assistant({ status: "completed", steps: steps }))} />,
     );
     fireEvent.click(screen.getByRole("button", { name: /完成/ }));
     expect(container.querySelectorAll(".agent-tool")).toHaveLength(2);
@@ -287,7 +287,7 @@ describe("agent step grouping", () => {
       }),
       progressStep({ id: "run:step:1", ordinal: 1, status: "streaming", content: "正在整理结论……" }),
     ];
-    const groups = groupAgentSteps(buildAgentRun(assistant({ assistantSteps: steps })).steps);
+    const groups = groupAgentSteps(buildAgentRun(assistant({ steps: steps })).steps);
 
     expect(groups.map((group) => group.kind)).toEqual(["text", "tools"]);
   });
@@ -297,7 +297,7 @@ describe("agent step grouping", () => {
       progressStep({ id: "run:step:0", status: "completed", tool_calls: [{ call_id: "c1", name: "ls", batch_index: 0, status: "completed" }] }),
       progressStep({ id: "run:step:1", ordinal: 1, status: "completed", tool_calls: [{ call_id: "c2", name: "ls", batch_index: 0, status: "completed" }] }),
     ];
-    const groups = groupAgentSteps(buildAgentRun(assistant({ assistantSteps: steps })).steps);
+    const groups = groupAgentSteps(buildAgentRun(assistant({ steps: steps })).steps);
 
     expect(groups).toHaveLength(2);
     expect(groups.every((group) => group.kind === "tools")).toBe(true);
@@ -312,7 +312,7 @@ describe("agent step grouping", () => {
       }),
     ];
     const { container } = render(
-      <AgentExecution run={buildAgentRun(assistant({ status: "failed", assistantSteps: steps }))} />,
+      <AgentExecution run={buildAgentRun(assistant({ status: "failed", steps: steps }))} />,
     );
     expect(screen.getAllByText("命令失败")).toHaveLength(1);
 
@@ -339,7 +339,7 @@ describe("agent tool summary", () => {
 
   it("summarises distinct tool labels and keeps counting duplicates", () => {
     const steps = buildAgentRun(
-      assistant({ status: "completed", assistantSteps: [toolStep(["read_file", "read_file", "grep", "ls", "glob", "task"])] }),
+      assistant({ status: "completed", steps: [toolStep(["read_file", "read_file", "grep", "ls", "glob", "task"])] }),
     ).steps;
 
     expect(summariseAgentTools(steps)).toMatchObject({
@@ -350,7 +350,7 @@ describe("agent tool summary", () => {
   });
 
   it("returns null when the run only produced text", () => {
-    const steps = buildAgentRun(assistant({ assistantSteps: [progressStep({ content: "只有文本" })] })).steps;
+    const steps = buildAgentRun(assistant({ steps: [progressStep({ content: "只有文本" })] })).steps;
 
     expect(summariseAgentTools(steps)).toBeNull();
   });
@@ -378,7 +378,7 @@ describe("tool call summary", () => {
 
 describe("agent execution panel", () => {
   it("keeps total duration without timing details or an empty toggle for a plain answer", () => {
-    const run = buildAgentRun(assistant({ status: "completed", content: "你好", assistantSteps: [progressStep({ is_final: true, content: "你好" })],
+    const run = buildAgentRun(assistant({ status: "completed", content: "你好", steps: [progressStep({ is_final: true, content: "你好" })],
       executionDurationMs: 1700,
       timings: { preparation_ms: 1100, activities: [{ type: "run_activity", id: "model", kind: "model", status: "completed", duration_ms: 600, first_text_ms: 500 }] } }));
     const { container } = render(<AgentExecution run={run} />);
@@ -395,14 +395,14 @@ describe("agent execution panel", () => {
       id: "run:step:0", content: "先分析", content_blocks: [{ type: "reasoning", text: "先分析" }],
       tool_calls: [{ call_id: "c1", name: "read_file", batch_index: 0, status: "running" }],
     });
-    const { container, rerender } = render(<AgentExecution run={buildAgentRun(assistant({ assistantSteps: [beforeTool] }))} />);
+    const { container, rerender } = render(<AgentExecution run={buildAgentRun(assistant({ steps: [beforeTool] }))} />);
     expect(Array.from(container.querySelector(".agent-timeline")!.children).map((node) => node.className)).toEqual([
       "assistant-reasoning", "agent-tool-list",
     ]);
     const afterTool = progressStep({
       id: "run:step:1", ordinal: 1, content: "再分析", content_blocks: [{ type: "reasoning", text: "再分析" }],
     });
-    rerender(<AgentExecution run={buildAgentRun(assistant({ assistantSteps: [
+    rerender(<AgentExecution run={buildAgentRun(assistant({ steps: [
       { ...beforeTool, status: "completed", tool_calls: [{ ...beforeTool.tool_calls[0], status: "completed" }] },
       afterTool,
     ] }))} />);
@@ -414,7 +414,7 @@ describe("agent execution panel", () => {
     expect(container.querySelectorAll(".assistant-reasoning-title")[0].textContent).toBe("思考过程");
     expect(container.querySelectorAll(".assistant-reasoning-title")[1].textContent).toBe("思考过程 · 正在生成");
 
-    const finished = buildAgentRun(assistant({ status: "completed", content: "最终答复", assistantSteps: [
+    const finished = buildAgentRun(assistant({ status: "completed", content: "最终答复", steps: [
       { ...beforeTool, status: "completed", tool_calls: [{ ...beforeTool.tool_calls[0], status: "completed" }] },
       { ...afterTool, status: "completed", is_final: true, content_blocks: [
         { type: "reasoning", text: "再分析" }, { type: "text", text: "最终答复" },
@@ -438,7 +438,7 @@ describe("agent execution panel", () => {
   });
 
   it("keeps final-step reasoning inside the execution timeline", () => {
-    const run = buildAgentRun(assistant({ status: "completed", content: "最终答复", assistantSteps: [
+    const run = buildAgentRun(assistant({ status: "completed", content: "最终答复", steps: [
       progressStep({ status: "completed", content: "中间说明" }),
       progressStep({ id: "run:step:1", ordinal: 1, is_final: true, status: "completed", content_blocks: [{ type: "reasoning", text: "分析内容" }, { type: "text", text: "最终答复" }] }),
     ] }));
@@ -462,7 +462,7 @@ describe("agent execution panel", () => {
   it("forces the running execution open and blocks collapsing", () => {
     const steps: AssistantStep[] = [progressStep({ id: "run:step:0", content: "分析项目结构", tool_calls: [{ call_id: "c1", name: "read_file", batch_index: 0, status: "running" }] })];
     const { container } = render(
-      <AgentExecution run={buildAgentRun(assistant({ assistantSteps: steps }))} />,
+      <AgentExecution run={buildAgentRun(assistant({ steps: steps }))} />,
     );
     const head = screen.getByRole("button", { name: /正在读取文件/ }) as HTMLButtonElement;
 
@@ -482,7 +482,7 @@ describe("agent execution panel", () => {
     const message = assistant({
       status: "completed",
       content: "最终答复",
-      assistantSteps: steps,
+      steps: steps,
       executionDurationMs: 16_400,
     });
     const streaming = { ...message, status: "streaming" as const };
@@ -498,7 +498,7 @@ describe("agent execution panel", () => {
     expect(container.querySelector(".agent-execution-body")).not.toBeNull();
 
     // 重复的完成事件或普通 rerender 不能覆盖用户手动展开的选择。
-    rerender(<AgentExecution run={buildAgentRun({ ...message, assistantSteps: [...steps] })} />);
+    rerender(<AgentExecution run={buildAgentRun({ ...message, steps: [...steps] })} />);
     expect(screen.getByRole("button", { name: /完成/ }).getAttribute("aria-expanded")).toBe("true");
   });
 
@@ -508,7 +508,7 @@ describe("agent execution panel", () => {
       progressStep({ id: "run:step:1", ordinal: 1, status: "completed", content: "最终答复", is_final: true }),
     ];
     const { container } = render(
-      <AgentExecution run={buildAgentRun(assistant({ status: "completed", content: "最终答复", assistantSteps: steps }))} />,
+      <AgentExecution run={buildAgentRun(assistant({ status: "completed", content: "最终答复", steps: steps }))} />,
     );
 
     expect(screen.getByRole("button", { name: /完成/ }).getAttribute("aria-expanded")).toBe("false");
@@ -556,7 +556,7 @@ describe("agent execution panel", () => {
       }),
       progressStep({ id: "run:step:1", ordinal: 1, status: "completed", content: "最终答复", is_final: true }),
     ];
-    const message = assistant({ status: "completed", content: "最终答复", assistantSteps: steps });
+    const message = assistant({ status: "completed", content: "最终答复", steps: steps });
     const { container, rerender, unmount } = render(<AgentExecution run={buildAgentRun({ ...message, status: "streaming" })} />);
     rerender(<AgentExecution run={buildAgentRun(message)} />);
     expect(screen.getByRole("button", { name: /完成/ }).getAttribute("aria-expanded")).toBe("false");
@@ -573,7 +573,7 @@ describe("agent execution panel", () => {
     expect(tools[0].textContent).toContain("第一个结果");
     expect(tools[0].textContent).not.toContain("第二个结果");
     fireEvent.click(screen.getByRole("button", { name: /完成/ }));
-    rerender(<AgentExecution run={buildAgentRun({ ...message, assistantSteps: [...steps] })} />);
+    rerender(<AgentExecution run={buildAgentRun({ ...message, steps: [...steps] })} />);
     expect(container.querySelector(".agent-execution-body")).toBeNull();
     unmount();
     const history = render(<AgentExecution run={buildAgentRun(message)} />);
@@ -605,7 +605,7 @@ describe("agent execution panel", () => {
       progressStep({ id: "run:step:0", status: "failed", content: "读取失败" }),
     ];
     const { container } = render(
-      <AgentExecution run={buildAgentRun(assistant({ status: "failed", assistantSteps: steps }))} />,
+      <AgentExecution run={buildAgentRun(assistant({ status: "failed", steps: steps }))} />,
     );
 
     expect(container.querySelector(".agent-execution-body")).not.toBeNull();
@@ -618,7 +618,7 @@ describe("agent execution panel", () => {
       progressStep({ id: "run:step:1", ordinal: 1, status: "completed", content: "最终答复", is_final: true }),
     ];
     const run = buildAgentRun(
-      assistant({ status: "completed", content: "最终答复", assistantSteps: steps }),
+      assistant({ status: "completed", content: "最终答复", steps: steps }),
     );
     const { container } = render(<AgentExecution run={run} />);
     act(() => {
@@ -647,8 +647,8 @@ describe("streaming reducer updates", () => {
     state = reducer(state, { type: "assistantTextDelta", messageId: "a1", stepId: "run:step:0", delta: "分析" });
     state = reducer(state, { type: "assistantTextDelta", messageId: "a1", stepId: "run:step:0", delta: "项目结构" });
 
-    expect(state.messages[0].assistantSteps).toHaveLength(1);
-    expect(state.messages[0].assistantSteps?.[0].content).toBe("分析项目结构");
+    expect(state.messages[0].steps).toHaveLength(1);
+    expect(state.messages[0].steps?.[0].content).toBe("分析项目结构");
   });
 
   it("does not append a replayed snapshot twice", () => {
@@ -660,7 +660,7 @@ describe("streaming reducer updates", () => {
     });
     state = reducer(state, { type: "assistantTextDelta", messageId: "a1", stepId: "run:step:0", delta: "已完成的说明" });
 
-    expect(state.messages[0].assistantSteps?.[0].content).toBe("已完成的说明");
+    expect(state.messages[0].steps?.[0].content).toBe("已完成的说明");
   });
 
   it("excludes approval waiting time when resuming the live clock", () => {
@@ -677,7 +677,7 @@ describe("streaming reducer updates", () => {
   it("ignores late events that would revive a finished run", () => {
     let state = reducer(
       { ...INITIAL_CHAT_STATE, messages: [assistant()] },
-      { type: "completed", messageId: "a1", content: "答复", assistantSteps: [] },
+      { type: "completed", messageId: "a1", content: "答复", steps: [] },
     );
     state = reducer(state, {
       type: "messageStarted",
@@ -693,7 +693,7 @@ describe("streaming reducer updates", () => {
 
     expect(state.messages[0].status).toBe("completed");
     expect(state.messages[0].content).toBe("答复");
-    expect(state.messages[0].assistantSteps).toHaveLength(0);
+    expect(state.messages[0].steps).toHaveLength(0);
   });
 
   it("uses the final-step flag from the completed snapshot", () => {
@@ -702,7 +702,7 @@ describe("streaming reducer updates", () => {
         ...INITIAL_CHAT_STATE,
         messages: [
           assistant({
-            assistantSteps: [
+            steps: [
               progressStep({ id: "run:step:0", status: "completed", content: "中间说明" }),
               progressStep({ id: "run:step:1", ordinal: 1, status: "streaming", content: "最终答复" }),
             ],
@@ -713,15 +713,15 @@ describe("streaming reducer updates", () => {
         type: "completed",
         messageId: "a1",
         content: "最终答复",
-        assistantSteps: [
+        steps: [
           progressStep({ id: "run:step:0", status: "completed", content: "中间说明" }),
           progressStep({ id: "run:step:1", ordinal: 1, status: "completed", content: "最终答复", is_final: true }),
         ],
       },
     );
 
-    expect(state.messages[0].assistantSteps?.map((step) => step.is_final)).toEqual([false, true]);
-    expect(state.messages[0].assistantSteps?.[0].content).toBe("中间说明");
+    expect(state.messages[0].steps?.map((step) => step.is_final)).toEqual([false, true]);
+    expect(state.messages[0].steps?.[0].content).toBe("中间说明");
   });
 
   it("reconciles missing live steps from the completed server snapshot", () => {
@@ -735,16 +735,16 @@ describe("streaming reducer updates", () => {
       progressStep({ id: "run:step:1", ordinal: 1, status: "completed", content: "最终答复", is_final: true }),
     ];
     const state = reducer(
-      { ...INITIAL_CHAT_STATE, messages: [assistant({ assistantSteps: [] })] },
+      { ...INITIAL_CHAT_STATE, messages: [assistant({ steps: [] })] },
       {
         type: "completed",
         messageId: "a1",
         content: "最终答复",
-        assistantSteps: snapshot,
+        steps: snapshot,
       },
     );
 
-    expect(state.messages[0].assistantSteps).toHaveLength(2);
+    expect(state.messages[0].steps).toHaveLength(2);
     expect(buildAgentRun(state.messages[0]).steps.map((step) => step.type)).toEqual([
       "assistant_progress",
       "tool_call",

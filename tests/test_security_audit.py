@@ -364,3 +364,32 @@ def test_alert_send_does_not_block_the_request(monkeypatch):
         assert catcher.bodies
     finally:
         catcher.close()
+
+
+def test_async_audit_queue_is_bounded_and_drained_in_order(monkeypatch, tmp_path):
+    import asyncio
+    import threading
+    started, release = threading.Event(), threading.Event()
+    records = []
+    def append(fields, directory):
+        started.set()
+        assert release.wait(4)
+        records.append(fields["status"])
+    monkeypatch.setattr(audit, "append_audit", append)
+
+    async def run():
+        writer = audit.AuditWriter(capacity=1)
+        try:
+            await writer.submit({"status": 201}, tmp_path)
+            assert await asyncio.to_thread(started.wait, 2)
+            await writer.submit({"status": 202}, tmp_path)
+            waiting = asyncio.create_task(writer.submit({"status": 203}, tmp_path))
+            await asyncio.sleep(0)
+            assert not waiting.done()
+            release.set()
+            await waiting
+        finally:
+            release.set()
+            await writer.close()
+        assert records == [201, 202, 203]
+    asyncio.run(run())

@@ -3,53 +3,15 @@
 from __future__ import annotations
 
 import json
-import re
 from typing import Any
 
-from melonclaw.core.mcp_config import redact_mcp_sensitive_text
-from melonclaw.core.tool_redaction import redact_secret_text
-
-_SECRET_QUOTED_ASSIGNMENT = re.compile(
-    r"(?i)(?P<key>\b(?:DEEPSEEK_API_KEY|TUSHARE_MCP_TOKEN|TAVILY_API_KEY|OPENAI_API_KEY|"
-    r"ANTHROPIC_API_KEY|LANGSMITH_API_KEY|api[_-]?key|access[_-]?token|"
-    r"secret|password|authorization)\b)"
-    r"(?P<key_quote>[\"']?)(?P<separator>\s*[:=]\s*)"
-    r"(?P<value_quote>[\"'])(?P<value>.*?)(?P=value_quote)"
-)
-_AUTHORIZATION_ASSIGNMENT = re.compile(
-    r"(?i)(?P<key>\bauthorization\b)(?P<key_quote>[\"']?)"
-    r"(?P<separator>\s*[:=]\s*)"
-    r"(?P<value>[^\"'\s\r\n][^\r\n,;}\]]*)"
-)
-_SECRET_ASSIGNMENT = re.compile(
-    r"(?i)(?P<key>\b(?:DEEPSEEK_API_KEY|TUSHARE_MCP_TOKEN|TAVILY_API_KEY|OPENAI_API_KEY|"
-    r"ANTHROPIC_API_KEY|LANGSMITH_API_KEY|api[_-]?key|access[_-]?token|"
-    r"secret|password)\b)(?P<key_quote>[\"']?)"
-    r"(?P<separator>\s*[:=]\s*)"
-    r"(?P<value>[^\"'\s,;}\]]+)"
-)
-_TOKEN_PATTERN = re.compile(r"\b(?:sk|tvly)-[A-Za-z0-9_-]{8,}\b")
+from melonclaw.core.credentials import redact_display_text
+from melonclaw.core.mcp_config import redact_mcp_literals
 
 
 def sanitize_text(value: str) -> str:
     """隐藏常见环境变量、Token、授权字段、私钥与含密 URL。"""
-
-    value = redact_mcp_sensitive_text(value)
-    value = _SECRET_QUOTED_ASSIGNMENT.sub(
-        r"\g<key>\g<key_quote>\g<separator>\g<value_quote>"
-        r"<redacted>\g<value_quote>",
-        value,
-    )
-    value = _AUTHORIZATION_ASSIGNMENT.sub(
-        r"\g<key>\g<key_quote>\g<separator><redacted>",
-        value,
-    )
-    value = _SECRET_ASSIGNMENT.sub(
-        r"\g<key>\g<key_quote>\g<separator><redacted>",
-        value,
-    )
-    value = _TOKEN_PATTERN.sub("<redacted-token>", value)
-    return redact_secret_text(value)
+    return redact_display_text(redact_mcp_literals(value))
 
 
 def _preview(value: Any, limit: int = 4000) -> str:

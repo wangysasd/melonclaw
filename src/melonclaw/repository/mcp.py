@@ -10,6 +10,7 @@ from sqlalchemy.exc import IntegrityError
 
 from melonclaw.database.schema import mcp_servers as servers
 from melonclaw.database.schema import mcp_user_preferences as preferences
+from melonclaw.repository.accounts import business_write
 from melonclaw.repository.mappers import _now
 from melonclaw.repository.resource_versions import resource_change
 
@@ -42,13 +43,14 @@ class McpRepositoryMixin:
             )
             return dict(row) if row else None
 
-    @resource_change(scope="scope", owner="owner_user_id")
-    async def create_mcp_row(self, **fields) -> dict:
+    @resource_change
+    async def create_mcp_row(self, impact, **fields) -> dict:
+        impact.row(fields)
         row = dict(
             fields, id=uuid4(), enabled=False, version=1, created_at=_now(), updated_at=_now()
         )
         try:
-            async with self.engine.begin() as connection:
+            async with business_write(self) as connection:
                 await connection.execute(insert(servers).values(**row))
         except IntegrityError as exc:
             if getattr(exc.orig, "sqlstate", None) == "23505":
@@ -56,26 +58,32 @@ class McpRepositoryMixin:
             raise
         return row
 
-    @resource_change(row="get_mcp_row", key="identifier")
-    async def update_mcp_row(self, identifier: str, version: int, **fields) -> None:
-        async with self.engine.begin() as connection:
+    @resource_change
+    async def update_mcp_row(self, impact, identifier: str, version: int, **fields) -> None:
+        async with business_write(self) as connection:
             result = await connection.execute(
                 update(servers)
                 .where(servers.c.id == UUID(identifier), servers.c.version == version)
                 .values(**fields, version=version + 1, updated_at=_now())
+                .returning(servers.c.scope, servers.c.owner_user_id)
             )
-            if not result.rowcount:
+            row = result.mappings().first()
+            impact.row(row)
+            if row is None:
                 raise McpConflictError("配置已变化，请刷新后重试。")
 
-    @resource_change(row="get_mcp_row", key="identifier")
-    async def delete_mcp_row(self, identifier: str, version: int) -> None:
-        async with self.engine.begin() as connection:
+    @resource_change
+    async def delete_mcp_row(self, impact, identifier: str, version: int) -> None:
+        async with business_write(self) as connection:
             result = await connection.execute(
                 delete(servers).where(
                     servers.c.id == UUID(identifier), servers.c.version == version
                 )
+                .returning(servers.c.scope, servers.c.owner_user_id)
             )
-            if not result.rowcount:
+            row = result.mappings().first()
+            impact.row(row)
+            if row is None:
                 raise McpConflictError("配置已变化，请刷新后重试。")
 
     @staticmethod
@@ -90,9 +98,10 @@ class McpRepositoryMixin:
             )
         )
 
-    @resource_change(user="user_id")
-    async def set_mcp_preference(self, user_id: str, slug: str, enabled: bool) -> None:
-        async with self.engine.begin() as connection:
+    @resource_change
+    async def set_mcp_preference(self, impact, user_id: str, slug: str, enabled: bool) -> None:
+        impact.user(user_id)
+        async with business_write(self) as connection:
             # Lock the visible source while checking visibility and writing preference.
             rows = (
                 (
@@ -115,9 +124,10 @@ class McpRepositoryMixin:
                 raise McpConflictError("服务已不可用，请刷新。")
             await self._put_preference(connection, user_id, slug, enabled)
 
-    @resource_change(user="user_id")
-    async def add_mcp_row(self, user_id: str, identifier: str, version: int) -> None:
-        async with self.engine.begin() as connection:
+    @resource_change
+    async def add_mcp_row(self, impact, user_id: str, identifier: str, version: int) -> None:
+        impact.user(user_id)
+        async with business_write(self) as connection:
             row = (
                 (
                     await connection.execute(

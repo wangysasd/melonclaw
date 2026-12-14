@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 import yaml
 
 from melonclaw.repository import BusinessRepository
+from melonclaw.repository.accounts import check_current_account
 from melonclaw.services.skill_content import check_requirements, content_manifest, preview_content
 from melonclaw.services.skill_operations import SkillOperations, write_json
 from melonclaw.services.skills import (
@@ -54,6 +55,7 @@ class SkillImportDraft:
     preview: dict
     conversation_id: str
     enable_on_install: bool
+    binding: dict | None
 
     @property
     def operation(self) -> str:
@@ -71,6 +73,7 @@ class SkillImportDraft:
     def public_dict(self) -> dict[str, object]:
         result = asdict(self)
         result.pop("user_id")
+        result.pop("binding")
         if self.conversation_id:
             result["installation"] = self.confirmation()
         result["operation"] = self.operation
@@ -124,7 +127,8 @@ class SkillImportService:
         self,
         *,
         user_id: str,
-        archive_bytes: bytes,
+        archive_bytes: bytes = b"",
+        generated_files: dict[str, str] | None = None,
         storage: BusinessRepository,
         source_type: str = "upload",
         target_id: str | None = None,
@@ -133,6 +137,7 @@ class SkillImportService:
         conversation_id: str = "",
         enable_on_install: bool = False,
         sync_existing: bool = False,
+        binding: dict | None = None,
     ) -> SkillImportDraft:
         async with self.operations.locked():
             await self.operations.recover(storage)
@@ -143,7 +148,18 @@ class SkillImportService:
             extracted = directory / "extracted"
             extracted.mkdir(parents=True)
             try:
-                definition = self._extract_and_validate(archive_bytes, extracted)
+                if generated_files is None:
+                    definition = self._extract_and_validate(archive_bytes, extracted)
+                else:
+                    from melonclaw.services.skill_creation import generated_entries
+                    if source_type != "generated" or archive_bytes:
+                        raise SkillImportError("生成文本不能与外部包混用。")
+                    for relative, data in generated_entries(generated_files):
+                        target = extracted / relative
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        with target.open("xb") as file:
+                            file.write(data)
+                    definition = self._validate_layout(extracted)
                 if sync_existing and row is None:
                     candidates = await storage.list_skill_rows_by_name(definition.id)
                     row = next((item for item in candidates if item["scope"] == scope and (
@@ -174,12 +190,13 @@ class SkillImportService:
                     scope,
                     target_id,
                     row["version"] if row else None,
-                    content_manifest(old)[0] if old is not None and old.is_dir() else None,
+                    preview.pop("base_hash"),
                     source_url,
                     source_ref,
                     preview,
                     conversation_id,
                     enable_on_install,
+                    binding,
                 )
                 write_json(directory / "draft.json", asdict(draft))
                 return draft
@@ -192,12 +209,13 @@ class SkillImportService:
 
     async def confirm(
         self, *, draft_id: str, user_id: str, storage: BusinessRepository,
-        conversation_id: str = "", confirmation: dict | None = None,
+        conversation_id: str = "", confirmation: dict | None = None, binding: dict | None = None,
     ) -> SkillImportDraft:
         async with self.operations.locked():
             await self.operations.recover(storage)
             draft, extracted = self._require_draft(draft_id, user_id)
-            if draft.conversation_id != conversation_id:
+            if (draft.conversation_id != conversation_id or draft.binding != binding
+                    or conversation_id and not binding):
                 raise SkillImportError("安装草稿不属于当前会话或入口，请重新准备。")
             if conversation_id and confirmation != draft.confirmation():
                 raise SkillImportError("审批清单与安装草稿不一致，请重新预览。")
@@ -224,11 +242,12 @@ class SkillImportService:
             if draft.conversation_id and row and draft.base_hash == draft.preview["content_hash"] and row["enabled"] == draft.enable_on_install:
                 shutil.rmtree(extracted.parent)
                 return draft
+            await check_current_account(storage)
             await self.operations.install(
                 storage,
                 source,
                 row=row,
-                enabled=draft.enable_on_install,
+                enabled=draft.enable_on_install, binding=binding,
                 fields={
                     "name": draft.name,
                     "scope": scope,
@@ -265,7 +284,10 @@ class SkillImportService:
         manifest = directory / "draft.json"
         if not manifest.is_file():
             raise SkillImportError("导入草稿不存在或已过期。")
-        draft = SkillImportDraft(**json.loads(manifest.read_text()))
+        try:
+            draft = SkillImportDraft(**json.loads(manifest.read_text()))
+        except (TypeError, ValueError):
+            raise SkillImportError("导入草稿已失效，请重新准备。") from None
         if draft.user_id != user_id:
             raise SkillImportError("导入草稿不存在或已过期。")
         if draft.expires_at <= time.time():
@@ -336,6 +358,9 @@ class SkillImportService:
                 "或仅包一层 Skill 目录；每次只上传一个 Skill。"
             )
 
+        return self._validate_layout(extracted)
+
+    def _validate_layout(self, extracted: Path) -> SkillDefinition:
         self._normalize_flat_layout(extracted)
 
         try:

@@ -92,7 +92,7 @@ class KnowledgeSearchRepositoryMixin:
         user_id: str,
         kb_id: UUID | str,
         *,
-        embedding_model_id: UUID | str,
+        embedding_config_id: str,
         vector: Sequence[float] | None = None,
         terms: Sequence[str] | None = None,
         document_ids: Sequence[UUID | str] | None = None,
@@ -105,7 +105,6 @@ class KnowledgeSearchRepositoryMixin:
         """
 
         kb_uuid = _uuid(kb_id, "知识库 ID")
-        model_uuid = _uuid(embedding_model_id, "嵌入空间 ID")
         limit = _validate_search_limit(limit)
         ids = _document_ids(document_ids)
         if (vector is None) == (terms is None):
@@ -115,7 +114,7 @@ class KnowledgeSearchRepositoryMixin:
         async with self.knowledge_transaction(user_id, kb_uuid) as (conn, base):
             require_role(base["role"], "read")
             owner_tenant = await self._knowledge_owner_tenant(conn, base)
-            if model_uuid != base["embedding_model_id"]:
+            if embedding_config_id != base["embedding_config_id"]:
                 raise KnowledgeConflict("检索嵌入空间与知识库绑定不匹配。")
 
             if vector_value is not None:
@@ -126,7 +125,7 @@ class KnowledgeSearchRepositoryMixin:
                 FROM knowledge_search_chunks v
                 JOIN knowledge_documents d ON d.kb_id=v.kb_id AND d.id=v.document_id
                 WHERE v.tenant_id=:tenant_id AND v.kb_id=:kb_id
-                  AND v.embedding_model_id=:embedding_model_id
+                  AND v.embedding_config_id=:embedding_config_id
                   AND v.document_id IS NOT NULL"""
                 statement = text(
                     _query_scope_sql(base_sql, ids)
@@ -136,7 +135,7 @@ class KnowledgeSearchRepositoryMixin:
                     "query_vector": vector_value,
                     "tenant_id": owner_tenant,
                     "kb_id": kb_uuid,
-                    "embedding_model_id": model_uuid,
+                    "embedding_config_id": embedding_config_id,
                     "row_limit": limit,
                 }
             else:
@@ -159,7 +158,7 @@ class KnowledgeSearchRepositoryMixin:
                 JOIN knowledge_documents d ON d.kb_id=v.kb_id AND d.id=v.document_id
                 CROSS JOIN query
                 WHERE v.tenant_id=:tenant_id AND v.kb_id=:kb_id
-                  AND v.embedding_model_id=:embedding_model_id
+                  AND v.embedding_config_id=:embedding_config_id
                   AND v.search_vector @@ query.q"""
                 statement = text(
                     _query_scope_sql(base_sql, ids)
@@ -169,7 +168,7 @@ class KnowledgeSearchRepositoryMixin:
                     "keyword_query": query_terms,
                     "tenant_id": owner_tenant,
                     "kb_id": kb_uuid,
-                    "embedding_model_id": model_uuid,
+                    "embedding_config_id": embedding_config_id,
                     "row_limit": limit,
                 }
                 params.update(

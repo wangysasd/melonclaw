@@ -9,7 +9,7 @@
 
 ## 背景
 
-本次处理评审中的第 5、6、3 项。现有实现分别在选择答案、总量限长和长会话读取上存在问题。相关设计见 [回复流畅性](../../design-docs/response-fluency.md)与[对话产物](../../design-docs/conversation-artifacts.md)。
+本次处理评审中的第 5、6、3 项。现有实现分别在选择答案、总量限长和长会话读取上存在问题。相关设计见 [回复流畅性](../../design-docs/custom-models.md)与[对话产物](../../design-docs/conversation-artifacts.md)。
 
 ## 步骤
 

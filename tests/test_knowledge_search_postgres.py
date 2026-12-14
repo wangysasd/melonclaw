@@ -55,11 +55,11 @@ def test_search_is_scoped_to_acl_tenant_kb_and_embedding_space_with_or_terms():
                 vector=[0.5, 0.5] + [0.0] * 1022,
             )
 
-            model_id = base["embedding_model_id"]
+            model_id = base["embedding_config_id"]
             vector_hits = await repo.knowledge_search(
                 "viewer",
                 base["id"],
-                embedding_model_id=model_id,
+                embedding_config_id=model_id,
                 vector=[1.0] + [0.0] * 1023,
                 limit=10,
             )
@@ -73,7 +73,7 @@ def test_search_is_scoped_to_acl_tenant_kb_and_embedding_space_with_or_terms():
             keyword_hits = await repo.knowledge_search(
                 "viewer",
                 base["id"],
-                embedding_model_id=model_id,
+                embedding_config_id=model_id,
                 terms=["alpha", "beta"],
                 limit=10,
             )
@@ -87,7 +87,7 @@ def test_search_is_scoped_to_acl_tenant_kb_and_embedding_space_with_or_terms():
             narrowed = await repo.knowledge_search(
                 "viewer",
                 base["id"],
-                embedding_model_id=model_id,
+                embedding_config_id=model_id,
                 terms=["alpha", "beta"],
                 document_ids=[second["document_id"]],
             )
@@ -96,7 +96,7 @@ def test_search_is_scoped_to_acl_tenant_kb_and_embedding_space_with_or_terms():
                 await repo.knowledge_search(
                     "viewer",
                     base["id"],
-                    embedding_model_id=model_id,
+                    embedding_config_id=model_id,
                     terms=["alpha"],
                     document_ids=[uuid4()],
                 )
@@ -107,21 +107,21 @@ def test_search_is_scoped_to_acl_tenant_kb_and_embedding_space_with_or_terms():
                 await repo.knowledge_search(
                     "viewer",
                     base["id"],
-                    embedding_model_id=uuid4(),
+                    embedding_config_id=uuid4(),
                     vector=[1.0] + [0.0] * 1023,
                 )
             with pytest.raises(KnowledgeDenied):
                 await repo.knowledge_search(
                     "outsider",
                     base["id"],
-                    embedding_model_id=model_id,
+                    embedding_config_id=model_id,
                     terms=["alpha"],
                 )
             with pytest.raises(KnowledgeDenied):
                 await repo.knowledge_search(
                     "target",
                     base["id"],
-                    embedding_model_id=model_id,
+                    embedding_config_id=model_id,
                     terms=["alpha"],
                 )
 
@@ -130,7 +130,7 @@ def test_search_is_scoped_to_acl_tenant_kb_and_embedding_space_with_or_terms():
                 await repo.knowledge_search(
                     "viewer",
                     other_base["id"],
-                    embedding_model_id=other_base["embedding_model_id"],
+                    embedding_config_id=other_base["embedding_config_id"],
                     terms=["alpha"],
                 )
 
@@ -138,7 +138,7 @@ def test_search_is_scoped_to_acl_tenant_kb_and_embedding_space_with_or_terms():
                 await repo.knowledge_search(
                     "viewer",
                     base["id"],
-                    embedding_model_id=model_id,
+                    embedding_config_id=model_id,
                     terms=["alpha"],
                     document_ids=[uuid4()] * 101,
                 )
@@ -146,7 +146,7 @@ def test_search_is_scoped_to_acl_tenant_kb_and_embedding_space_with_or_terms():
                 await repo.knowledge_search(
                     "viewer",
                     base["id"],
-                    embedding_model_id=model_id,
+                    embedding_config_id=model_id,
                     vector=[float("nan")] + [0.0] * 1023,
                 )
 
@@ -167,7 +167,7 @@ def test_revalidation_rechecks_acl_current_revision_and_empty_results():
             candidates = await repo.knowledge_search(
                 "viewer",
                 base["id"],
-                embedding_model_id=base["embedding_model_id"],
+                embedding_config_id=base["embedding_config_id"],
                 terms=["alpha"],
             )
             assert (
@@ -189,7 +189,7 @@ def test_revalidation_rechecks_acl_current_revision_and_empty_results():
                 await repo.knowledge_query_validate("viewer", base["id"], [])
             with pytest.raises(KnowledgeDenied):
                 await repo.knowledge_search(
-                    "viewer", base["id"], embedding_model_id=base["embedding_model_id"], terms=[]
+                    "viewer", base["id"], embedding_config_id=base["embedding_config_id"], terms=[]
                 )
 
     asyncio.run(run())
@@ -205,7 +205,7 @@ def test_open_text_limits_offsets_and_retained_published_history():
             old_revision = original["revision_id"]
             old_doc = original["document_id"]
             old_hits = await repo.knowledge_search(
-                "viewer", base["id"], embedding_model_id=base["embedding_model_id"], terms=["old"]
+                "viewer", base["id"], embedding_config_id=base["embedding_config_id"], terms=["old"]
             )
             new_text = "新版本：甲乙🙂"
             replacement = await publish(
@@ -395,4 +395,32 @@ def test_search_service_repository_retriever_and_old_revision_round_trip(monkeyp
             assert hybrid_item["vector_rank"] == 1 and hybrid_item["keyword_rank"] == 1
             assert hybrid_item["ranking"] == "hybrid"
 
+    asyncio.run(run())
+
+
+def test_selection_uses_one_acl_query_for_the_entire_batch():
+    from uuid import uuid4
+
+    from sqlalchemy import event
+
+    from melonclaw.core.knowledge import KnowledgeDenied
+
+    async def run():
+        async with isolated_repository() as repo:
+            base = await create_base(repo)
+            service = KnowledgeSearchService(repo, SimpleNamespace())
+            ids = [str(uuid4()), str(base["id"])]
+            queries = []
+            def count(conn, cursor, statement, *args):
+                queries.append(statement)
+            event.listen(repo.engine.sync_engine, "before_cursor_execute", count)
+            described = await service.describe_selection("owner", ids)
+            assert len(queries) == 1 and [item["id"] for item in described] == sorted(ids)
+            assert {item["id"]: item["name"] for item in described} == {
+                ids[0]: "当前不可访问", ids[1]: base["name"],
+            }
+            with pytest.raises(KnowledgeDenied):
+                await service.validate_selection("owner", ids)
+            event.remove(repo.engine.sync_engine, "before_cursor_execute", count)
+            assert len(queries) == 2
     asyncio.run(run())

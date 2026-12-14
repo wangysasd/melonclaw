@@ -1,5 +1,5 @@
 import { App, ConfigProvider } from "antd";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { KnowledgeManager } from "../src/components/KnowledgeManager";
 import { knowledgeApi, type KnowledgeBase } from "../src/api/knowledge";
@@ -9,7 +9,7 @@ import { antdTheme } from "../src/theme/antd";
 // 真正的 Ant Design 表单/表格在全量并行运行时需要更长的交互时限。
 vi.setConfig({ testTimeout: 15000 });
 
-const context = vi.hoisted(() => ({ userId: "owner", users: [{ user_id: "owner", tenant_role: "member" }] }));
+const context = vi.hoisted(() => ({ userId: "owner", account: { permissions: { moderate_knowledge: false } }, users: [{ user_id: "owner", tenant_role: "member" }] }));
 vi.mock("../src/state/session", () => ({ useSession: () => context }));
 vi.mock("../src/api/knowledge", async (load) => ({ ...await load<typeof import("../src/api/knowledge")>(), knowledgeApi: {
   list: vi.fn(), detail: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(),
@@ -20,13 +20,14 @@ vi.mock("../src/api/knowledge", async (load) => ({ ...await load<typeof import("
 vi.mock("../src/api/client", async (load) => ({ ...await load<typeof import("../src/api/client")>(), listManageableModels: vi.fn(), listManageableProviders: vi.fn().mockResolvedValue({ items: [] }) }));
 const base: KnowledgeBase = { knowledge_mode: "vector", active_pipeline_job_id: null, id: "kb-test", owner_user_id: "owner", name: "投研资料", description: "研究资料", status: "active", version: 3, role: "owner", share_scope: "selected", chunk_config: { chunk_size: 800, chunk_overlap: 120 } };
 const show = () => render(<ConfigProvider theme={{ ...antdTheme, token: { ...antdTheme.token, motion: false } }}><App><KnowledgeManager onClose={vi.fn()} /></App></ConfigProvider>);
-const choose = async (name: string, label: string) => {
-  fireEvent.mouseDown(screen.getByRole("combobox", { name }));
+const choose = async (name: string, label: string, form: ReturnType<typeof within> = screen) => {
+  fireEvent.mouseDown(form.getByRole("combobox", { name }));
   fireEvent.click(await screen.findByText(label, { selector: ".ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option-content" }));
 };
 beforeEach(() => {
   Object.defineProperty(window, "matchMedia", { configurable: true, value: vi.fn(() => ({ matches: false, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {} })) });
   vi.clearAllMocks();
+  context.account.permissions.moderate_knowledge = false;
   context.userId = "owner"; context.users = [{ user_id: "owner", tenant_role: "member" }];
   vi.mocked(knowledgeApi.list).mockResolvedValue({ items: [base], total: 1 });
   vi.mocked(knowledgeApi.suspend).mockResolvedValue({ id: "kb-test", status: "suspended", version: 4 });
@@ -60,6 +61,7 @@ it("shows system administrators upload and edit, with deletion in the actions me
 
 it("lets the system administrator suspend with a fixed reason and review suspended libraries", async () => {
   context.userId = "admin";
+  context.account.permissions.moderate_knowledge = true;
   vi.mocked(knowledgeApi.list).mockResolvedValue({ items: [{ ...base, role: "system_admin" }], total: 1 });
   vi.mocked(knowledgeApi.suspended).mockResolvedValue({ items: [{
     id: "kb-test", owner_user_id: "owner", owner_name_zh: "所有者", name: "已停用资料", description: "待核查",
@@ -129,6 +131,11 @@ it("edits with the current version and never sends a replacement model binding",
   await waitFor(() => expect(knowledgeApi.update).toHaveBeenCalledWith("kb-test", { name: "新名称", description: "研究资料", share_scope: "selected", selected_user_ids: ["viewer"], chunk_config: base.chunk_config, version: 3 }));
 });
 
+async function confirmMemberChange(name: string) {
+  const dialog = (await screen.findByText(name)).closest<HTMLElement>('[role="dialog"], [role="alertdialog"]')!;
+  fireEvent.click(within(dialog).getByRole("button", { name }));
+}
+
 async function openMembers() {
   show(); await screen.findByText("投研资料");
   fireEvent.click(screen.getByRole("button", { name: /成\s*员/ }));
@@ -137,16 +144,19 @@ async function openMembers() {
 it("saves a drafted range explicitly and confirms narrowing to named people", async () => {
   vi.mocked(knowledgeApi.setShareScope).mockResolvedValue({ ...base, share_scope: "everyone", version: 4 });
   await openMembers();
-  fireEvent.click(screen.getByRole("radio", { name: "所有人" }));
+  const scope = within(screen.getByRole("region", { name: "默认查看范围" }));
+  fireEvent.click(scope.getByRole("radio", { name: "所有人" }));
   expect(knowledgeApi.setShareScope).not.toHaveBeenCalled();
-  expect(screen.getByRole("status").textContent).toContain("当前生效：指定人");
-  fireEvent.click(screen.getByRole("button", { name: "保存范围" }));
-  await waitFor(() => expect(screen.getByRole("status").textContent).toBe("当前生效：所有人"));
+  const status = scope.getByRole("status");
+  expect(status.textContent).toContain("当前生效：指定人");
+  const save = scope.getByRole("button", { name: "保存范围" });
+  fireEvent.click(save);
+  await waitFor(() => expect(status.textContent).toBe("当前生效：所有人"));
   expect(knowledgeApi.setShareScope).toHaveBeenCalledWith("kb-test", "everyone", 3);
-  fireEvent.click(screen.getByRole("radio", { name: "指定人" }));
-  fireEvent.click(screen.getByRole("button", { name: "保存范围" }));
+  fireEvent.click(scope.getByRole("radio", { name: "指定人" }));
+  fireEvent.click(save);
   expect(knowledgeApi.setShareScope).toHaveBeenCalledTimes(1);
-  fireEvent.click(await screen.findByRole("button", { name: "确认切换" }));
+  await confirmMemberChange("确认切换");
   await waitFor(() => expect(knowledgeApi.setShareScope).toHaveBeenCalledWith("kb-test", "selected", 4));
 });
 it("grants a named user with the selected role", async () => {
@@ -166,16 +176,18 @@ it("revokes only after confirmation", async () => {
   fireEvent.click(screen.getByRole("button", { name: /撤\s*权/ }));
   expect(knowledgeApi.revoke).not.toHaveBeenCalled();
   expect(await screen.findByText(/默认查看范围仍覆盖此人/)).toBeTruthy();
-  fireEvent.click(await screen.findByRole("button", { name: "确认撤权" }));
+  await confirmMemberChange("确认撤权");
   await waitFor(() => expect(knowledgeApi.revoke).toHaveBeenCalledWith("kb-test", "viewer"));
 }, 15000);
 it("transfers ownership after confirmation with the current version", async () => {
   await openMembers();
-  fireEvent.click(screen.getByText("所有权设置"));
-  await choose("新所有者", "张三（target）· 研究组");
-  fireEvent.click(screen.getByRole("button", { name: /转\s*让/ }));
+  const summary = screen.getByText("所有权设置");
+  fireEvent.click(summary);
+  const ownership = within(summary.closest("details")!);
+  await choose("新所有者", "张三（target）· 研究组", ownership);
+  fireEvent.click(ownership.getByRole("button", { name: /转\s*让/ }));
   expect(knowledgeApi.transfer).not.toHaveBeenCalled();
-  fireEvent.click(await screen.findByRole("button", { name: "确认转让" }));
+  await confirmMemberChange("确认转让");
   await waitFor(() => expect(knowledgeApi.transfer).toHaveBeenCalledWith("kb-test", "target", 3));
 }, 15000);
 
@@ -261,6 +273,7 @@ it("creates a vector library with chunk settings", async () => {
 
 it("shows a share-scope change in the admin operation history", async () => {
   context.userId = "admin";
+  context.account.permissions.moderate_knowledge = true;
   vi.mocked(knowledgeApi.operations).mockResolvedValue({
     kb_id: "kb-test", name: "投研资料", status: "active", total: 1, page: 1, page_size: 20,
     items: [{
@@ -291,6 +304,7 @@ it("hides operation history from a regular user", async () => {
 
 it("returns from operation history to the original knowledge detail tab", async () => {
   context.userId = "admin";
+  context.account.permissions.moderate_knowledge = true;
   show();
   fireEvent.click(await screen.findByText("投研资料"));
   fireEvent.click(await screen.findByRole("tab", { name: "检索测试" }));

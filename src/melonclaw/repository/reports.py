@@ -17,6 +17,7 @@ from melonclaw.core.reports import (
     transition_values,
 )
 from melonclaw.database.schema import chat_conversations, chat_messages, report_events, reports
+from melonclaw.repository.accounts import business_write
 from melonclaw.repository.conversations import visible_conversation_query
 from melonclaw.repository.knowledge import documents as kb_documents
 from melonclaw.repository.knowledge import revisions as kb_revisions
@@ -177,7 +178,7 @@ class ReportRepositoryMixin:
                 updated_at=now,
             )
             try:
-                async with self.engine.begin() as connection:
+                async with business_write(self) as connection:
                     inserted = (
                         await connection.execute(insert(reports).values(**payload).returning(reports))
                     ).mappings().one()
@@ -259,7 +260,7 @@ class ReportRepositoryMixin:
         self, report_id, action, actor_id, *, note=None, feedback=None, measure=None,
     ):
         try:
-            async with self.engine.begin() as connection:
+            async with business_write(self) as connection:
                 current = (
                     await connection.execute(
                         select(reports).where(reports.c.id == report_id).with_for_update()

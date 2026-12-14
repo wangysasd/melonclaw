@@ -1,3 +1,4 @@
+import { RunDetails } from "./RunDetails";
 import type { ChatMessage } from "../state/chatStream";
 import type { AgentRun } from "../lib/agentRun";
 import { stoppedRunSummary } from "../lib/runActivity";
@@ -12,7 +13,7 @@ export function FailureNotice({ message, run, onSync, syncDisabled = false }: { 
   }
   if (message.status === "completed" || (!failed && !network)) return null;
 
-  const summary = stoppedRunSummary(run, message.events);
+  const summary = stoppedRunSummary(run, message.observations);
   const model = message.errorCode === "model_execution_failed";
   const refusal = message.errorCode === "model_refusal";
   const anthropicFormat = message.errorCode === "anthropic_message_format_error";
@@ -30,9 +31,9 @@ export function FailureNotice({ message, run, onSync, syncDisabled = false }: { 
   return <div className="stopped-run-notice" role="status">
     <p>{noticeText}</p>
     {failed ? <p>本次回复未完成，当前显示已接收的内容。</p> : null}
-    {summary.failed.length ? <details open><summary>失败的工具（{summary.failed.length} 项）</summary><ul>{summary.failed.map((label, index) => <li key={index}>{label}</li>)}</ul></details> : null}
-    {summary.completed.length ? <details><summary>已完成的工具（{summary.completed.length} 项）</summary><ul>{summary.completed.map((label, index) => <li key={index}>{label}</li>)}</ul></details> : null}
-    {summary.unconfirmed.length ? <details open><summary>结果待确认的工具（{summary.unconfirmed.length} 项）</summary><ul>{summary.unconfirmed.map((label, index) => <li key={index}>{label}</li>)}</ul></details> : null}
+    <RunDetails title="失败的工具" items={summary.failed} open />
+    <RunDetails title="已完成的工具" items={summary.completed} />
+    <RunDetails title="结果待确认的工具" items={summary.unconfirmed} open />
     <p>失败或断线不会撤销已执行的操作。请核对结果后，在新消息中说明还需要完成的部分；系统不会重跑整轮。</p>
     <button type="button" onClick={onSync} disabled={syncDisabled}>重新同步会话，核对结果</button>
   </div>;

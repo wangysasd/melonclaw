@@ -41,7 +41,7 @@ function requestError(error: unknown): string {
 }
 
 export function KnowledgeCitationProvider({ children }: { children: ReactNode }) {
-  const session = useSession();
+  const session = useSession("conversation");
   const [target, setTarget] = useState<CitationTarget | null>(null);
   const nextKey = useRef(0);
   const openFromHref = useCallback((href: string, allowed?: ReadonlySet<string> | null) => {
@@ -68,7 +68,7 @@ export function KnowledgeCitationProvider({ children }: { children: ReactNode })
 
   return <Context.Provider value={{ openFromHref }}>
     {children}
-    <KnowledgeTextDrawer key={target?.key ?? "closed"} target={target} onClose={() => setTarget(null)} />
+    <KnowledgeTextDrawer key={`knowledge-drawer-${target?.key ?? "closed"}`} target={target} onClose={() => setTarget(null)} />
   </Context.Provider>;
 }
 
@@ -146,13 +146,13 @@ function KnowledgeTextDrawer({ target, onClose }: { target: CitationTarget | nul
     title={page?.title ?? "知识库原文"}
     open={open}
     onClose={onClose}
-    width={560}
+    size={560}
     className="knowledge-source-drawer"
     destroyOnHidden
     extra={page ? <Tag color={page.is_current ? "blue" : "default"}>{page.is_current ? "当前版本" : `历史版本 · 第 ${page.revision_no} 版`}</Tag> : null}
   >
     {page ? <div className="knowledge-source-meta">全文共 {page.total_chars} 字符</div> : null}
-    {error ? <Alert type="error" showIcon message={error} /> : null}
+    {error ? <Alert type="error" showIcon title={error} /> : null}
     {loading && !page ? <div className="knowledge-source-loading"><Spin /></div> : null}
     {content ? <pre className="knowledge-source-text">{content}</pre> : null}
     {page && offset !== null ? <Button className="knowledge-source-more" onClick={() => void loadNext()} loading={loading}>继续查看原文</Button> : null}

@@ -102,7 +102,7 @@ def test_content_streams_before_and_during_tool_call_generation_and_survives_exe
             if with_selector:
                 await agent.aupdate_state(config, {
                     "messages": [{"role": "user", "content": "test", "id": "u"}],
-                    "tool_pool": {"fingerprint": catalog_fingerprint([read_probe, other_probe]),
+                    "tool_pool": {"fingerprint": catalog_fingerprint([read_probe, other_probe], scope="standalone", pool_size=1),
                                   "turn_id": "u", "names": ["read_probe"], "processed": [], "outcome": "selected"},
                 }, as_node="ToolPoolMiddleware.before_model")
             stream = iter_research_events(

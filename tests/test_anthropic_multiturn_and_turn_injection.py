@@ -21,8 +21,9 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from melonclaw.core import agent as agent_module
-from melonclaw.core.agent import AgentContext, build_research_agent
+from melonclaw.agent import chat as agent_module
+from melonclaw.agent.chat import build_research_agent
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.agent_errors import (
     execution_error_code,
     execution_error_message,
@@ -145,12 +146,13 @@ def test_anthropic_multiturn_changing_knowledge_leaves_no_system_message_in_chec
             )
             monkeypatch.setattr(agent_module, "build_chat_model", lambda *a, **kw: chat_model)
             checkpointer = InMemorySaver()
-            agent = await build_research_agent(
+            built = await build_research_agent(
                 Settings(database_url="postgresql://localhost/test", data_root=tmp_path, workspace_root=tmp_path),
                 checkpointer=checkpointer,
                 workspace_dir=tmp_path / "ws",
                 model=resolved,
             )
+            agent = built.graph
             config = {"configurable": {"thread_id": "anthropic-3-turns"}}
             kb_a, kb_b, kb_c = str(uuid4()), str(uuid4()), str(uuid4())
             turns = [
@@ -252,12 +254,13 @@ def test_protocol_switch_openai_to_anthropic_on_same_checkpoint(monkeypatch, tmp
             config = {"configurable": {"thread_id": "switch-protocol"}}
 
             monkeypatch.setattr(agent_module, "build_chat_model", lambda *a, **kw: openai_model)
-            openai_agent = await build_research_agent(
+            built_openai_agent = await build_research_agent(
                 Settings(database_url="postgresql://localhost/test", data_root=tmp_path, workspace_root=tmp_path),
                 checkpointer=checkpointer,
                 workspace_dir=tmp_path / "ws",
                 model=openai_resolved,
             )
+            openai_agent = built_openai_agent.graph
             for idx in (1, 2):
                 await openai_agent.ainvoke(
                     {"messages": [{"id": f"o{idx}", "role": "user", "content": f"OpenAI 第 {idx} 轮"}]},
@@ -272,12 +275,13 @@ def test_protocol_switch_openai_to_anthropic_on_same_checkpoint(monkeypatch, tmp
                 )
 
             monkeypatch.setattr(agent_module, "build_chat_model", lambda *a, **kw: anthropic_model)
-            anthropic_agent = await build_research_agent(
+            built_anthropic_agent = await build_research_agent(
                 Settings(database_url="postgresql://localhost/test", data_root=tmp_path, workspace_root=tmp_path),
                 checkpointer=checkpointer,
                 workspace_dir=tmp_path / "ws",
                 model=anthropic_resolved,
             )
+            anthropic_agent = built_anthropic_agent.graph
             result = await anthropic_agent.ainvoke(
                 {"messages": [{"id": "a3", "role": "user", "content": "切到 Anthropic 对话"}]},
                 config=config,
@@ -330,7 +334,7 @@ def test_explicit_skill_filters_index_reads_progressively_and_refreshes_new_skil
             )
             monkeypatch.setattr(agent_module, "build_chat_model", lambda *a, **kw: chat_model)
             checkpointer = InMemorySaver()
-            agent = await build_research_agent(
+            built = await build_research_agent(
                 Settings(database_url="postgresql://localhost/test", data_root=tmp_path, workspace_root=tmp_path),
                 checkpointer=checkpointer,
                 workspace_dir=tmp_path / "ws",
@@ -338,6 +342,7 @@ def test_explicit_skill_filters_index_reads_progressively_and_refreshes_new_skil
                 skill_dirs=(("/skills/", skills_root),),
                 immutable_skills=False,
             )
+            agent = built.graph
             base_config = {"configurable": {"thread_id": "skill-filter-thread"}}
 
             # 第 1 轮：显式选 skill-x（包含工具循环 read_file）
@@ -451,13 +456,14 @@ def test_tool_loop_dedup_turn_note_and_attachment_hydration_order(monkeypatch, t
     monkeypatch.setattr(agent_module, "build_agent_tools", AsyncMock(return_value=[echo_tool]))
 
     async def run():
-        agent = await build_research_agent(
+        built = await build_research_agent(
             Settings(database_url="postgresql://localhost/test", data_root=tmp_path, workspace_root=tmp_path),
             checkpointer=InMemorySaver(),
             workspace_dir=tmp_path / "ws",
             model=resolved,
             attachment_hydration_provider=hydrate,
         )
+        agent = built.graph
         config = {"configurable": {"thread_id": "loop-dedup"}}
         ctx = AgentContext(
             user_id="alice",

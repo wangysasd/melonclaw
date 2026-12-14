@@ -6,6 +6,14 @@ from melonclaw.database.errors import DatabaseSchemaError
 
 
 async def verify_model_purpose(connection):
+    await _verify_catalog(connection, historical=True)
+
+
+async def verify_chat_catalog(connection):
+    await _verify_catalog(connection, historical=False)
+
+
+async def _verify_catalog(connection, historical):
     def verify(sync):
         inspector = inspect(sync)
         columns = {c["name"]: c for c in inspector.get_columns("model_configs")}
@@ -26,6 +34,11 @@ async def verify_model_purpose(connection):
             }
             <= checks
         )
+        if not historical:
+            expected = {"ux_model_configs_is_default": ["is_default"],
+                        "ux_model_configs_user_default": ["created_by"]}
+            valid = ("purpose" not in columns and not columns["context_window"]["nullable"]
+                     and "ck_model_configs_context_window" in checks)
         for name, fields in expected.items():
             index = indexes.get(name, {})
             valid = valid and index.get("column_names") == fields and index.get("unique")

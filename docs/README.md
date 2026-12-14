@@ -13,6 +13,10 @@
 | [exec-plans/tech-debt-tracker.md](exec-plans/tech-debt-tracker.md) | 已知技术债清单 | 做重构、补测试时 |
 | [../README.md](../README.md) | 面向首次使用者的安装、配置、使用与安全边界 | 新用户上手、对外说明 |
 
+## 部署与恢复
+
+从[首次部署](first-deployment.md)开始，先准备 [PostgreSQL](postgresql-setup.md) 与 [pgvector](../ops/PGVECTOR.md)。已有环境参阅[部署总览](deployment.md)、[数据库切换与回退](database-cutover.md)和[常规发版](../ops/DEPLOY.md)。
+
 ## 本地草稿
 
 `note/` 目录（相对仓库根目录）保存当前实现的本地补充笔记，**不纳入版本控制**，也不作为事实来源。当前定位入口为 `note/note.md`。被现行设计替代的草案和没有实现的研究方案已清理，避免与正式说明冲突。

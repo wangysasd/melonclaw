@@ -15,8 +15,8 @@ from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_task_agent import Model, resolved_model, settings_for
 
+from melonclaw.agent import task as task_agent
 from melonclaw.api.app import create_app
-from melonclaw.core import task_agent
 from melonclaw.core.task_errors import TaskError
 from melonclaw.database.schema import (
     chat_conversations,
@@ -90,7 +90,7 @@ def definition(**overrides):
         dict(
             name="测试任务",
             instruction="输出简单文字",
-            model_id="custom:offline",
+            model_id="offline",
             schedule={"kind": "manual"},
         )
         | overrides
@@ -522,9 +522,9 @@ def test_task_list_owner_scope_and_admin_overview(monkeypatch, tmp_path):
             )
             service = TaskService(settings_for(tmp_path), storage)
             for owner, enabled, model_id in (
-                ("admin", True, "custom:offline"),
-                ("alice", True, "custom:alice-personal"),
-                ("bob", False, "custom:offline"),
+                ("admin", True, "offline"),
+                ("alice", True, "alice-personal"),
+                ("bob", False, "offline"),
             ):
                 await service.save(
                     owner,

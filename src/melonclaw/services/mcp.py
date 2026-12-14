@@ -94,3 +94,13 @@ def resolve_user_mcp_servers(rows: list[dict]) -> tuple[dict, dict]:
         if row["tool_allowlist"] is not None:
             allowlists[row["slug"]] = tuple(row["tool_allowlist"])
     return servers, allowlists
+
+
+def mcp_domain(row):
+    if row["scope"] == "global":
+        return "global"
+    return "user:" + str(row["owner_user_id"])
+
+
+def mcp_domains(rows):
+    return {row["slug"]: mcp_domain(row) for row in selected_mcp_rows(rows)}

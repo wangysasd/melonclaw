@@ -18,9 +18,9 @@ from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 
-from melonclaw.core import agent as agent_module
-from melonclaw.core.agent import build_research_agent
-from melonclaw.core.agent_controls import build_agent_controls
+from melonclaw.agent import chat as agent_module
+from melonclaw.agent.chat import build_research_agent
+from melonclaw.agent.controls import build_agent_controls
 from melonclaw.core.agent_errors import execution_error_code
 from melonclaw.core.chat_model import ModelInvocationError, ProviderChatOpenAI
 from melonclaw.core.config import Settings
@@ -266,10 +266,9 @@ def test_real_stream_failure_after_fragment_never_retries_or_executes_tools(
             model="offline", api_key="offline-placeholder", max_retries=0, use_responses_api=False,
         )
         agent = create_agent(model, tools=[read_data], middleware=build_controls(model, tmp_path))
-        agent.melonclaw_usage_enabled = True
         with pytest.raises(ModelInvocationError) as caught:
             async for event in iter_research_events(
-                agent, {"messages": [HumanMessage(id="u1", content="hello")]}, {},
+                agent, {"messages": [HumanMessage(id="u1", content="hello")]}, {}, usage_enabled=True,
             ):
                 events.append(event)
         assert caught.value.partial_output
@@ -320,8 +319,8 @@ def test_application_usage_switch_emits_expected_events_without_extra_model_call
             checkpointer=InMemorySaver(), runtime_backend=StateBackend(),
         )
         events = [event async for event in iter_research_events(
-            agent, {"messages": [HumanMessage(id="u1", content="普通问答")]},
-            {"configurable": {"thread_id": "usage-switch"}},
+            agent.graph, {"messages": [HumanMessage(id="u1", content="普通问答")]},
+            {"configurable": {"thread_id": "usage-switch"}}, usage_enabled=agent.usage_enabled,
         )]
         assert len(calls) == 1
         assert "可见答案" in "".join(str(event.get("delta", "")) for event in events)

@@ -1,3 +1,5 @@
+import { useAttachmentPolling, isPolling, type ComposerAttachment } from "./useAttachmentPolling";
+import { useWorkspaceControls } from "../state/workspaceControls";
 import type { ReactNode } from "react";
 import {
   useCallback,
@@ -10,7 +12,7 @@ import {
   type DragEvent,
 } from "react";
 import { App as AntdApp } from "antd";
-import Sender, { type SenderRef } from "@ant-design/x/es/sender";
+import Sender,{ type SenderRef } from "@ant-design/x/es/sender";
 
 import { AttachmentDialog, type StagedAttachment } from "./AttachmentDialog";
 import { Icon } from "./Icon";
@@ -30,20 +32,10 @@ import { useAttachmentCapabilities } from "../hooks/useAttachmentCapabilities";
 import { useNarrowViewport, useVoiceInput } from "../hooks/useVoiceInput";
 import { knowledgeApi, type KnowledgeBase } from "../api/knowledge";
 import { useSession } from "../state/session";
-import {
-  attachmentContentUrl,
-  deleteAttachment,
-  getAttachment,
-  retryAttachmentParse,
-} from "../api/client";
+import { attachmentContentUrl, deleteAttachment, retryAttachmentParse } from "../api/client";
 import type { AttachmentSummary, SkillOption } from "../types/api";
 
 const EMPTY_SKILLS: SkillOption[] = [];
-/** 解析轮询上限，略大于后端 attachment_parse_timeout_seconds（默认 300s）。 */
-const PARSE_POLL_TIMEOUT_MS = 330_000;
-const PARSE_POLL_INITIAL_MS = 1000;
-const PARSE_POLL_MAX_MS = 5000;
-
 export interface ComposerProps {
   onChatOptions?: (skillId: string | null, knowledgeBaseIds: string[]) => void;
   active?: boolean;
@@ -77,15 +69,6 @@ export interface ComposerProps {
 }
 
 /** 已通过弹窗确认、进入输入区等待随消息发送的附件。 */
-type ComposerAttachment = AttachmentSummary & {
-  source: "upload";
-  file?: File;
-  clientRequestId?: string;
-  /** 轮询超过上限仍未完成解析。 */
-  parseTimedOut?: boolean;
-  statusCheckFailed?: boolean;
-};
-
 function isReady(attachment: ComposerAttachment, modelSupportsImage: boolean): boolean {
   if (attachment.kind === "image" && modelSupportsImage) return true;
   if (attachment.parseTimedOut) return false;
@@ -94,14 +77,6 @@ function isReady(attachment: ComposerAttachment, modelSupportsImage: boolean): b
     return attachment.parse_status === "not_required" || attachment.parse_status === "processed";
   }
   return attachment.parse_status === "processed";
-}
-
-function isPolling(attachment: ComposerAttachment): boolean {
-  return (
-    attachment.source === "upload" &&
-    !attachment.parseTimedOut &&
-    (attachment.parse_status === "pending" || attachment.parse_status === "processing")
-  );
 }
 
 function statusText(attachment: ComposerAttachment, modelSupportsImage: boolean): string {
@@ -222,13 +197,11 @@ export function Composer({
     selectedKnowledgeBaseIdsRef.current = ids;
     setSelectedKnowledgeBaseIds(ids);
   };
+  const controls = useWorkspaceControls();
   useEffect(() => {
-    const checkDraft = (event: Event) => {
-      if (value.trim() || attachments.length) event.preventDefault();
-    };
-    window.addEventListener("melonclaw-check-draft", checkDraft);
-    return () => window.removeEventListener("melonclaw-check-draft", checkDraft);
-  }, [value, attachments.length]);
+    controls.dirty = Boolean(value.trim() || attachments.length);
+    return () => { controls.dirty = false; };
+  }, [controls, value, attachments.length]);
   const [dragging, setDragging] = useState(false);
   const [preview, setPreview] = useState<ComposerAttachment | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -238,7 +211,7 @@ export function Composer({
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const attachmentsRef = useRef<ComposerAttachment[]>([]);
   const dragDepthRef = useRef(0);
-  const notifiedParseFailureRef = useRef(new Set<string>());
+  const notifiedParseFailureRef = useAttachmentPolling(attachments, setAttachments, attachmentAccess);
   const capabilities = useAttachmentCapabilities(
     session.contextReady && session.status?.status === "ready", dialogSessionId,
   );
@@ -338,69 +311,7 @@ export function Composer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attachmentAccess, session.userId, session.projectId, session.conversationId]);
 
-  // 解析轮询：按附件 ID 集合调度，指数退避并在超过上限后标记超时。
-  // 依赖只有稳定的 pendingKey，不会因为每次轮询回写状态而重建定时器。
-  const pendingKey = useMemo(
-    () =>
-      attachments
-        .filter(isPolling)
-        .map((attachment) => attachment.attachment_id)
-        .join(","),
-    [attachments],
-  );
 
-  useEffect(() => {
-    if (!pendingKey) return undefined;
-    const ids = pendingKey.split(",");
-    let cancelled = false;
-    let timer: number | undefined;
-    let delay = PARSE_POLL_INITIAL_MS;
-    const startedAt = Date.now();
-
-    const tick = async () => {
-      const results = await Promise.all(
-        ids.map((id) =>
-          getAttachment(id, attachmentAccess)
-            .catch(() => null),
-        ),
-      );
-      if (cancelled) return;
-      const stillPending = results.some((result) => !result || result.parse_status === "pending" || result.parse_status === "processing");
-      setAttachments((current) =>
-        current.map((item) => {
-          const next = results.find((result) => result?.attachment_id === item.attachment_id);
-          if (!next) {
-            if (ids.includes(item.attachment_id) && isPolling(item)) {
-              return { ...item, statusCheckFailed: true };
-            }
-            return item;
-          }
-          if (next.parse_status === "failed" && !notifiedParseFailureRef.current.has(item.attachment_id)) {
-            notifiedParseFailureRef.current.add(item.attachment_id);
-            message.error(`${next.file_name} 解析失败，可以重试。`);
-          }
-          return { ...item, ...next, parseTimedOut: false, statusCheckFailed: false };
-        }),
-      );
-      if (!stillPending) return;
-      if (Date.now() - startedAt >= PARSE_POLL_TIMEOUT_MS) {
-        setAttachments((current) =>
-          current.map((item) =>
-            ids.includes(item.attachment_id) ? { ...item, parseTimedOut: true } : item,
-          ),
-        );
-        return;
-      }
-      delay = Math.min(Math.round(delay * 1.5), PARSE_POLL_MAX_MS);
-      timer = window.setTimeout(() => void tick(), delay);
-    };
-
-    timer = window.setTimeout(() => void tick(), delay);
-    return () => {
-      cancelled = true;
-      if (timer !== undefined) window.clearTimeout(timer);
-    };
-  }, [attachmentAccess, pendingKey, message, session.userId]);
 
   useLayoutEffect(() => {
     if (!selectedSkill) {

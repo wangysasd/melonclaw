@@ -5,7 +5,8 @@ from __future__ import annotations
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, create_async_engine
 
-from melonclaw.database.connection import normalize_async_database_url
+from melonclaw.core.database_url import normalize_async_database_url
+from melonclaw.database.connection import target_path
 from melonclaw.database.errors import DatabaseUnavailableError
 from melonclaw.database.schema_validation import SchemaValidationMixin
 
@@ -13,7 +14,8 @@ from melonclaw.database.schema_validation import SchemaValidationMixin
 class Database(SchemaValidationMixin):
     """使用 SQLAlchemy AsyncEngine 提供数据库基础能力。"""
 
-    def __init__(self, database_url: str) -> None:
+    def __init__(self, database_url: str, *, schema: str | None = None) -> None:
+        self.schema = schema
         self.database_url = database_url
         self._engine: AsyncEngine | None = None
 
@@ -29,13 +31,17 @@ class Database(SchemaValidationMixin):
         async_url = normalize_async_database_url(self.database_url)
         engine = create_async_engine(
             async_url,
+            connect_args={"server_settings": {"search_path": target_path(self.schema)}} if self.schema else {},
+            hide_parameters=True,
             pool_pre_ping=True,
             pool_size=5,
             max_overflow=10,
         )
         try:
             async with engine.connect() as connection:
-                await connection.execute(text("SELECT 1"))
+                actual = await connection.scalar(text("SELECT current_schema()"))
+                if not actual or self.schema and actual != self.schema:
+                    raise DatabaseUnavailableError("数据库目标 schema 不存在或无权限。")
         except Exception as exc:
             await engine.dispose()
             raise DatabaseUnavailableError(

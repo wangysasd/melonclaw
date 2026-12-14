@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import os
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
@@ -30,8 +31,11 @@ from melonclaw.repository import (
     AttachmentNotFoundError,
     BusinessRepository,
 )
+from melonclaw.repository.accounts import check_current_account
+from melonclaw.repository.attachment_registration import withdraw_upload
 from melonclaw.services.attachment_images import OutboundImageEncoder
 from melonclaw.services.attachment_ocr import (
+    UploadAttempt,
     ocr_file_limit,
     ocr_pdf_page_limit,
     parse_attachment_ocr,
@@ -98,6 +102,7 @@ class AttachmentService:
         upload: AsyncUpload,
         client_request_id: str | None = None,
         *,
+        disconnected: Callable[[], Awaitable[bool]] | None = None,
         conversation_id: UUID | None = None,
         model_id: str | None = None,
     ) -> dict[str, Any]:
@@ -157,8 +162,16 @@ class AttachmentService:
             )
             if needs_ocr and size > ocr_file_limit(settings):
                 raise AttachmentError(SAFE_MESSAGES["ocr_file_too_large"], "ocr_file_too_large", 413)
+            attempt = UploadAttempt(disconnected)
+            await attempt.check()
             attachment_id = uuid4()
+
+            async def withdraw() -> None:
+                if await withdraw_upload(storage, attachment_id, context.user_id, attempt.worker):
+                    local.remove_attachment(attachment_id)
+
             try:
+                await check_current_account(storage)
                 local.publish_original(attachment_id, candidate, first_frame_only=attachment.first_frame_only)
                 created = await storage.create_attachment(
                     attachment_id=attachment_id,
@@ -175,6 +188,9 @@ class AttachmentService:
                     + timedelta(hours=settings.attachment_staged_ttl_hours),
                     workspace_max_bytes=settings.attachment_project_max_bytes,
                 )
+            except asyncio.CancelledError:
+                await asyncio.shield(withdraw())
+                raise
             except IntegrityError:
                 local.remove_attachment(attachment_id)
                 if request_id is None:
@@ -190,7 +206,13 @@ class AttachmentService:
                 local.remove_attachment(attachment_id)
                 raise
             if needs_ocr:
-                return await self._recognize(attachment_id, local, attachment)
+                try:
+                    await self._parse_one(attachment_id, on_request=True, attachment=attachment, attempt=attempt)
+                    return await self._current_attachment(attachment_id, local)
+                except asyncio.CancelledError:
+                    if not attempt.sent:
+                        await asyncio.shield(withdraw())
+                    raise
             if created["parse_status"] == "pending":
                 self.schedule_parse(attachment_id)
             return self._attachment_response(created, local)
@@ -376,10 +398,14 @@ class AttachmentService:
     async def _parse_one(
         self, attachment_id: UUID, *, on_request: bool = False,
         attachment: ValidatedAttachment | None = None,
+        attempt: UploadAttempt | None = None,
     ) -> None:
         settings = self._settings()
         storage = self._repository()
         attempt_id = str(uuid4())
+        if attempt:
+            attempt.worker = attempt_id
+            await attempt.check()
         record = await storage.claim_attachment_parse(
             attachment_id,
             attempt_id,
@@ -411,10 +437,16 @@ class AttachmentService:
                 acquire_task = asyncio.create_task(semaphore.acquire())
                 lost_task = asyncio.create_task(lease_lost.wait())
                 try:
-                    done, pending = await asyncio.wait(
-                        {acquire_task, lost_task},
-                        return_when=asyncio.FIRST_COMPLETED,
-                    )
+                    while True:
+                        done, pending = await asyncio.wait(
+                            {acquire_task, lost_task},
+                            timeout=0.1 if attempt and attempt.disconnected else None,
+                            return_when=asyncio.FIRST_COMPLETED,
+                        )
+                        if done:
+                            break
+                        if attempt:
+                            await attempt.check()
                     for task in pending:
                         task.cancel()
                     await asyncio.gather(*pending, return_exceptions=True)
@@ -442,7 +474,11 @@ class AttachmentService:
                         attachment = await self._validate_source(
                             source, record["original_name"], record["media_type"],
                         )
-                    await parse_attachment_ocr(settings, source, temp_dir, attachment)
+                    await check_current_account(self._repository())
+                    if attempt:
+                        await parse_attachment_ocr(settings, source, temp_dir, attachment, attempt)
+                    else:
+                        await parse_attachment_ocr(settings, source, temp_dir, attachment)
                 else:
                     await parse_document_isolated(
                         source,
@@ -466,7 +502,7 @@ class AttachmentService:
                 if not published:
                     await storage.fail_attachment_parse(attachment_id, attempt_id, "attachment_parse_interrupted")
         except asyncio.CancelledError:
-            if on_request:
+            if on_request and (not attempt or attempt.sent):
                 await storage.fail_attachment_parse(attachment_id, attempt_id, "attachment_parse_interrupted")
             raise
         except OcrPageError as exc:

@@ -8,7 +8,7 @@ import type { ManageableSkill, SkillImportDraft, SkillOption, SkillContentPrevie
 import { AppLogo } from "./AppLogo";
 import { Icon } from "./Icon";
 import { SkillPreview } from "./SkillPreview";
-import { tokens } from "../theme/tokens";
+import { deleteConfirmation } from "./deleteConfirmation";
 interface Notify { success: (text: string) => void; error: (text: string) => void; }
 
 /* ---------- Skills ---------- */
@@ -369,24 +369,12 @@ export function SkillManager({ userId, isAdmin, notify, onChanged, onTrySkill }:
                             }
                             if (key === "delete") {
                               modal.confirm({
-                                rootClassName: "skill-delete-modal",
-                                centered: true,
-                                width: 440,
-                                icon: null,
-                                styles: { container: { padding: tokens["space-6"] }, body: { padding: 0 } },
-                                title: "删除技能？",
-                                content: <div className="skill-delete-content">
-                                  <div className="skill-delete-resource">
-                                    <AppLogo name={skill.display_name} />
-                                    <div><strong>{skill.display_name}</strong><span>{apiScope === "global" ? "系统共享" : "个人技能"}</span></div>
-                                  </div>
-                                  <p>{apiScope === "global" ? "此技能及其文件将被永久删除，所有用户将无法继续使用。" : "此技能及其文件将被永久删除。"}</p>
-                                  <p className="skill-delete-note">此操作无法撤销。</p>
-                                </div>,
-                                okText: "确认删除",
-                                focusable: { autoFocusButton: "cancel" },
-                                cancelText: "取消",
-                                okButtonProps: { danger: true },
+                                ...deleteConfirmation({
+                                  title: "删除技能？", name: skill.display_name,
+                                  metadata: apiScope === "global" ? "系统共享" : "个人技能",
+                                  icon: <AppLogo name={skill.display_name} />,
+                                  description: apiScope === "global" ? "此技能及其文件将被永久删除，所有用户将无法继续使用。此操作无法撤销。" : "此技能及其文件将被永久删除。此操作无法撤销。",
+                                }),
                                 onOk: () =>
                                   runAction(
                                     () => deleteSkill(skill.name, { userId, scope: apiScope }),
@@ -499,7 +487,7 @@ export function SkillManager({ userId, isAdmin, notify, onChanged, onTrySkill }:
         }}
         closable={false}
         keyboard={installStage === null}
-        maskClosable={installStage === null}
+        mask={{ closable: installStage === null }}
         cancelText={installStage === "prepare" ? "取消安装" : "取消"}
         onCancel={cancelRemoteInstall}
         onOk={handleRemoteInstall}
@@ -547,7 +535,7 @@ export function SkillManager({ userId, isAdmin, notify, onChanged, onTrySkill }:
         cancelButtonProps={{ disabled: installStage !== null }}
         closable
         keyboard={installStage === null}
-        maskClosable={installStage === null}
+        mask={{ closable: installStage === null }}
         cancelText="取消"
         title={pending?.operation === "update" ? "确认更新 Skill" : "确认安装 Skill"}
         width={800}

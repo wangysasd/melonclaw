@@ -1,3 +1,4 @@
+import { authEvents } from "../src/api/authLifecycle";
 import { afterEach, expect, it, vi } from "vitest";
 import { AUTH_EVENT, AUTH_STORAGE, notifyAuthChange } from "../src/api/auth";
 import { createRequestId } from "../src/lib/requestId";
@@ -34,7 +35,7 @@ it("still broadcasts login changes across tabs without randomUUID", () => {
   const getRandomValues = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
   vi.stubGlobal("crypto", { getRandomValues });
   const listener = vi.fn();
-  window.addEventListener(AUTH_EVENT, listener);
+  authEvents.addEventListener(AUTH_EVENT, listener);
   try {
     notifyAuthChange();
     const first = localStorage.getItem(AUTH_STORAGE);
@@ -44,7 +45,7 @@ it("still broadcasts login changes across tabs without randomUUID", () => {
     expect(localStorage.getItem(AUTH_STORAGE)).not.toBe(first);
     expect(listener).toHaveBeenCalledTimes(2);
   } finally {
-    window.removeEventListener(AUTH_EVENT, listener);
+    authEvents.removeEventListener(AUTH_EVENT, listener);
   }
 });
 

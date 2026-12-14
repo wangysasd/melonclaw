@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import json
 import logging
@@ -9,16 +10,20 @@ import os
 import re
 import threading
 from collections.abc import Mapping
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
+from anyio import CancelScope
+
 from melonclaw.api.audit_alert import (
     classify_audit_failure,
+    flush_audit_alerts,
     note_audit_write_recovered,
     report_audit_write_failure,
 )
-from melonclaw.core.config import load_settings
+from melonclaw.core.config import load_settings, settings_scope
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +89,12 @@ class SecurityAuditMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
+        state = getattr(scope.get("app"), "state", None)
+        settings = getattr(state, "settings", None)
+        with settings_scope(settings) if settings else nullcontext():
+            await self._handle(scope, receive, send, getattr(state, "audit_writer", None))
+
+    async def _handle(self, scope, receive, send, writer):
         device_id, fresh = resolve_device(scope)
         status = {"code": None}
 
@@ -97,7 +108,35 @@ class SecurityAuditMiddleware:
             await self.app(scope, receive, send_wrapper)
         finally:
             if scope.get("method") not in {"GET", "HEAD", "OPTIONS"}:
-                _write(scope, status["code"], device_id)
+                with CancelScope(shield=True):
+                    if writer is None:
+                        await asyncio.to_thread(_write, scope, status["code"], device_id)
+                    elif directory := load_settings().audit_dir:
+                        await writer.submit(describe_request(scope, status["code"], device_id), directory)
+
+
+class AuditWriter:
+    """每个应用一个 FIFO，队满时背压，队列中只保留定长白名单字段。"""
+
+    def __init__(self, capacity=1024):
+        self.queue = asyncio.Queue(capacity)
+        self.worker = asyncio.create_task(self._consume())
+
+    async def submit(self, fields, directory):
+        await self.queue.put((_record(fields), directory))
+
+    async def _consume(self):
+        while (item := await self.queue.get()) is not None:
+            try:
+                await asyncio.to_thread(_persist, *item)
+            except Exception:
+                logger.warning("安全审计任务失败")
+
+    async def close(self):
+        await self.queue.put(None)
+        await self.worker
+        if not await asyncio.to_thread(flush_audit_alerts, load_settings().audit_alert_timeout_seconds + 1):
+            logger.warning("安全审计告警线程未在期限内完成")
 
 
 def append_audit(
@@ -184,7 +223,17 @@ def _write(scope, status: int | None, device_id: str) -> None:
         directory = load_settings().audit_dir
         if directory is None:
             return
-        append_audit(describe_request(scope, status, device_id), directory)
+        fields = describe_request(scope, status, device_id)
+    except Exception as exc:
+        report_audit_write_failure(classify_audit_failure(exc))
+        logger.warning("安全审计准备失败")
+        return
+    _persist(fields, directory)
+
+
+def _persist(fields, directory):
+    try:
+        append_audit(fields, directory)
     except Exception as exc:
         category = classify_audit_failure(exc)
         logger.warning("安全审计日志写入失败 category=%s", category)

@@ -17,8 +17,13 @@ export function downloadBlob(blob: Blob, name: string): void {
   const link = document.createElement("a");
   link.href = url;
   link.download = [...name].map((char) => char.charCodeAt(0) < 32 || /[\\/:*?"<>|]/.test(char) ? "_" : char).join("").slice(0, 150) || "result";
-  link.click();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  try {
+    document.body.append(link);
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
 }
 export function downloadCsv(rows: Cell[][], title: string): void {
   downloadBlob(new Blob(["\ufeff", tableCsv(rows)], { type: "text/csv;charset=utf-8" }), `${title}.csv`);

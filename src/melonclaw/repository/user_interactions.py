@@ -18,6 +18,7 @@ from melonclaw.repository.errors import (
     UserInteractionNotFoundError,
 )
 from melonclaw.repository.mappers import _as_iso, _now
+from melonclaw.repository.pending import accept_question, interaction_write
 from melonclaw.repository.user_interaction_lifecycle import (
     ANSWERED_STATUSES,
     OPEN_STATUSES,
@@ -90,7 +91,7 @@ class UserInteractionRepositoryMixin:
 
         if ttl_seconds < 1:
             raise ValueError("用户问题有效期必须是正整数。")
-        async with self.engine.begin() as connection:
+        async with interaction_write(self) as connection:
             existing = (
                 await connection.execute(
                     select(user_interactions).where(
@@ -263,7 +264,7 @@ class UserInteractionRepositoryMixin:
 
         now = _now()
         digest = _answer_digest(answer)
-        async with self.engine.begin() as connection:
+        async with interaction_write(self) as connection:
             row = (
                 await connection.execute(
                     select(user_interactions)
@@ -331,6 +332,7 @@ class UserInteractionRepositoryMixin:
             accepted = updated.mappings().first()
             if accepted is None:
                 raise UserInteractionConflictError
+            await accept_question(connection, interaction_id)
             return _interaction_dict(accepted), True
 
     async def resolve_user_interaction(
@@ -338,7 +340,7 @@ class UserInteractionRepositoryMixin:
         conversation_id: UUID,
         interaction_id: UUID,
     ) -> None:
-        async with self.engine.begin() as connection:
+        async with interaction_write(self) as connection:
             await connection.execute(
                 update(user_interactions)
                 .where(
@@ -371,7 +373,7 @@ class UserInteractionRepositoryMixin:
         返回是否真的标记成功，方便调用方在日志里区分「新标记」和「已经标记过」。
         """
 
-        async with self.engine.begin() as connection:
+        async with interaction_write(self) as connection:
             updated = await connection.execute(
                 update(user_interactions)
                 .where(
@@ -434,7 +436,7 @@ class UserInteractionRepositoryMixin:
         卡片不能被运行时路径直接丢弃。
         """
 
-        async with self.engine.begin() as connection:
+        async with interaction_write(self) as connection:
             await connection.execute(
                 update(user_interactions)
                 .where(

@@ -19,7 +19,7 @@ from langgraph.types import Command
 from test_mcp_management import Storage
 from test_skill_refresh import ToolModel
 
-from melonclaw.core.agent import AgentContext
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.hitl import SENSITIVE_TOOL_INTERRUPTS
 from melonclaw.core.interpreter import INTERPRETER_PTC_TOOLS
 from melonclaw.repository.mappers import _now
@@ -116,7 +116,9 @@ class DraftStorage(Storage):
 def setup():
     storage = DraftStorage()
     cid = str(uuid4())
-    context = AgentContext(user_id="admin", tenant_id="tenant", tenant_name="租户", conversation_id=cid)
+    context = AgentContext(user_id="admin", tenant_id="tenant", tenant_name="租户", conversation_id=cid,
+                           user_message_id=str(uuid4()), request_id="req")
+    storage.get_request_user_message = AsyncMock(return_value={"id": context.user_message_id})
     storage.get_conversation = AsyncMock(return_value={"id": cid, "project_id": None})
     user = SimpleNamespace(user_id="admin", tenant_id="tenant", tenant_role="admin")
     chat = SimpleNamespace(
@@ -125,7 +127,9 @@ def setup():
     )
     _, items = parse(json.dumps(CONFIG))
     source = items[0]
-    storage.drafts[source["id"]] = dict(user_id="admin", conversation_id=cid, payload=source["payload"],
+    from melonclaw.repository.resource_binding import binding_for
+    binding = binding_for(user, cid, None, context.request_id, context.user_message_id)
+    storage.drafts[source["id"]] = dict(binding=binding, user_id="admin", conversation_id=cid, payload=source["payload"],
                                         installation=None, installed_id=None, expires_at=_now() + timedelta(hours=24))
     return ChatMcpInstallService(chat), storage, context, source["id"]
 
@@ -218,10 +222,9 @@ def test_execution_stores_only_draft_reference_and_retry_replays():
         storage = _Storage()
         service, _ = _service(storage)
         storage.get_incomplete_assistant = AsyncMock(return_value=None)
-        storage.stage_mcp_drafts = AsyncMock()
         storage.create_message_pair = AsyncMock(return_value=SimpleNamespace(attachments=[]))
         service.runtime.resolve_model = AsyncMock(return_value=SimpleNamespace(
-            profile_id="custom:model", provider="provider", model_name="model", display_name="Model", input_modalities=("text",),
+            profile_id="model", provider="provider", model_name="model", display_name="Model", input_modalities=("text",),
         ))
         service._execution_from_pair = lambda *args, **kwargs: "prepared"
         cid = uuid4()
@@ -232,15 +235,17 @@ def test_execution_stores_only_draft_reference_and_retry_replays():
         saved_content = storage.create_message_pair.await_args.args[4]
         assert "test-secret" not in saved_content and "private-token" not in saved_content
         assert "MCP 配置草稿" in saved_content
-        assert storage.stage_mcp_drafts.await_count == 1
+        assert storage.create_message_pair.await_count == 1
+        assert len(storage.create_message_pair.await_args.kwargs["resource_drafts"][2]) == 1
         storage.existing = RequestRecord(
             request_id="req", content=saved_content, user_message={"id": str(uuid4()), "display_metadata": {}},
-            assistant_message={"id": str(uuid4()), "request_id": "req", "status": "completed", "content": "done", "assistant_steps": [], "display_metadata": {}},
+            assistant_message={"id": str(uuid4()), "request_id": "req", "status": "completed", "content": "done", "execution_snapshot": {}, "display_metadata": {}},
         )
         service.runtime.model_for_message = AsyncMock(return_value=SimpleNamespace(public_dict=lambda: {"id": "model"}))
         result = await service.prepare_message(cid, "admin", "req", content)
         assert result.replay_message is not None
-        assert storage.stage_mcp_drafts.await_count == 1
+        assert storage.create_message_pair.await_count == 1
+        assert len(storage.create_message_pair.await_args.kwargs["resource_drafts"][2]) == 1
     asyncio.run(run())
 
 

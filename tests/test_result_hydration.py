@@ -15,8 +15,9 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from PIL import Image
 
-from melonclaw.core import agent as agent_module
-from melonclaw.core.agent import AgentContext, build_research_agent
+from melonclaw.agent import chat as agent_module
+from melonclaw.agent.chat import build_research_agent
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.chat_model import build_chat_model
 from melonclaw.core.config import Settings
 from melonclaw.core.model_catalog import ResolvedModel
@@ -47,7 +48,7 @@ def test_image_and_document_refs_have_real_ids_in_outbound_index():
         # OpenAI 与 Anthropic 双协议均能正确序列化标准 v1 图像块
         for adapter, model_name in (("openai_compatible", "gpt-4o"), ("anthropic", "claude-sonnet-4-6")):
             chat = build_chat_model(ResolvedModel(
-                profile_id=f"custom:{adapter}",
+                profile_id=f"{adapter}",
                 display_name=adapter,
                 source="system",
                 adapter_type=adapter,
@@ -243,7 +244,7 @@ def test_run_cache_stays_base64_free_and_command_resume_revalidates(tmp_path: Pa
 
     async def run():
         resolved = ResolvedModel(
-            profile_id="custom:vis",
+            profile_id="vis",
             display_name="Vis",
             source="system",
             adapter_type="openai_compatible",
@@ -253,13 +254,14 @@ def test_run_cache_stays_base64_free_and_command_resume_revalidates(tmp_path: Pa
             api_key="sk-placeholder",
             input_modalities=frozenset({"text", "image"}),
         )
-        agent = await build_research_agent(
+        built = await build_research_agent(
             settings,
             checkpointer=InMemorySaver(),
             workspace_dir=ws,
             model=resolved,
             attachment_hydration_provider=service.hydration_provider,
         )
+        agent = built.graph
         config = {"configurable": {"thread_id": "resume-cache-test"}}
         ctx1 = AgentContext(user_id="alice", tenant_id="system", tenant_name="系统", user_message_id=str(msg_id))
         await agent.ainvoke(

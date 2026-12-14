@@ -127,3 +127,30 @@ def test_manual_requests_precede_queued_background_checks():
         await coordinator.close()
 
     asyncio.run(run())
+
+
+def test_refresh_ignores_prior_probe_even_when_inflight():
+    async def run():
+        coordinator = McpDiscoveryCoordinator()
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow():
+            started.set()
+            await release.wait()
+            return {"ok": True, "version": "old"}
+
+        async def fast():
+            return {"ok": True, "version": "fresh"}
+
+        old = asyncio.create_task(coordinator.discover(slow, key="test"))
+        await started.wait()
+        try:
+            fresh = await asyncio.wait_for(coordinator.discover(fast, key="test", refresh=True), 1)
+            assert fresh["version"] == "fresh"
+        finally:
+            release.set()
+            await old
+        assert await coordinator.discover(slow, key="test") == fresh
+        await coordinator.close()
+
+    asyncio.run(run())

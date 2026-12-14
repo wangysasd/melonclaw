@@ -151,8 +151,12 @@ def _start(target, url: str, payload: dict[str, str], timeout: float, generation
 
     thread = threading.Thread(target=run, name="melonclaw-audit-alert", daemon=True)
     with _LOCK:
+        _pending[:] = [item for item in _pending if item.is_alive()]
+        if len(_pending) >= 8:
+            logger.warning("安全审计告警并发达到上限")
+            return
+        thread.start()
         _pending.append(thread)
-    thread.start()
 
 
 def _deliver(url: str, payload: dict[str, str], timeout: float, generation: int) -> None:

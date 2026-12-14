@@ -8,75 +8,34 @@ from __future__ import annotations
 
 import ast
 import unittest
+from importlib.util import resolve_name
 from pathlib import Path
+
+import pytest
 
 PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "melonclaw"
 
-# 每个包禁止依赖的兄弟包。未列出的包子包（core、api）允许被任意依赖。
+# 用允许集合的补集生成禁止边。新包必须先声明，并且默认不允许被其他层使用。
+_PACKAGES = frozenset({
+    "core", "agent", "services", "database", "repository", "output", "memory",
+    "backend", "middleware", "tool", "parsers", "storage", "api",
+})
 FORBIDDEN_IMPORTS: dict[str, frozenset[str]] = {
-    "database": frozenset(
-        {"repository", "services", "api", "output", "memory", "tool", "middleware", "backend"}
-    ),
-    "repository": frozenset(
-        {"services", "api", "output", "memory", "tool", "middleware", "backend"}
-    ),
-    "output": frozenset(
-        {"database", "repository", "services", "api", "memory", "tool", "middleware", "backend"}
-    ),
-    "tool": frozenset(
-        {
-            "database",
-            "repository",
-            "services",
-            "api",
-            "output",
-            "memory",
-            "middleware",
-            "backend",
-        }
-    ),
-    "memory": frozenset({"services", "api", "output", "tool", "middleware", "backend"}),
-    "backend": frozenset(
-        {"database", "repository", "services", "api", "output", "tool", "middleware"}
-    ),
-    "middleware": frozenset(
-        {"database", "repository", "services", "api", "tool", "backend"}
-    ),
-    "parsers": frozenset(
-        {
-            "core",
-            "database",
-            "repository",
-            "services",
-            "api",
-            "output",
-            "memory",
-            "tool",
-            "middleware",
-            "backend",
-            "storage",
-        }
-    ),
+    "<top>": frozenset({"agent"}),
+    "core": _PACKAGES - {"core"},
+    "agent": _PACKAGES - {"agent", "core", "backend", "memory", "middleware", "tool", "output"},
+    "database": _PACKAGES - {"database", "core"},
+    "repository": _PACKAGES - {"repository", "core", "database"},
+    "output": _PACKAGES - {"output", "core"},
+    "tool": _PACKAGES - {"tool", "core"},
+    "memory": _PACKAGES - {"memory", "core", "database", "repository"},
+    "backend": _PACKAGES - {"backend", "core", "memory"},
+    "middleware": _PACKAGES - {"middleware", "core", "memory", "output"},
+    "parsers": _PACKAGES - {"parsers"},
     "services": frozenset({"api"}),
-    "storage": frozenset(
-        {
-            "core",
-            "database",
-            "repository",
-            "services",
-            "api",
-            "output",
-            "memory",
-            "tool",
-            "middleware",
-            "backend",
-            "parsers",
-        }
-    ),
+    "storage": _PACKAGES - {"storage"},
+    "api": frozenset({"agent"}),
 }
-
-# 允许在任意位置被依赖的包（基础件与 Web 层）。
-UNRESTRICTED_PACKAGES = frozenset({"core", "api"})
 
 # 可导入 API 的 Web 入口；不是 pyproject.toml 中所有 CLI 的清单。
 API_ENTRY_FILES = frozenset({"main_web.py"})
@@ -99,13 +58,17 @@ def _iter_source_files() -> list[Path]:
 
 
 def _imported_packages(path: Path) -> list[tuple[str, int]]:
-    """解析文件中的 ``melonclaw.<x>`` 导入，返回 (包名, 行号) 列表。"""
+    return _parse_imports(path, path.read_text(encoding="utf-8"))
 
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-    found: list[tuple[str, int]] = []
-    for node in ast.walk(tree):
+
+def _parse_imports(path: Path, source: str) -> list[tuple[str, int]]:
+    package = ".".join(("melonclaw", *path.relative_to(PACKAGE_ROOT).parts[:-1]))
+    found = []
+    for node in ast.walk(ast.parse(source, filename=str(path))):
         if isinstance(node, ast.ImportFrom):
-            modules = [node.module or ""]
+            module = resolve_name("." * node.level + (node.module or ""), package)
+            modules = ([f"{module}.{item.name}" for item in node.names]
+                       if module == "melonclaw" else [module])
         elif isinstance(node, ast.Import):
             modules = [alias.name for alias in node.names]
         else:
@@ -115,6 +78,31 @@ def _imported_packages(path: Path) -> list[tuple[str, int]]:
             if len(parts) > 1 and parts[0] == "melonclaw":
                 found.append((parts[1], node.lineno))
     return found
+
+
+@pytest.mark.parametrize("file,source,target,line", [
+    ("main_web.py", "from . import agent", "agent", 1),
+    ("core/__init__.py", "from melonclaw import agent as build", "agent", 1),
+    ("core/sub/module.py", "from ... import database", "database", 1),
+    ("core/module.py", "def f():\n    from ..tool import tools", "tool", 2),
+    ("agent/chat.py", "import melonclaw.services.runtime as rt", "services", 1),
+    ("agent/__init__.py", "from ..api import app", "api", 1),
+    ("middleware/guard.py", "if TYPE_CHECKING:\n    from melonclaw.agent import chat", "agent", 2),
+    ("output/events.py", "from ..agent.profile import BuiltAgent", "agent", 1),
+    ("tool/tools.py", "from melonclaw import agent", "agent", 1),
+])
+def test_forbidden_import_examples(file, source, target, line):
+    path = PACKAGE_ROOT / file
+    assert _parse_imports(path, source) == [(target, line)]
+    assert target in FORBIDDEN_IMPORTS[_package_name(path)]
+
+
+def test_valid_import_examples():
+    path = PACKAGE_ROOT / "agent/chat.py"
+    found = _parse_imports(path, "from .. import core, tool\nfrom .profile import BuiltAgent\nimport langgraph")
+    assert found == [("core", 1), ("tool", 1), ("agent", 2)]
+    assert not FORBIDDEN_IMPORTS["agent"].intersection(name for name, _ in found)
+    assert "agent" not in FORBIDDEN_IMPORTS["services"]
 
 
 class DependencyDirectionTests(unittest.TestCase):
@@ -164,14 +152,9 @@ class DependencyDirectionTests(unittest.TestCase):
             for path in _iter_source_files()
             if _package_name(path) != "<top>"
         }
-        declared = set(FORBIDDEN_IMPORTS) | set(UNRESTRICTED_PACKAGES)
-        missing = sorted(packages - declared)
-        if missing:
-            self.fail(
-                "以下包未在 FORBIDDEN_IMPORTS 或 UNRESTRICTED_PACKAGES 中声明："
-                + ", ".join(missing)
-                + "。请在 tests/test_architecture.py 中补规则，并同步 docs/ARCHITECTURE.md。"
-            )
+        declared = set(FORBIDDEN_IMPORTS)
+        self.assertEqual(packages, set(_PACKAGES))
+        self.assertEqual(declared, packages | {"<top>"})
 
     def test_rule_targets_exist(self):
         """规则里不能引用已经删除的包。"""
@@ -198,6 +181,49 @@ class DependencyDirectionTests(unittest.TestCase):
                 "（或在 tests/test_architecture.py 中显式调整上限并说明原因）：\n  "
                 + "\n  ".join(oversized)
             )
+
+
+def test_core_and_agent_dependency_contract():
+    assert FORBIDDEN_IMPORTS["core"] == _PACKAGES - {"core"}
+    assert _PACKAGES - FORBIDDEN_IMPORTS["agent"] == {
+        "agent", "core", "backend", "memory", "middleware", "tool", "output",
+    }
+    assert {name for name, bans in FORBIDDEN_IMPORTS.items() if "agent" not in bans} == {
+        "services", "agent",
+    }
+
+
+def test_checks_reject_new_packages_reverse_imports_and_oversize(tmp_path, monkeypatch):
+    root = tmp_path / "src" / "melonclaw"
+    monkeypatch.setitem(globals(), "PACKAGE_ROOT", root)
+    for package in _PACKAGES:
+        (root / package).mkdir(parents=True)
+        (root / package / "__init__.py").touch()
+    checks = DependencyDirectionTests()
+    checks.test_rule_table_covers_all_packages()
+    (root / "new").mkdir()
+    (root / "new" / "module.py").touch()
+    with pytest.raises(AssertionError, match="new"):
+        checks.test_rule_table_covers_all_packages()
+
+    (root / "core" / "bad.py").write_text("def f():\n    from .. import agent as runtime")
+    (root / "agent" / "bad.py").write_text("from ..repository import x")
+    with pytest.raises(AssertionError) as reverse:
+        checks.test_no_forbidden_cross_package_imports()
+    assert "core/bad.py:2" in str(reverse.value)
+    assert "agent/bad.py:1" in str(reverse.value)
+    (root / "main_web.py").write_text("from .api import app")
+    checks.test_api_only_imported_by_entry_points()
+    (root / "other.py").write_text("from . import api")
+    with pytest.raises(AssertionError, match="other.py:1"):
+        checks.test_api_only_imported_by_entry_points()
+
+    path = root / "core" / "large.py"
+    path.write_text("pass\n" * 900)
+    checks.test_source_file_size()
+    path.write_text("pass\n" * 901)
+    with pytest.raises(AssertionError, match="901"):
+        checks.test_source_file_size()
 
 
 if __name__ == "__main__":

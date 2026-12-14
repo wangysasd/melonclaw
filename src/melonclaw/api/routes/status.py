@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from melonclaw.api.dependencies import get_chat_service
 from melonclaw.api.errors import error_response
+from melonclaw.core.config import load_settings
 
 router = APIRouter()
 
@@ -18,11 +19,13 @@ async def service_status(request: Request) -> JSONResponse:
 
 @router.get("/api/dev/users")
 async def dev_users(request: Request) -> JSONResponse:
+    if load_settings().profile != "dev":
+        raise HTTPException(403, "切换用户未启用。")
     manager = get_chat_service(request)
     if manager.storage is None:
         return JSONResponse(await manager.status(), status_code=503)
     try:
-        return JSONResponse(await manager.users())
+        return JSONResponse(await manager.users(), headers={"Cache-Control": "no-store"})
     except Exception as exc:  # noqa: BLE001 - 统一返回安全错误
         return error_response(exc)
 

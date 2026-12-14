@@ -29,6 +29,9 @@ class KnowledgeDocuments:
         require_role(base["role"], "documents")
         # 重放仍交给事务内幂等校验，避免活动请求的网络重试被误拦截。
         validate_embedding_settings(self.settings)
+        config_id = await self.repository.fixed_embedding_config_id(self.settings)
+        if config_id != base["embedding_config_id"]:
+            raise KnowledgeError("嵌入配置已改变，请先重建向量。")
         name = (upload.filename or "").replace("\\", "/").split("/")[-1].strip()
         extension = Path(name).suffix.lower()
         if extension not in SUPPORTED or not name or len(name) > 255 or any(ord(c) < 32 for c in name):
@@ -53,7 +56,7 @@ class KnowledgeDocuments:
             result = await self.repository.knowledge_upload(
                 user_id, kb_id, document_id=document_id, revision_id=revision_id, name=name,
                 source_hash=digest.hexdigest(), source_byte_size=count, mime_type=SUPPORTED[extension],
-                request_id=request_id, processing_spec={**processing_spec(extension), "source_name": name}, replace=replace,
+                request_id=request_id, embedding_config_id=config_id, processing_spec={**processing_spec(extension), "source_name": name}, replace=replace,
             )
             keep = result["revision_id"] == revision_id
             return result

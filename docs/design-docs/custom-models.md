@@ -9,10 +9,10 @@
 ### 数据模型
 
 - `model_providers` 表：`provider_key`（全局唯一）、scope（数据库及管理接口仅允许 `global`，管理员维护）、source_type（`system`=23 家种子 / `manual`=新建）、display_name、provider_type（`openai_compatible` 或 `anthropic`）、base_url、api_key（共享 Key，只写不回读）、models_endpoint、enabled、created_by、version。
-- `model_configs` 表：`model_key`（全局唯一，对外模型 ID 统一为 `custom:<model_key>`）、`provider_key`（FK → 供应商，RESTRICT）、scope（`global`=管理员共享 / `user`=用户个人）、source_type（`system`=种子 / `manual`=新建）、display_name、model_name（远端真实名）、enabled、is_default（部分唯一索引全局至多一行、每个用户至多一行）、input_modalities、created_by、version。
+- `model_configs` 表：`model_key`（全局唯一，对外模型 ID 统一为 `model_key`）、`provider_key`（FK → 供应商，RESTRICT）、scope（`global`=管理员共享 / `user`=用户个人）、source_type（`system`=种子 / `manual`=新建）、display_name、model_name（远端真实名）、enabled、is_default（部分唯一索引全局至多一行、每个用户至多一行）、input_modalities、created_by、version。
 - `provider_user_keys` 表：`(provider_key,user_id)` 唯一，用户在共享供应商上的 Key 覆盖；全局模型运行时优先级 用户Key > 共享Key > 指定环境变量，个人模型仅使用个人 Key；供应商删除时级联清理。
 - `version` 列每次更新自增，进 `ResolvedModel.config_version/provider_version` 与 Agent 缓存键：密钥轮换、改 Base URL 等变更下一条消息即生效。
-- 聊天模型按 `provider_type` 走 OpenAI Completions 或 Anthropic Messages。种子仍是 `openai_compatible`。知识库用途只接受 `openai_compatible`。不含 embedding/rerank 能力与多 base_url。
+- 聊天模型按 `provider_type` 走 OpenAI Completions 或 Anthropic Messages。种子仍是 `openai_compatible`。聊天目录只支持 chat。不含 embedding/rerank 能力与多 base_url。
 - 初始化 23 家供应商模板，全部停用、无 Key、无环境变量引用；不写 model_configs。供应商模板按 `INSERT ... ON CONFLICT DO NOTHING` 补录，不覆盖配置。
 
 手动添加和远端候选添加均由服务端生成内部 `model_key`。调用创建 API 时也可省略 `model_key`。
@@ -27,16 +27,16 @@
 
 手动添加、从远端候选添加和已有聊天模型的行内「编辑」区均提供「支持图片输入」。Web 手动添加与远端候选默认勾选，可按供应商实际能力取消。API 创建时省略该字段仍默认为文本输入。
 
-`POST /api/models` 和 `PATCH /api/models/{model_key}` 接受可选布尔字段 `supports_image_input`。新建时写入 `["text"]` 或 `["text", "image"]`。更新时只添加或移除 `image`，省略字段时保留已有能力。权限沿用全局模型和个人模型编辑规则，文档解析模型继续使用固定图片输入能力。
+`POST /api/models` 和 `PATCH /api/models/{model_key}` 接受可选布尔字段 `supports_image_input`。新建时写入 `["text"]` 或 `["text", "image"]`。更新时只添加或移除 `image`，省略字段时保留已有能力。权限沿用全局模型和个人模型编辑规则。文档 OCR 走固定服务。
 
 管理列表和聊天目录通过 `input_modalities` 回显能力，聊天输入区、后端执行检查和模型适配器使用同一字段。更新沿用模型版本和资源缓存失效链路，无数据库迁移。
 
 ### 解析链路
 
 - `GET /api/models` 返回当前用户可见的模型行（global + 自己的 user scope）转换的目录；未配置 api_key 的模型 `available=false`，不进选择器可用项。没有可用模型时 default_model_id 为空，不补造目录条目。
-- 请求/回放统一走 `ChatRuntime.resolve_model(user_id, model_id)`：`custom:` 前缀查 `model_configs`，行不存在、不可见或已停用时报错；其他 ID 直接报错。
+- 聊天、图片附件、审批恢复、任务、缓存和使用量事件共用 model_key。model_id 是协议字段，数据库 UUID 和远端 model_name 不参与选择。显式键必须匹配 [a-z0-9][a-z0-9_-]{0,63}，重新校验可见性、开关和凭据。
 - 默认模型解析（`model_id=None`）：可用个人默认 → 可用全局默认 → 首个可用内置模型 → 首个可用个人模型 → 提示先配置模型。`is_default` 由管理端 `PATCH /api/models/{model_key}` 切换（单事务清旧默认置新默认）。
-- 历史消息回放（`model_for_message`）遇到已被删除/停用的模型时回落到当前默认模型，避免旧会话因配置消失而无法打开。
+- 已完成请求重放只读消息中的模型展示快照。继续执行必须能解析原模型，缺失、停用、越权或无凭据时拒绝。排队时选择的模型失效会阻止发送。
 
 ### 管理 API 与权限矩阵
 
@@ -54,9 +54,11 @@
 
 ## 关键取舍
 
+管理页按身份和刷新轮次合并在途目录读取。页面卸载或切换身份时取消旧请求并丢弃迟到结果，手动刷新及保存后重新读取供应商和模型。
+
 - **适配器只有两种**：`adapter_type` 仍是唯一分派键。`openai_compatible` 走 `ChatOpenAI`，可带扩展请求体和思考格式。`anthropic` 走 `ChatAnthropic`，参数与 Yuxi 相同：模型名、API Key、Base URL，另把本项目的输出预留写成 `max_tokens`。不传 temperature，也不发送扩展请求体。一行供应商只有一个 Base URL。
 - **不做模型共享给指定用户/租户**：供应商固定为 `global`，模型仅允许 `global/user`，不预留 `tenant`。
-- **不做历史 ID 兼容**：旧 `system:xxx` 模型 ID 随本次升级废弃（历史数据可清空），统一使用 `custom:<model_key>`。
+- 同批升级消息、任务定义、快照与回执。客户端刷新后从服务端目录重新选择，不读取浏览器旧选择。见[切换手册](../database-cutover.md)。
 - **目录来源收敛到服务端**（`runtime.models(user_id)`），前端选择器零改动拿到完整列表。
 - **供应商模板与模型分离**：保留 OpenAI 等供应商模板，但不预置任何模型或凭据。
 
@@ -64,7 +66,7 @@
 
 - 模型解析失败（不存在/不可见/停用/缺 Key）统一报"所选模型不存在或当前不可用"或"所选模型未配置 API Key"，不回显细节。
 - 凭据硬规则同 MCP：模型连接信息与环境变量名显式存储在 DB 行内；只通过管理员配置的 `api_key_env` 读取共享凭据，不展开任意 `${VAR}` 占位符。
-- 全局 `models_revision`（`max(updated_at)`）进 Agent 缓存键：任何用户改模型配置会让所有缓存键变一次，多重建一个 Agent，换取实现简单与多进程一致（Skill/MCP 分别采用有效内容/配置快照摘要，不能视为相同策略）。
+- 模型和供应商写入在事务提交后由 resource_change 发布失效，作用范围由资源归属决定。见[环境变量与准备缓存](environment-and-preparation.md)。工作台加载模型目录时选择可用默认项或首个可用项，不读写浏览器的历史模型选择。
 - **无隐式模型**：Settings 不携带模型连接参数，Agent 必须接收数据库解析后的 ResolvedModel；无模型不影响服务启动。
 
 ## 验证方式
@@ -87,7 +89,7 @@
 - 请求头 JSON 是字符串键值对象，聊天通过 OpenAI 或 Anthropic 客户端的 `default_headers` 注入，远端模型列表请求也携带这些头。保存后只返回 `has_request_headers`，绝不回显值；编辑时留空保留，`{}` 清空。禁止覆盖 Authorization、Host、Cookie、Content-Type 等认证/传输控制头。Anthropic 另外保留 `x-api-key` 给凭据解析链路，切换协议时也校验已保存的头。拒绝 CR/LF、非 ASCII 和重复头名。
 - 扩展配置 JSON 是 OpenAI Completions 的附加请求体，通过 `ChatOpenAI.extra_body` 注入，不是任意 SDK 构造参数。Anthropic 不接收这组字段，保存时必须为空。支持供应商自定义参数，如 `{"enable_thinking": true}`。不用于模型列表 GET；禁止覆盖模型、消息、工具和流式协议，也拒绝嵌套凭据字段、非有限数和超过 16 KiB 的对象。该配置可回显，请勿写入秘密。
 
-管理员保存走现有 API 权限检查。供应商更新与文档解析模型创建复用模型目录事务锁，锁内校验最终供应商协议、有效扩展配置和关联解析模型。提交后发布资源失效并递增供应商版本，后续运行重建模型实例。没有新增 Agent 工具或 HITL 条目，既有文件和 Shell 权限不变；开发模拟身份仍非生产认证。请求失败不回显请求头或连接异常详情。
+管理员保存走现有 API 权限检查。供应商更新与模型创建复用模型目录事务锁，锁内校验最终供应商协议和有效扩展配置。提交后发布资源失效并递增供应商版本，后续运行重建模型实例。没有新增 Agent 工具或 HITL 条目，既有文件和 Shell 权限不变；开发模拟身份仍非生产认证。请求失败不回显请求头或连接异常详情。
 
 当前模型与供应商字段由 schema.py 定义，业务读取不增加旧字段兜底。首次建库与已登记保留数据升级分别使用 db-init/db-update；配置编辑不需要重建数据库。
 
@@ -110,7 +112,7 @@
 
 数据流：创建接口按 scope 检查全局开关或个人 Key；ChatRuntime._model_api_key 统一解析凭据，core/model_catalog.py 按 scope 判断供应商开关。普通用户远端列表调用只使用个人 Key。连接地址和高级配置仍由管理员维护，不代表个人供应商配置完全复制。开发模拟身份的安全边界不变。
 
-无需数据库改动或清库。运行现有服务后，管理员关闭某供应商，普通用户配置个人 Key 并添加模型，应能在自定义分组选择；另一用户不可见，清除 Key 后不可调用。自动测试覆盖创建权限、目录可用性、默认与显式解析、凭据隔离和远端列表。真实外部模型调用需要有效个人 Key，本次不发送付费请求。
+完成数据库升级后，管理员关闭某供应商，普通用户配置个人 Key 并添加模型，应能在自定义分组选择；另一用户不可见，清除 Key 后不可调用。自动测试覆盖创建权限、目录可用性、默认与显式解析、凭据隔离和远端列表。真实外部模型调用需要有效个人 Key，本次不发送付费请求。
 
 ## 初始化与保留数据升级
 
@@ -121,3 +123,21 @@
 ### 协议切换地址
 
 编辑内置供应商切换 Provider Type 时，已核实的协议地址自动填入 Base URL；表中未确认 Anthropic 地址的八个内置供应商禁用该协议选项；已保存的配置不会被自动改写。手动供应商保留协议选择及当前地址。可手动修改，保存后生效；切换不会修改独立的 Models Endpoint，请按实际服务检查。聊天模型调用中，OpenAI Chat Completions 追加 `/chat/completions`，Anthropic Messages 追加 `/v1/messages`。OpenAI 模型或请求可能由 LangChain 选择 Responses API，实际路径可能不同；模型列表端点仅用于列表请求，编辑页通过提示图标说明其用途。预设依据 [DeepSeek](https://api-docs.deepseek.com/guides/anthropic_api/)、[阿里云](https://docs.bailian.console.aliyun.com/en/model-studio/claude-code)、[Qwen](https://qwen.ai/blog?id=qwen3.7&locale=en)、[智谱](https://zcode.z.ai/en/docs/configuration)、[小米](https://mimo.mi.com/docs/integration/claudecode) 和 [OpenRouter](https://openrouter.ai/docs/guides/coding-agents/claude-code-integration)。
+
+## 推理协议与有序内容
+
+默认按标准 OpenAI 解析；管理员在供应商编辑弹窗的「高级配置 → 思考输出格式」中显式选择协议，下拉框紧邻「扩展配置 JSON」上方。四个选项为「标准 OpenAI（默认）」「独立思考字段（DeepSeek）」「正文 think 标签（MiniMax）」「思考详情字段（OpenRouter）」。选择与手动 JSON 编辑共用既有 `model_providers.extra_config._melonclaw.reasoning_format`，无重复状态；切换时保留其余请求字段，JSON 无效时提示错误而不覆盖草稿。这是本地配置，不发给供应商，不增加数据库字段。设置适用于该供应商下的模型。其余 `extra_config` 仍作为供应商请求体（例如按需配置 `reasoning_split`）。不按 URL、供应商名字或模型类型猜测协议。
+
+| 格式 | 展示输入 | 请求回传 |
+|---|---|---|
+| `openai` | 原有 LangChain 标准内容块 | 框架标准路径 |
+| `reasoning_content` | 独立字符串思考与正文 | 完整原始独立字段与正文 |
+| `think_tags` | 仅在此格式下增量识别正文内标签 | 完整原始 content（含标签） |
+| `reasoning_details` | 可读 text / summary | 完整原始片段序列，包括签名、格式和加密数据 |
+
+`ProviderChatOpenAI` 同时处理 SSE、完整消息和后续工具请求。图 Checkpoint 保存完整协议字段；UI 使用脱敏、限长的展示块，两者分开。`reasoning_details` 的原始片段以无索引包保存，避免 LangChain 的索引合并把重复 format 或 signature 拼接破坏；请求按原顺序展开。加密与签名不显示为思考。依赖升级后复跑 tests/test_reasoning_protocol.py。
+
+SSE 文本增量带 `content_kind`，步骤快照 `content_blocks` 保留 reasoning → text → reasoning 的顺序。前端按动画帧合并相邻同类增量，不跨类别合并。每段连续思考在执行时间线中成为一个独立条目；工具前后的思考按实际顺序分居工具两侧，生成期间直接展示，结束后各段可独立折叠。最终正文只抽取 text，执行区域仍可查看最后一步的思考。未闭合标签继续作为推理文本保存；未声明标签协议时普通文本原样显示。完成快照、失败/取消、恢复和刷新复用同一结构，不根据 JSON 外观过滤正文。
+
+
+[DeepSeek 思考模式](https://api-docs.deepseek.com/guides/thinking_mode/)、[MiniMax OpenAI 兼容接口](https://platform.minimax.io/docs/api-reference/text-openai-api)、[OpenRouter 推理字段](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens)。

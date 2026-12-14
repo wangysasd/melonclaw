@@ -1,7 +1,8 @@
 """账户管理和身份修改的事务边界。"""
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
+from contextvars import ContextVar
 
 from sqlalchemy import delete, insert, select, text, update
 from sqlalchemy.exc import IntegrityError
@@ -21,6 +22,43 @@ from melonclaw.repository.mappers import _now
 
 class AccountConflict(ValueError):
     """存在活动请求或任务，无法修改身份归属。"""
+    status_code = 409
+
+
+# 只传递受信请求的身份断言，不持有连接，也不以此代替数据库授权。
+_expected = ContextVar("account_identity", default=None)
+
+
+@contextmanager
+def account_identity(user):
+    token = _expected.set((user.user_id, user.tenant_id, user.tenant_role))
+    try:
+        yield
+    finally:
+        _expected.reset(token)
+
+
+async def shared_account_lock(conn):
+    await conn.execute(text("SELECT pg_advisory_xact_lock_shared(hashtext(current_schema()), 741923)"))
+
+
+async def check_current_account(storage, conn=None):
+    identity = _expected.get()
+    if identity is None:
+        return
+    user = await storage.get_user_context(identity[0], connection=conn)
+    if not user or (user.user_id, user.tenant_id, user.tenant_role) != identity:
+        raise AccountConflict("当前用户或租户已变化，请刷新页面。")
+
+
+@asynccontextmanager
+async def business_write(storage):
+    """请求写入与账户管理排序。后台任务另按各自的运行令牌校验。"""
+    async with storage.engine.begin() as conn:
+        if _expected.get() is not None:
+            await shared_account_lock(conn)
+            await check_current_account(storage, conn)
+        yield conn
 
 
 def _public_account_user(row) -> dict:
@@ -55,7 +93,7 @@ class AccountRepositoryMixin:
     @asynccontextmanager
     async def account_guard(self, *, exclusive=False):
         """业务请求持共享锁；管理变更用非阻塞独占锁防止执行准备竞态。"""
-        async with self._account_slots, self.engine.begin() as conn:
+        async with self.engine.begin() as conn:
             if exclusive:
                 ok = (await conn.execute(text(
                     "SELECT pg_try_advisory_xact_lock(hashtext(current_schema()), 741923)"
@@ -63,7 +101,7 @@ class AccountRepositoryMixin:
                 if not ok:
                     raise AccountConflict("当前有请求正在执行，请稍后重试。")
             else:
-                await conn.execute(text("SELECT pg_advisory_xact_lock_shared(hashtext(current_schema()), 741923)"))
+                await shared_account_lock(conn)
             yield conn
 
     async def account_users(self, *, include_deleted: bool = False):
@@ -97,9 +135,11 @@ class AccountRepositoryMixin:
                 select(tenants).order_by(tenants.c.tenant_id)
             )).mappings()]
 
-    async def account_password(self, user_id):
-        async with self.engine.connect() as conn:
-            return (await conn.execute(select(users.c.password_hash).where(
+    async def account_password(self, user_id, *, connection=None):
+        if connection is None:
+            async with self.engine.connect() as conn:
+                return await self.account_password(user_id, connection=conn)
+        return (await connection.execute(select(users.c.password_hash).where(
                 users.c.user_id == user_id, users.c.tenant_status == "active",
             ))).scalar_one_or_none()
 

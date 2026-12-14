@@ -4,19 +4,17 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { AccountSettingsDialog } from "../src/components/AccountSettingsDialog";
 import { UserPicker } from "../src/components/UserPicker";
 import { apiRequest } from "../src/api/client";
-import { getAuthConfig } from "../src/api/auth";
+const permissions = vi.hoisted(() => ({ switch_user: false }));
 
 vi.mock("../src/api/client", () => ({ apiRequest: vi.fn() }));
-vi.mock("../src/api/auth", () => ({ getAuthConfig: vi.fn() }));
-vi.mock("../src/state/session", () => ({ useSession: () => ({ userId: "alice", users: [{ user_id: "alice", username: "Alice" }], changeUser: vi.fn() }) }));
+vi.mock("../src/state/session", () => ({ useSession: () => ({ userId: "alice", account: { permissions }, users: [{ user_id: "alice", username: "Alice" }], changeUser: vi.fn() }) }));
 beforeEach(() => {
   vi.resetAllMocks();
   Object.defineProperty(window, "matchMedia", { writable: true, value: vi.fn().mockImplementation(() => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() })) });
 });
 it.each([false, true])("shows switching only when the backend dev capability is %s", async (enabled) => {
-  vi.mocked(getAuthConfig).mockResolvedValue({ passwordless: enabled, assistant_name: "Melon" });
-  render(<App><UserPicker compact /></App>);
-  await waitFor(() => expect(getAuthConfig).toHaveBeenCalled());
+  permissions.switch_user = enabled;
+  render(<App><UserPicker /></App>);
   if (enabled) expect(await screen.findByRole("button", { name: "更换用户" })).toBeTruthy();
   else expect(screen.queryByRole("button", { name: "更换用户" })).toBeNull();
 });

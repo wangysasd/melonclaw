@@ -14,7 +14,7 @@ def definition():
     return TaskDefinition(
         name="研究",
         instruction="整理公开资料",
-        model_id="custom:offline",
+        model_id="offline",
         schedule={"kind": "manual"},
     )
 
@@ -27,7 +27,7 @@ def definition():
         {"name": "a" * 121},
         {"instruction": "a" * 12001},
         {"model_id": ""},
-        {"model_id": "default"},
+        {"model_id": "custom:offline"},
         {"model_id": "custom:"},
         {"tenant_id": "injected"},
         {"owner_user_id": "victim"},

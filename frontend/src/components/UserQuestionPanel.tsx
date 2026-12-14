@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import { Icon } from "./Icon";
 import type {
@@ -84,7 +84,12 @@ function buildAnswer(
   return { type: "option", option_id: state.selected[0] };
 }
 
-export function UserQuestionPanel({
+export function UserQuestionPanel(props: UserQuestionPanelProps) {
+  const { interaction_id, questions } = props.question;
+  return <QuestionForm key={JSON.stringify([interaction_id, questionFingerprint(questions)])} {...props} />;
+}
+
+function QuestionForm({
   question,
   onSubmit,
   expired: expiredOverride,
@@ -92,16 +97,9 @@ export function UserQuestionPanel({
   const id = useId();
   const submittingRef = useRef(false);
   const questions = question.questions;
-  const fingerprint = useMemo(() => questionFingerprint(questions), [questions]);
   const [questionStates, setQuestionStates] = useState<QuestionState[]>(() =>
     createQuestionStates(questions),
   );
-  const [stateFingerprint, setStateFingerprint] = useState(fingerprint);
-  if (stateFingerprint !== fingerprint) {
-    // 换题了：立即丢弃上一道题的选择与输入，避免答案串到新问题。
-    setStateFingerprint(fingerprint);
-    setQuestionStates(createQuestionStates(questions));
-  }
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState("");
   // 文案按题目数量走，不再按协议版本：单题就是长度为一的那张卡片。

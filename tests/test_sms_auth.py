@@ -365,6 +365,7 @@ def test_disabled_sms_keeps_password_login_and_enabled_routes_are_public(monkeyp
             use_access_token(client, registered)
             session = await client.get("/api/auth/session")
             assert session.json()["phone_tail"] == "8000"
+            assert not session.json()["permissions"]["bind_phone"]
             assert "tenant_enabled" not in session.json()
 
     asyncio.run(run())

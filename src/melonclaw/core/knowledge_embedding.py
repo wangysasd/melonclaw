@@ -1,26 +1,35 @@
 """开发控制的唯一嵌入契约；用户和数据库模型配置不能覆盖。"""
 
+import hashlib
+import json
 from urllib.parse import urlsplit
-from uuid import UUID
 
 import httpx
 from langchain_openai import OpenAIEmbeddings
 
+from melonclaw.core.knowledge_vector import VECTOR_DIMENSIONS
+
 EMBEDDING_PROVIDER_KEY = "knowledge-embedding-internal"
-EMBEDDING_MODEL_KEY = "knowledge-embedding-bge-m3"
-EMBEDDING_MODEL_ID = UUID("ee5aba4a-8f73-4c87-866f-19b5dc0d1024")
+
+
+def embedding_config_id(settings):
+    """仅散列嵌入空间，凭据轮换不改变标识。"""
+    validate_embedding_settings(settings, require_key=False)
+    url = urlsplit(settings.knowledge_embedding_url)
+    identity = ["https", url.hostname, url.port or 443, url.path.rstrip("/"),
+                settings.knowledge_embedding_model_name, settings.knowledge_embedding_dimensions]
+    return hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
 
 
 def validate_embedding_settings(settings, *, require_key=True):
-    from melonclaw.database.knowledge_schema import KnowledgeVector
-
     try:
         url = urlsplit(settings.knowledge_embedding_url)
         valid_url = (
             url.scheme == "https"
             and bool(url.hostname)
-            and not url.username
-            and not url.password
+            and url.username is None
+            and url.password is None
+            and url.port != 0
             and not url.query
             and not url.fragment
         )
@@ -30,7 +39,7 @@ def validate_embedding_settings(settings, *, require_key=True):
         valid_url
         and bool(settings.knowledge_embedding_model_name.strip())
         and type(settings.knowledge_embedding_dimensions) is int
-        and settings.knowledge_embedding_dimensions == KnowledgeVector.dimensions
+        and settings.knowledge_embedding_dimensions == VECTOR_DIMENSIONS
     )
     if not valid or (require_key and not settings.knowledge_embedding_api_key.strip()):
         raise ValueError("知识库处理服务配置无效或与数据库向量结构不一致，请联系开发人员检查。")

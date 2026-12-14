@@ -5,7 +5,7 @@ from sqlalchemy import UniqueConstraint, inspect, text
 from sqlalchemy.exc import SAWarning
 
 from melonclaw.database.errors import DatabaseSchemaError
-from melonclaw.database.knowledge_schema import SEARCH_VIEW_SQL
+from melonclaw.database.historical_knowledge import SEARCH_VIEW_SQL, register_knowledge_tables
 
 
 async def ensure_vector(connection):
@@ -60,13 +60,22 @@ async def verify_knowledge(connection, tables, *, deferred_columns=None, deferre
     """))
     if dimension != 'vector(1024)':
         raise DatabaseSchemaError("knowledge_chunks.embedding 必须为 vector(1024)。")
-    view = await connection.scalar(text("SELECT to_regclass('knowledge_search_chunks')"))
+    view = await connection.scalar(text("""
+        SELECT c.oid FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
+        WHERE c.relname='knowledge_search_chunks' AND n.nspname=current_schema() AND c.relkind='v'
+        AND EXISTS (SELECT FROM pg_attribute a WHERE a.attrelid=c.oid AND NOT a.attisdropped
+                    AND a.attname=:binding)
+    """), {"binding": "embedding_config_id" if "embedding_config_id" in tables[0].c else "embedding_model_id"})
     if view is None:
         raise DatabaseSchemaError("知识库检索视图缺失。")
 
 
 async def create_knowledge(connection):
-    from melonclaw.database.schema import KNOWLEDGE_TABLES, metadata
+    from sqlalchemy import Column, MetaData, String, Table, Uuid
+    metadata = MetaData()
+    Table("users", metadata, Column("user_id", String(64), primary_key=True))
+    Table("model_configs", metadata, Column("id", Uuid, primary_key=True))
+    KNOWLEDGE_TABLES = register_knowledge_tables(metadata)
     await ensure_vector(connection)
     await connection.run_sync(lambda sync: metadata.create_all(sync, tables=KNOWLEDGE_TABLES))
     await connection.execute(text(SEARCH_VIEW_SQL))

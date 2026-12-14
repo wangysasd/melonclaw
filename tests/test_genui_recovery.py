@@ -3,9 +3,11 @@
 import asyncio
 import os
 from copy import deepcopy
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 import pytest
+from execution_frames import payload
 from langchain_core.messages import AIMessage
 from pydantic import PrivateAttr
 from sqlalchemy import text
@@ -13,7 +15,7 @@ from test_environment_api import environment_api
 from test_genui import Model, _display_chart_fixture, _interactive_dashboard_fixture
 from test_langfuse_chat_postgres import chat_runtime
 
-from melonclaw.core import agent as agent_module
+from melonclaw.agent import chat as agent_module
 from melonclaw.core.genui_budget import compact_json_bytes
 from melonclaw.core.user_input import USER_INPUT_CAPABILITY
 
@@ -51,13 +53,15 @@ def test_failed_commit_after_preview_preserves_only_the_committed_snapshot(monke
 
     async def run():
         async with environment_api() as (_, storage), chat_runtime(storage, tmp_path, None) as chat:
+            chat.runtime.settings = replace(chat.runtime.settings, tool_pool_size=1)
             conversation = UUID((await chat.create_conversation("admin"))["id"])
             request_id = str(uuid4())
             execution = await chat.prepare_message(conversation, "admin", request_id, "画图")
             await reject_card_commit(storage)
             shown = False
             events = []
-            async for event in chat.stream_execution(execution):
+            async for frame in chat.stream_execution(execution):
+                event = payload(frame)
                 events.append(event)
                 if event["type"] == "assistant_ui_spec" and event.get("ui_spec"):
                     shown = True
@@ -99,12 +103,14 @@ def test_cancellation_before_commit_saves_the_accepted_readonly_preview(monkeypa
 
     async def run():
         async with environment_api() as (_, storage), chat_runtime(storage, tmp_path, None) as chat:
+            chat.runtime.settings = replace(chat.runtime.settings, tool_pool_size=1)
             conversation = UUID((await chat.create_conversation("admin"))["id"])
             execution = await chat.prepare_message(conversation, "admin", str(uuid4()), "画图")
             ready = asyncio.Event()
 
             async def consume():
-                async for event in chat.stream_execution(execution):
+                async for frame in chat.stream_execution(execution):
+                    event = payload(frame)
                     if event["type"] == "assistant_ui_spec" and event.get("ui_spec"):
                         ready.set()
 
@@ -150,10 +156,11 @@ def test_resuming_rebuilds_cards_and_attempt_limits(monkeypatch, tmp_path, pause
 
     async def run():
         async with environment_api() as (_, storage), chat_runtime(storage, tmp_path, None) as chat:
+            chat.runtime.settings = replace(chat.runtime.settings, tool_pool_size=1)
             conversation = UUID((await chat.create_conversation("admin"))["id"])
             initial = await chat.prepare_message(conversation, "admin", str(uuid4()), "画图并等待确认",
                                                  capabilities=[USER_INPUT_CAPABILITY])
-            events = [event async for event in chat.stream_execution(initial)]
+            events = [payload(event) async for event in chat.stream_execution(initial)]
             request = next(event["request"] for event in events if event["type"] == (
                 "approval_required" if pause == "approval" else "user_input_required"
             ))
@@ -176,14 +183,14 @@ def test_resuming_rebuilds_cards_and_attempt_limits(monkeypatch, tmp_path, pause
                 )
             assert resumed.user_message_id == initial.user_message_id
             assert resumed.assistant_message_id == initial.assistant_message_id
-            results = [event async for event in chat.stream_execution(resumed, agent_input=command)]
+            results = [payload(event) async for event in chat.stream_execution(resumed, agent_input=command)]
             final = next(event for event in results if event["type"] == "completed")
-            tools = {item["call_id"]: item for step in final["assistant_steps"] for item in step["tool_calls"]}
+            tools = {item["call_id"]: item for step in final["execution_snapshot"]["steps"] for item in step["tool_calls"]}
             assert "GENUI_VALIDATION_ERROR" in tools["before-invalid"]["error"]
             allowed, denied = ("after-small", "after-large") if pause == "approval" else ("after-large", "after-small")
             assert "GENUI_BUDGET_EXCEEDED" in tools[denied]["error"]
             assert tools[allowed]["status"] == "completed"
-            state = await resumed.agent.aget_state(resumed.config)
+            state = await resumed.agent.graph.aget_state(resumed.config)
             limit_message = next(item for item in state.values["messages"]
                                  if getattr(item, "tool_call_id", None) == "after-attempt-limit")
             assert limit_message.status == "error" and "GENUI_ATTEMPT_LIMIT_EXCEEDED" in limit_message.content
@@ -191,7 +198,7 @@ def test_resuming_rebuilds_cards_and_attempt_limits(monkeypatch, tmp_path, pause
             final_cards = final["ui_specs"]
             assert len(final_cards) == 3
             assert {card["ui_id"]: card for card in final_cards[:2]} == {card["ui_id"]: card for card in before}
-            assert compact_json_bytes(final["assistant_steps"]) <= 512 * 1024
+            assert compact_json_bytes(final["execution_snapshot"]["steps"]) <= 512 * 1024
 
     asyncio.run(run())
 
@@ -211,9 +218,10 @@ def test_concurrent_ui_submissions_have_one_winner(monkeypatch, tmp_path, same_r
 
     async def run():
         async with environment_api() as (_, storage), chat_runtime(storage, tmp_path, None) as chat:
+            chat.runtime.settings = replace(chat.runtime.settings, tool_pool_size=1)
             conversation = UUID((await chat.create_conversation("admin"))["id"])
             first = await chat.prepare_message(conversation, "admin", str(uuid4()), "看板")
-            events = [e async for e in chat.stream_execution(first)]
+            events = [payload(e) async for e in chat.stream_execution(first)]
             card = next(e["ui_spec"] for e in events if e["type"] == "assistant_ui_spec")
             action = UIActionSubmission(
                 source_assistant_message_id=first.assistant_message_id, ui_id=card["ui_id"],
@@ -227,11 +235,11 @@ def test_concurrent_ui_submissions_have_one_winner(monkeypatch, tmp_path, same_r
             winners = [r for r in results if not isinstance(r, BaseException)]
             assert len(winners) == 1
             winner = winners[0]
-            completed = [e async for e in chat.stream_execution(winner)]
+            completed = [payload(e) async for e in chat.stream_execution(winner)]
             assert any(e["type"] == "completed" for e in completed)
             assert any(isinstance(r, (ConversationBusyError, RequestInProgressError)) for r in results)
             replay = await chat.prepare_message(conversation, "admin", winner.request_id, "", ui_action=action)
-            replay_events = [e async for e in chat.stream_execution(replay)]
+            replay_events = [payload(e) async for e in chat.stream_execution(replay)]
             assert replay_events[0]["user_content"] == completed[0]["user_content"]
             _, rows, _ = await storage.list_messages(conversation, "admin", limit=10, before_seq=None)
             assert len(rows) == 4

@@ -1,0 +1,436 @@
+{
+  "live": [
+    {
+      "type": "message_started",
+      "message_id": "a1",
+      "conversation_id": "c1",
+      "user_message_id": "u1",
+      "request_id": "r1",
+      "resuming": false
+    },
+    {
+      "type": "assistant_step_started",
+      "message_id": "a1",
+      "step": {
+        "id": "run:step:0",
+        "ordinal": 0,
+        "content": "",
+        "status": "streaming",
+        "is_final": false,
+        "tool_calls": []
+      }
+    },
+    {
+      "type": "subagent_started",
+      "subagent_id": "child",
+      "parent_call_id": "lookup"
+    },
+    {
+      "type": "subagent_text",
+      "subagent_id": "child",
+      "text": "已查阅"
+    },
+    {
+      "type": "subagent_completed",
+      "subagent_id": "child"
+    },
+    {
+      "type": "assistant_tool_call",
+      "message_id": "a1",
+      "step_id": "run:step:0",
+      "call": {
+        "call_id": "lookup",
+        "name": "search_knowledge",
+        "batch_index": 0,
+        "status": "running",
+        "started_at": 100
+      }
+    },
+    {
+      "type": "assistant_tool_result",
+      "message_id": "a1",
+      "step_id": "run:step:0",
+      "call_id": "lookup",
+      "result": {
+        "call_id": "lookup",
+        "name": "search_knowledge",
+        "batch_index": 0,
+        "status": "completed",
+        "started_at": 100,
+        "result_preview": "已整理",
+        "knowledge_sources": [
+          {
+            "title": "公开材料",
+            "source_url": "/api/knowledge-bases/00000000-0000-4000-8000-000000000001/documents/00000000-0000-4000-8000-000000000002/text?revision_id=00000000-0000-4000-8000-000000000003&offset=0&limit=30"
+          }
+        ],
+        "completed_at": 120,
+        "duration_ms": 20
+      }
+    },
+    {
+      "type": "assistant_tool_call",
+      "message_id": "a1",
+      "step_id": "run:step:0",
+      "call": {
+        "call_id": "render",
+        "name": "render_ui",
+        "batch_index": 1,
+        "status": "running",
+        "started_at": 100
+      }
+    },
+    {
+      "type": "assistant_tool_result",
+      "message_id": "a1",
+      "step_id": "run:step:0",
+      "call_id": "render",
+      "result": {
+        "call_id": "render",
+        "name": "render_ui",
+        "batch_index": 1,
+        "status": "completed",
+        "started_at": 100,
+        "result_preview": "已整理",
+        "ui_title": "概览",
+        "ui_id": "card",
+        "completed_at": 120,
+        "duration_ms": 20
+      }
+    },
+    {
+      "type": "assistant_ui_spec",
+      "message_id": "a1",
+      "call_id": "render",
+      "ui_spec": {
+        "version": 1,
+        "mode": "display",
+        "ui_id": "card",
+        "title": "概览",
+        "spec": {
+          "root": "body",
+          "elements": {
+            "body": {
+              "type": "Text",
+              "props": {
+                "text": "已整理"
+              },
+              "children": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "type": "assistant_step_completed",
+      "message_id": "a1",
+      "step_id": "run:step:0",
+      "content": "",
+      "tool_calls": [
+        {
+          "call_id": "lookup",
+          "name": "search_knowledge",
+          "batch_index": 0,
+          "status": "completed",
+          "started_at": 100,
+          "result_preview": "已整理",
+          "knowledge_sources": [
+            {
+              "title": "公开材料",
+              "source_url": "/api/knowledge-bases/00000000-0000-4000-8000-000000000001/documents/00000000-0000-4000-8000-000000000002/text?revision_id=00000000-0000-4000-8000-000000000003&offset=0&limit=30"
+            }
+          ],
+          "completed_at": 120,
+          "duration_ms": 20
+        },
+        {
+          "call_id": "render",
+          "name": "render_ui",
+          "batch_index": 1,
+          "status": "completed",
+          "started_at": 100,
+          "result_preview": "已整理",
+          "ui_title": "概览",
+          "ui_id": "card",
+          "completed_at": 120,
+          "duration_ms": 20
+        }
+      ],
+      "status": "completed"
+    },
+    {
+      "type": "assistant_step_started",
+      "message_id": "a1",
+      "step": {
+        "id": "run:step:1",
+        "ordinal": 1,
+        "content": "",
+        "status": "streaming",
+        "is_final": false,
+        "tool_calls": []
+      }
+    },
+    {
+      "type": "assistant_text_delta",
+      "message_id": "a1",
+      "step_id": "run:step:1",
+      "delta": "已完成",
+      "content_kind": "text"
+    },
+    {
+      "type": "model_usage",
+      "kind": "main",
+      "call_id": "usage",
+      "model_id": "offline",
+      "status": "completed",
+      "estimated_input_tokens": 10,
+      "input_tokens": 11,
+      "output_tokens": 3,
+      "cache_read_tokens": 0
+    },
+    {
+      "type": "completed",
+      "message_id": "a1",
+      "request_id": "r1",
+      "content": "已完成",
+      "assistant_steps": [
+        {
+          "id": "run:step:0",
+          "ordinal": 0,
+          "content": "",
+          "status": "completed",
+          "is_final": false,
+          "tool_calls": [
+            {
+              "call_id": "lookup",
+              "name": "search_knowledge",
+              "batch_index": 0,
+              "status": "completed",
+              "started_at": 100,
+              "result_preview": "已整理",
+              "knowledge_sources": [
+                {
+                  "title": "公开材料",
+                  "source_url": "/api/knowledge-bases/00000000-0000-4000-8000-000000000001/documents/00000000-0000-4000-8000-000000000002/text?revision_id=00000000-0000-4000-8000-000000000003&offset=0&limit=30"
+                }
+              ],
+              "completed_at": 120,
+              "duration_ms": 20
+            },
+            {
+              "call_id": "render",
+              "name": "render_ui",
+              "batch_index": 1,
+              "status": "completed",
+              "started_at": 100,
+              "result_preview": "已整理",
+              "ui_title": "概览",
+              "ui_id": "card",
+              "completed_at": 120,
+              "duration_ms": 20
+            }
+          ]
+        },
+        {
+          "id": "run:step:1",
+          "ordinal": 1,
+          "content": "已完成",
+          "status": "completed",
+          "is_final": true,
+          "tool_calls": []
+        }
+      ],
+      "ui_specs": [
+        {
+          "version": 1,
+          "mode": "display",
+          "ui_id": "card",
+          "title": "概览",
+          "spec": {
+            "root": "body",
+            "elements": {
+              "body": {
+                "type": "Text",
+                "props": {
+                  "text": "已整理"
+                },
+                "children": []
+              }
+            }
+          }
+        }
+      ],
+      "artifacts": [
+        {
+          "path": "/result.md"
+        }
+      ],
+      "timings": {
+        "preparation_ms": 0,
+        "activities": []
+      },
+      "execution_duration_ms": 120
+    },
+    {
+      "type": "done",
+      "message_id": "a1"
+    }
+  ],
+  "history": {
+    "id": "a1",
+    "status": "completed",
+    "role": "assistant",
+    "display_metadata": {
+      "events": [
+        {
+          "type": "subagent_started",
+          "subagent_id": "child",
+          "parent_call_id": "lookup"
+        },
+        {
+          "type": "subagent_text",
+          "subagent_id": "child",
+          "text": "已查阅"
+        },
+        {
+          "type": "subagent_completed",
+          "subagent_id": "child"
+        },
+        {
+          "type": "model_usage",
+          "kind": "main",
+          "call_id": "usage",
+          "model_id": "offline",
+          "status": "completed",
+          "estimated_input_tokens": 10,
+          "input_tokens": 11,
+          "output_tokens": 3,
+          "cache_read_tokens": 0
+        }
+      ],
+      "timings": {
+        "preparation_ms": 0,
+        "activities": []
+      }
+    },
+    "content": "已完成",
+    "assistant_steps": [
+      {
+        "id": "run:step:0",
+        "ordinal": 0,
+        "content": "",
+        "status": "completed",
+        "is_final": false,
+        "tool_calls": [
+          {
+            "call_id": "lookup",
+            "name": "search_knowledge",
+            "batch_index": 0,
+            "status": "completed",
+            "started_at": 100,
+            "result_preview": "已整理",
+            "knowledge_sources": [
+              {
+                "title": "公开材料",
+                "source_url": "/api/knowledge-bases/00000000-0000-4000-8000-000000000001/documents/00000000-0000-4000-8000-000000000002/text?revision_id=00000000-0000-4000-8000-000000000003&offset=0&limit=30"
+              }
+            ],
+            "completed_at": 120,
+            "duration_ms": 20
+          },
+          {
+            "call_id": "render",
+            "name": "render_ui",
+            "batch_index": 1,
+            "status": "completed",
+            "started_at": 100,
+            "result_preview": "已整理",
+            "ui_title": "概览",
+            "ui_id": "card",
+            "completed_at": 120,
+            "duration_ms": 20
+          }
+        ]
+      },
+      {
+        "id": "run:step:1",
+        "ordinal": 1,
+        "content": "已完成",
+        "status": "completed",
+        "is_final": true,
+        "tool_calls": []
+      }
+    ],
+    "ui_specs": [
+      {
+        "version": 1,
+        "mode": "display",
+        "ui_id": "card",
+        "title": "概览",
+        "spec": {
+          "root": "body",
+          "elements": {
+            "body": {
+              "type": "Text",
+              "props": {
+                "text": "已整理"
+              },
+              "children": []
+            }
+          }
+        }
+      }
+    ],
+    "artifacts": [
+      {
+        "path": "/result.md"
+      }
+    ],
+    "execution_duration_ms": 120
+  },
+  "terminals": {
+    "failed": {
+      "type": "error",
+      "message_id": "a1",
+      "error_code": "agent_execution_failed",
+      "message": "执行失败"
+    },
+    "cancelled": {
+      "type": "message_status",
+      "message_id": "a1",
+      "status": "cancelled"
+    },
+    "interrupted": {
+      "type": "approval_required",
+      "request": {
+        "assistant_message_id": "a1",
+        "approval_batch_id": "batch",
+        "interrupts": [
+          {
+            "id": "pause",
+            "actions": [
+              {
+                "name": "confirm_environment_change",
+                "description": "确认修改",
+                "args": "{}",
+                "allowed_decisions": [
+                  "approve",
+                  "reject"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "disconnect_after": 3,
+  "resume": {
+    "type": "message_started",
+    "message_id": "a1",
+    "conversation_id": "c1",
+    "user_message_id": "u1",
+    "request_id": "r1",
+    "resuming": true
+  }
+}

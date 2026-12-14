@@ -7,6 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
+from cache_fixtures import cache_runtime
+
 from melonclaw.repository.resource_versions import ResourceVersions
 from melonclaw.services import runtime as runtime_module
 from melonclaw.services.runtime import ChatRuntime
@@ -21,47 +24,18 @@ def test_agent_build_locks_cover_waiters_and_are_released(monkeypatch, tmp_path)
         builds.append(str(workspace_dir))
         started.set()
         await release.wait()
-        return SimpleNamespace(melonclaw_mcp_failed=False)
-
-    class FakeStorage:
-        def __init__(self):
-            self.resource_versions = ResourceVersions()
-
-        async def effective_environment(self, user_id):
-            return {}
-
-        async def list_visible_skill_rows(self, user_id, **kwargs):
-            return []
-
-        async def skills_revision(self):
-            return "skills-rev"
-
-        async def mcp_revision(self):
-            return "mcp-rev"
-
-        async def get_user_context(self, user_id):
-            return SimpleNamespace(tenant_id="system", user_id=user_id)
-
-        async def models_revision(self):
-            return "models-rev"
-
-        async def list_visible_mcp_rows(self, user_id):
-            return []
+        return SimpleNamespace(mcp_failed=False)
 
     monkeypatch.setattr(runtime_module, "build_research_agent", build_agent)
-    runtime = ChatRuntime(
-        settings=SimpleNamespace(
+    runtime = cache_runtime(
+        SimpleNamespace(
             agent_cache_entries=1,
             data_root=tmp_path,
         ),
-        storage=FakeStorage(),
-        checkpointer=object(),
-        memory_store=object(),
-        memory_service=object(),
-        workspace_agents={},
+        revision="mcp-rev", memory_store=object(),
     )
     runtime.workspace_dir = lambda conversation, project: Path("agent-cache-test") / conversation["id"]
-    model = "custom:model"
+    model = "model"
     async def resolve(*args):
         return SimpleNamespace(profile_id=model)
     runtime.resolve_model = resolve
@@ -108,12 +82,12 @@ def test_warm_cache_reads_no_resources_and_invalidates_only_affected_scope(monke
         return "revision", (), []
     async def build(*args, **kwargs):
         counts["build"] += 1
-        return SimpleNamespace(melonclaw_mcp_failed=False)
+        return SimpleNamespace(mcp_failed=False)
     monkeypatch.setattr(runtime_module, "skill_snapshot", snapshot)
     monkeypatch.setattr(runtime_module, "build_research_agent", build)
     runtime = ChatRuntime(settings=SimpleNamespace(data_root=tmp_path, workspace_root=tmp_path, agent_cache_entries=32),
         storage=storage, checkpointer=object(), memory_store=object(), memory_service=object())
-    runtime.resolve_model = AsyncMock(return_value=SimpleNamespace(profile_id="custom:model"))
+    runtime.resolve_model = AsyncMock(return_value=SimpleNamespace(profile_id="model"))
     conversation = {"id": str(uuid4()), "user_id": "alice"}
     context = SimpleNamespace(user_id="alice", tenant_id="tenant")
     async def run():
@@ -123,6 +97,7 @@ def test_warm_cache_reads_no_resources_and_invalidates_only_affected_scope(monke
             assert await runtime.agent_for_conversation(conversation, None, user_context=context) is first
         assert counts == baseline and runtime.resolve_model.await_count == 1
         storage.resource_versions.publish("bob")
+        runtime.mcp_tool_cache.invalidate_server("demo", domain="user:bob")
         assert await runtime.agent_for_conversation(conversation, None, user_context=context) is first
         storage.resource_versions.publish("alice")
         second = await runtime.agent_for_conversation(conversation, None, user_context=context)
@@ -133,7 +108,8 @@ def test_warm_cache_reads_no_resources_and_invalidates_only_affected_scope(monke
     asyncio.run(run())
 
 
-def test_build_during_resource_change_retries_and_does_not_publish_stale_graph(monkeypatch, tmp_path):
+@pytest.mark.parametrize("source", ["resource", "inflight"])
+def test_build_during_resource_change_retries_and_does_not_publish_stale_graph(monkeypatch, tmp_path, source):
     from unittest.mock import AsyncMock
     versions = ResourceVersions()
     started, release = asyncio.Event(), asyncio.Event()
@@ -141,7 +117,7 @@ def test_build_during_resource_change_retries_and_does_not_publish_stale_graph(m
     storage = SimpleNamespace(resource_versions=versions,
         list_visible_mcp_rows=AsyncMock(return_value=[]), effective_environment=AsyncMock(return_value={}))
     async def build(*args, **kwargs):
-        agent = SimpleNamespace(melonclaw_mcp_failed=False)
+        agent = SimpleNamespace(mcp_failed=False)
         builds.append(agent)
         if len(builds) == 1:
             started.set()
@@ -151,12 +127,15 @@ def test_build_during_resource_change_retries_and_does_not_publish_stale_graph(m
     monkeypatch.setattr(runtime_module, "skill_snapshot", AsyncMock(return_value=("rev", (), [])))
     runtime = ChatRuntime(settings=SimpleNamespace(data_root=tmp_path, workspace_root=tmp_path, agent_cache_entries=32),
         storage=storage, checkpointer=object(), memory_store=object(), memory_service=object())
-    runtime.resolve_model = AsyncMock(return_value=SimpleNamespace(profile_id="custom:model"))
+    runtime.resolve_model = AsyncMock(return_value=SimpleNamespace(profile_id="model"))
     async def run():
         job = asyncio.create_task(runtime.agent_for_conversation({"id": str(uuid4()), "user_id": "alice"}, None,
             user_context=SimpleNamespace(user_id="alice", tenant_id="tenant")))
         await started.wait()
-        versions.publish("alice")
+        if source == "resource":
+            versions.publish("alice")
+        else:
+            runtime.mcp_tool_cache.invalidate_server("demo", domain="global")
         release.set()
         result = await job
         assert len(builds) == 2 and result is builds[1]
@@ -177,7 +156,7 @@ def test_each_cache_factor_isolated(monkeypatch, tmp_path):
     built = []
 
     async def build(*args, **kwargs):
-        agent = SimpleNamespace(melonclaw_mcp_failed=False)
+        agent = SimpleNamespace(mcp_failed=False)
         built.append(agent)
         return agent
 
@@ -203,7 +182,7 @@ def test_each_cache_factor_isolated(monkeypatch, tmp_path):
             conversation, None, selected_model, user_context=context,
         )
         restored_with_default_fallback = await runtime.agent_for_conversation(
-            conversation, None, selected_model, user_context=context, fallback_default=True,
+            conversation, None, selected_model, user_context=context, restoring=True,
         )
         assert explicitly_selected is not restored_with_default_fallback
 
@@ -246,7 +225,7 @@ def test_mcp_build_failure_is_not_cached_and_build_lock_is_released(monkeypatch,
     attempts = []
 
     async def build(*args, **kwargs):
-        agent = SimpleNamespace(melonclaw_mcp_failed=True)
+        agent = SimpleNamespace(mcp_failed=True)
         attempts.append(agent)
         return agent
 
@@ -342,7 +321,7 @@ def test_agent_build_exception_releases_lock_and_next_request_can_build(monkeypa
         assert runtime.agent_build_locks == {}
         monkeypatch.setattr(
             runtime_module, "build_research_agent",
-            AsyncMock(return_value=SimpleNamespace(melonclaw_mcp_failed=False)),
+            AsyncMock(return_value=SimpleNamespace(mcp_failed=False)),
         )
         result = await runtime.agent_for_conversation(conversation, None, user_context=context)
         assert result in runtime.workspace_agents.values()
@@ -383,7 +362,7 @@ def test_mcp_tool_cache_reused_across_conversations_and_invalidated_on_global_ch
 
     async def fake_build(*args, mcp_discovery=None, **kwargs):
         seen_discoveries.append(mcp_discovery)
-        return SimpleNamespace(melonclaw_mcp_failed=bool(mcp_discovery and mcp_discovery.transient_failures))
+        return SimpleNamespace(mcp_failed=bool(mcp_discovery and mcp_discovery.transient_failures))
 
     monkeypatch.setattr(runtime_module, "build_research_agent", fake_build)
     monkeypatch.setattr(runtime_module, "skill_snapshot", AsyncMock(return_value=("rev", (), [])))
@@ -458,7 +437,7 @@ def test_deterministic_mcp_config_error_allows_agent_caching(monkeypatch, tmp_pa
             getattr(tool, "metadata", None) and tool.metadata.get("mcp_transient_failures")
             for tool in mcp_tools
         )
-        return SimpleNamespace(melonclaw_mcp_failed=has_transient, mcp_tools=mcp_tools)
+        return SimpleNamespace(mcp_failed=has_transient, mcp_tools=mcp_tools)
 
     monkeypatch.setattr(runtime_module, "build_research_agent", fake_build)
     monkeypatch.setattr(runtime_module, "skill_snapshot", AsyncMock(return_value=("rev", (), [])))
@@ -483,7 +462,7 @@ def test_deterministic_mcp_config_error_allows_agent_caching(monkeypatch, tmp_pa
         second = await runtime.agent_for_conversation(conv, None, user_context=context)
         assert first is second
         assert build_calls == 1
-        assert first.melonclaw_mcp_failed is False
+        assert first.mcp_failed is False
         catalog = next(t for t in first.mcp_tools if t.name == "list_mcp_tools")
         assert catalog.invoke({})["failed_server_count"] == 1
 
@@ -499,7 +478,7 @@ def test_deterministic_mcp_config_error_allows_agent_caching(monkeypatch, tmp_pa
         third = await runtime.agent_for_conversation(conv, None, user_context=context)
         fourth = await runtime.agent_for_conversation(conv, None, user_context=context)
         assert third is not fourth
-        assert third.melonclaw_mcp_failed is True
+        assert third.mcp_failed is True
 
     asyncio.run(run())
 
@@ -535,7 +514,7 @@ def test_warmup_shared_mcp_cache_populates_cache_for_first_conversation(monkeypa
     monkeypatch.setattr(
         runtime_module,
         "build_research_agent",
-        AsyncMock(return_value=SimpleNamespace(melonclaw_mcp_failed=False)),
+        AsyncMock(return_value=SimpleNamespace(mcp_failed=False)),
     )
     monkeypatch.setattr(runtime_module, "skill_snapshot", AsyncMock(return_value=("rev", (), [])))
     runtime = ChatRuntime(

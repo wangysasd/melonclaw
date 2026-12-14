@@ -3,15 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
+from melonclaw.api.errors import error_response
 from melonclaw.api.schemas import MessageRequest
-from melonclaw.repository import ConversationBusyError, RequestRecord
+from melonclaw.core.user_input import normalize_capabilities
+from melonclaw.repository import ApprovalBindingError, ConversationBusyError, RequestRecord
 from melonclaw.services.execution import ExecutionService
+from melonclaw.services.hitl import approval_batch_id_for
 
 
 class _Storage:
@@ -41,7 +45,7 @@ def _service(storage: _Storage):
 
     async def agent_for_conversation(*args, **kwargs):
         calls.append("agent")
-        return SimpleNamespace(melonclaw_skill_references=[], melonclaw_resolved_model=await runtime.resolve_model("user"))
+        return SimpleNamespace(skill_references=[], graph=SimpleNamespace(), resolved_model=await runtime.resolve_model("user"))
 
     async def async_model(*args, **kwargs):
         return model
@@ -111,7 +115,7 @@ def test_completed_retry_replays_without_lock_or_agent():
             "request_id": "request",
             "status": "completed",
             "content": "answer",
-            "assistant_steps": [],
+            "execution_snapshot": {},
             "display_metadata": {},
         },
     )
@@ -207,18 +211,68 @@ def test_message_api_rejects_removed_report_reference():
                                        "content": "追问", "task_run_id": str(uuid4())})
 
 
+@pytest.mark.parametrize(
+    ("fields", "expected"),
+    [
+        pytest.param({}, (), id="undeclared"),
+        pytest.param({"capabilities": ["other"]}, (), id="unknown"),
+        pytest.param({"capabilities": ["user_input_v1"]}, ("user_input_v1",), id="declared"),
+    ],
+)
+def test_message_capability_negotiation(fields, expected):
+    message = MessageRequest(user_id="user", request_id=uuid4(), content="hello", **fields)
+    assert normalize_capabilities(message.capabilities) == expected
+
+
+def test_message_forbids_unknown_fields():
+    with pytest.raises(ValueError, match="extra_forbidden"):
+        MessageRequest(user_id="user", request_id=uuid4(), content="hello", client_capabilities=[])
+
+
+@pytest.mark.parametrize("invalid", ["assistant", "batch", "decisions"])
+def test_rejected_approval_never_keeps_a_lock(monkeypatch, invalid):
+    assistant_id = uuid4()
+    storage = _Storage()
+    service, calls = _service(storage)
+    service.runtime.capabilities_for_message = lambda message: []
+    pending = [{"id": "current", "action_requests": [{"name": "install"}], "review_configs": []}]
+
+    async def incomplete(*args):
+        return {"id": str(assistant_id), "request_id": "current"}
+
+    async def get_pending(*args):
+        return pending
+
+    storage.get_incomplete_assistant = incomplete
+    monkeypatch.setattr("melonclaw.services.execution.aget_pending_approval", get_pending)
+    batch = approval_batch_id_for(
+        [{"id": "previous"}] if invalid == "batch" else pending,
+        assistant_message_id=str(assistant_id),
+    )
+    with pytest.raises(ValueError if invalid == "decisions" else ApprovalBindingError) as exc:
+        asyncio.run(service.prepare_approval(
+            uuid4(), "user", [], approval_batch_id=UUID(batch),
+            assistant_message_id=uuid4() if invalid == "assistant" else assistant_id,
+        ))
+    response = error_response(exc.value)
+    if invalid == "decisions":
+        assert response.status_code == 400
+        assert storage.calls == ["lock", "find_request", "unlock"]
+    else:
+        assert response.status_code == 409
+        assert json.loads(response.body)["error_code"] == "approval_binding_required"
+        assert storage.calls == (["lock", "unlock"] if invalid == "assistant" else ["lock", "find_request", "unlock"])
+    assert calls == ([] if invalid == "assistant" else ["agent"])
+
+
 def test_approval_resume_preserves_original_user_message_and_task_context(monkeypatch):
-    from uuid import UUID
-
-    from melonclaw.core.hitl import approval_batch_id_for
-
     user_message_id, assistant_id = uuid4(), uuid4()
     selection = {
         "task_history": {"task_id": str(uuid4()), "sources": [], "completed_runs": 0},
         "skill": {"id": "global:web-research", "name": "web-research", "scope": "global"},
     }
     assistant = {"id": str(assistant_id), "request_id": "request", "content": "",
-                 "assistant_steps": [], "execution_duration_ms": 0, "display_metadata": {}}
+                 "execution_snapshot": {}, "execution_duration_ms": 0, "display_metadata": {}}
     record = RequestRecord(request_id="request", content="修改任务",
         user_message={"id": str(user_message_id), "display_metadata": selection}, assistant_message=assistant)
     storage = _Storage(record)
@@ -228,6 +282,9 @@ def test_approval_resume_preserves_original_user_message_and_task_context(monkey
     service, _ = _service(storage)
     service.runtime.capabilities_for_message = lambda message: []
     pending = [{"id": "interrupt-task", "action_requests": []}]
+    async def projection(*args):
+        return {"payload": {"approval_batch_id": approval_batch_id_for(pending, assistant_message_id=str(assistant_id))}}
+    storage.pending_for_history = projection
     async def get_pending(*args):
         return pending
     monkeypatch.setattr("melonclaw.services.execution.aget_pending_approval", get_pending)
@@ -302,10 +359,20 @@ def test_retry_requires_same_knowledge_selection_and_normalizes_order():
     existing = RequestRecord(request_id="request", content="hello",
         user_message={"id": str(uuid4()), "display_metadata": {"knowledge_base_ids": selected}},
         assistant_message={"id": str(uuid4()), "request_id": "request", "status": "completed",
-                           "content": "answer", "assistant_steps": [], "display_metadata": {}})
+                           "content": "answer", "execution_snapshot": {}, "display_metadata": {}})
     service, calls = _service(_Storage(existing))
     prepared = asyncio.run(service.prepare_message(uuid4(), "user", "request", "hello", knowledge_base_ids=list(reversed(selected))))
     assert prepared.replay_message is existing.assistant_message
     with pytest.raises(RequestConflictError, match="知识库"):
         asyncio.run(service.prepare_message(uuid4(), "user", "request", "hello", knowledge_base_ids=[]))
     assert calls == []
+
+
+def test_busy_approval_does_not_load_assistant_or_build():
+    storage = _Storage(busy=True)
+    service, calls = _service(storage)
+    with pytest.raises(ConversationBusyError):
+        asyncio.run(service.prepare_approval(uuid4(), "user", [], approval_batch_id=uuid4(),
+                                             assistant_message_id=uuid4()))
+    assert storage.calls == ["lock"]
+    assert not calls

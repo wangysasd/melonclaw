@@ -41,11 +41,13 @@ def upload_digest(kb_id, document_id, name, source_hash, spec, *, replace):
 
 class KnowledgeDocumentsRepositoryMixin:
     async def knowledge_upload(self, user_id, kb_id, *, document_id, revision_id, name,
-                               source_hash, source_byte_size, mime_type, request_id, processing_spec,
+                               source_hash, source_byte_size, mime_type, request_id, processing_spec, embedding_config_id,
                                replace=False):
         operation = "replace" if replace else "upload"
         async with self.knowledge_transaction(user_id, kb_id) as (conn, base):
             require_role(base["role"], "documents")
+            if embedding_config_id != base["embedding_config_id"]:
+                raise KnowledgeConflict("嵌入配置已改变，请先重建向量。")
             # 分块配方在幂等哈希里冻结；同一请求不能在改过配置后悄悄复用旧作业。
             spec = {**processing_spec, "chunk_config": base["chunk_config"]}
             digest = upload_digest(kb_id, document_id, name, source_hash, spec, replace=replace)
@@ -243,12 +245,17 @@ class KnowledgeDocumentsRepositoryMixin:
             await conn.execute(update(jobs).where(jobs.c.id == job["id"]).values(
                 status="running", stage="parsing", run_token=token, started_at=_now(), updated_at=_now()))
             return {**dict(row), "run_token": token, "revision": dict(revision),
-                    "embedding_model_id": base["embedding_model_id"], "knowledge_mode": base["knowledge_mode"]}
+                    "embedding_config_id": base["embedding_config_id"], "knowledge_mode": base["knowledge_mode"]}
 
-    async def knowledge_job_check(self, job, stage=None):
+    async def knowledge_job_check(self, job, stage=None, *, monitor=False):
         if stage:
             job["stage"] = stage
         async with self.knowledge_job_transaction(job) as (conn, base, doc, revision, row):
+            # 监控可能在发布提交后才取得行锁。仅此时允许等待同一作业的清理结束。
+            if (monitor and stage is None and row["status"] == "succeeded"
+                    and base["active_pipeline_job_id"] == row["id"]
+                    and row["revision_id"] == revision["id"] and revision["published_at"] is not None):
+                return "succeeded"
             if row["status"] != "running" or row["run_token"] != job["run_token"]:
                 raise KnowledgeConflict("作业已终止。")
             visible = (await conn.execute(visible_query(job["requested_by"]).where(
@@ -257,6 +264,8 @@ class KnowledgeDocumentsRepositoryMixin:
                 raise KnowledgeDenied("作业授权已失效。")
             if stage:
                 await conn.execute(update(jobs).where(jobs.c.id == job["id"]).values(stage=stage, updated_at=_now()))
+
+            return "running"
 
     async def knowledge_finish_failure(self, job, code="processing_failed", summary=None):
         async with self.knowledge_job_transaction(job) as (conn, _, _, revision, row):
@@ -283,7 +292,8 @@ class KnowledgeDocumentsRepositoryMixin:
                 raise KnowledgeConflict("作业已失效，不能发布。")
             if not records:
                 raise KnowledgeError("分块内容无效。")
-            await self.assert_fixed_embedding_reference(conn, base["embedding_model_id"])
+            if job["embedding_config_id"] != base["embedding_config_id"]:
+                raise KnowledgeConflict("嵌入配置已改变，禁止发布，请先重建向量。")
             await conn.execute(delete(chunks).where(chunks.c.revision_id == revision["id"]))
             await conn.execute(delete(texts).where(texts.c.revision_id == revision["id"]))
             await conn.execute(insert(texts).values(

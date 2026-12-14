@@ -19,10 +19,10 @@ from test_chat_skill_install import installation as installation
 from test_skill_import import VALID_SKILL_MD
 from test_skill_refresh import ToolModel
 
-from melonclaw.core.agent import AgentContext
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.hitl import SENSITIVE_TOOL_INTERRUPTS
 from melonclaw.core.interpreter import INTERPRETER_PTC_TOOLS
-from melonclaw.services.skill_creation import MAX_GENERATED_BYTES, pack_generated_skill
+from melonclaw.services.skill_creation import MAX_GENERATED_BYTES, generated_entries
 from melonclaw.services.skill_import import SkillImportError
 from melonclaw.services.skill_snapshot import skill_snapshot
 from melonclaw.services.skills import SkillCatalog, SkillRoot
@@ -75,7 +75,7 @@ def test_creation_saves_files_and_index_for_role(installation, role, scope, enab
 ])
 def test_generated_paths_are_restricted(path):
     with pytest.raises(SkillImportError):
-        pack_generated_skill({"SKILL.md": VALID_SKILL_MD, path: "unsafe"})
+        generated_entries({"SKILL.md": VALID_SKILL_MD, path: "unsafe"})
 
 
 @pytest.mark.parametrize("files", [
@@ -86,7 +86,7 @@ def test_generated_paths_are_restricted(path):
 ])
 def test_generated_limits_and_encoding(files):
     with pytest.raises(SkillImportError):
-        pack_generated_skill(files)
+        generated_entries(files)
 
 
 def test_invalid_metadata_conflicts_and_modified_draft(installation):

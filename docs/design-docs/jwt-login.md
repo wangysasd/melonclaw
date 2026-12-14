@@ -55,8 +55,14 @@ JSON 请求在统一客户端加上 `Authorization`。聊天流、语音、技�
 
 ## 数据与边界
 
-令牌本身不修改 `users` 和 `tenants`。手机号绑定和验证请求使用独立表，由 `20261126_sms_auth` 升级创建。`auth_sessions` 不再读写，本次不删除该表。
+令牌本身不修改 `users` 和 `tenants`。手机号绑定和验证请求使用独立表，由 `20261126_sms_auth` 升级创建。`auth_sessions` 已由增量升级移除。
 
 令牌放在 `localStorage`，页面脚本可以读到。签名密钥、密码和密码哈希都不进入令牌、消息、Checkpoint 或追踪。`profile=dev` 的免密登录和全员切换仍是开发便利，不是生产环境的用户隔离。
 
-`auth_sessions` 仍留在库里，应用不再读写。历史执行记录里的 Cookie 会话描述的是当时实现，不代表当前凭证。
+`auth_sessions` 已退役。历史执行记录里的 Cookie 会话描述的是当时实现，不代表当前凭证。
+
+## 浏览器来源与登录拒绝
+
+`core/config.py` 解析精确 Origin 白名单，拒绝通配符；`api/app.py` 保存应用启动快照，CORS 与 `api/auth.py` 共用。同源无需白名单，同站跨域需要白名单，浏览器标记 cross-site 的写请求始终拒绝。JWT 使用 Authorization 请求头，审计设备 Cookie 使用 SameSite=Lax，不支持真正跨站 Cookie 直连，部署使用同源代理。有关同站 Cookie 与 Fetch Metadata 的浏览器语义参见 [MDN Cookie](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Set-Cookie) 和 [Sec-Fetch-Site](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Sec-Fetch-Site)。无 Origin 的非浏览器请求保持原行为，来源检查不是客户端认证。
+
+`verify_password` 只接受当前 hash_password 生成的 scrypt 格式：32 位小写十六进制盐、128 位小写十六进制摘要。畸形值返回 False，登录路由返回统一用户 ID 或密码错误，无旧格式兼容。

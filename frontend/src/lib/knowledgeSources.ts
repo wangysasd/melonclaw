@@ -3,10 +3,10 @@ import { knowledgeReferenceKey } from "./knowledgeCitation";
 
 const KNOWLEDGE_TOOLS = new Set(["search_knowledge", "open_knowledge_document"]);
 
-export function messageKnowledgeSources(message: { assistantSteps: AssistantStep[]; events?: DisplayEvent[] }, origin: string) {
+export function messageKnowledgeSources(message: { steps: AssistantStep[]; observations?: DisplayEvent[] }, origin: string) {
   const results = [
-    ...message.assistantSteps.flatMap((step) => step.tool_calls.filter((tool) => KNOWLEDGE_TOOLS.has(tool.name))),
-    ...(message.events ?? []).filter((event) => KNOWLEDGE_TOOLS.has(String(event.name ?? "")) && event.type === "subagent_tool_result"),
+    ...message.steps.flatMap((step) => step.tool_calls.filter((tool) => KNOWLEDGE_TOOLS.has(tool.name))),
+    ...(message.observations ?? []).filter((event) => KNOWLEDGE_TOOLS.has(String(event.name ?? "")) && event.type === "subagent_tool_result"),
   ];
   const enforce = results.length > 0;
   const cards = results.flatMap((result) => result.knowledge_sources ?? []);

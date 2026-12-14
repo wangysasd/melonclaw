@@ -11,17 +11,18 @@ from melonclaw.core.knowledge import (
     KnowledgeDenied,
     KnowledgeError,
     KnowledgeForbidden,
-    is_system_admin,
     knowledge_operation_item,
     moderation_reason,
     require_role,
 )
+from melonclaw.core.tenants import is_system_admin
 from melonclaw.database.knowledge_schema import EVENT_ACTIONS
 from melonclaw.database.schema import (
     KNOWLEDGE_TABLES,
     tenants,
     users,
 )
+from melonclaw.repository.accounts import business_write
 from melonclaw.repository.mappers import _now
 
 bases, members, documents, revisions, texts, chunks, jobs, events = KNOWLEDGE_TABLES
@@ -190,6 +191,15 @@ class KnowledgeRepositoryMixin:
                 "page_size": page_size,
             }
 
+    async def knowledge_selection(self, user_id, ids):
+        if not ids:
+            return {}
+        query = visible_query(user_id).where(bases.c.id.in_(ids)).with_only_columns(
+            bases.c.id, bases.c.name, bases.c.description, maintain_column_froms=True,
+        )
+        async with self.engine.connect() as conn:
+            return {str(row["id"]): row for row in (await conn.execute(query)).mappings()}
+
     async def knowledge_detail(self, user_id, kb_id):
         async with self.engine.connect() as conn:
             row = (
@@ -292,7 +302,7 @@ class KnowledgeRepositoryMixin:
 
     @asynccontextmanager
     async def knowledge_transaction(self, user_id, kb_id=None, target_id=None, target_ids=()):
-        async with self.engine.begin() as conn:
+        async with business_write(self) as conn:
             owner_id = user_id
             if kb_id:
                 owner_id = await conn.scalar(
@@ -357,15 +367,14 @@ class KnowledgeRepositoryMixin:
         selected = values.pop("selected_user_ids", [])
         async with self.knowledge_transaction(user_id, target_ids=selected) as (conn, _):
             await self._model_catalog_lock(conn)
-            embedding = values.pop("embedding_model_id")
-            await self.assert_fixed_embedding_reference(conn, embedding)
+            embedding = values.pop("embedding_config_id")
             await self._knowledge_unique_name(conn, user_id, values["name"])
             kb_id = uuid4()
             await conn.execute(
                 insert(bases).values(
                     id=kb_id,
                     owner_user_id=user_id,
-                    embedding_model_id=embedding,
+                    embedding_config_id=embedding,
                     version=1,
                     created_at=_now(),
                     updated_at=_now(),

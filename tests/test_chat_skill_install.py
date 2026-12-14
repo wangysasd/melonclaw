@@ -19,7 +19,7 @@ from langgraph.types import Command
 from test_skill_import import VALID_SKILL_MD, FakeStorage, make_zip
 from test_skill_refresh import ToolModel
 
-from melonclaw.core.agent import AgentContext
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.config import Settings
 from melonclaw.core.hitl import SENSITIVE_TOOL_INTERRUPTS
 from melonclaw.parsers.validation import AttachmentValidationError, validate_attachment
@@ -37,7 +37,8 @@ def installation(tmp_path):
     storage = FakeStorage()
     conversation_id = uuid4()
     context = AgentContext(user_id="u1", tenant_id="tenant", tenant_name="Tenant",
-                           conversation_id=str(conversation_id))
+                           conversation_id=str(conversation_id), request_id="req", user_message_id=str(uuid4()))
+    storage.get_request_user_message = AsyncMock(return_value={"id": context.user_message_id})
     user = SimpleNamespace(user_id="u1", tenant_id="tenant", tenant_role="member")
     storage.get_user_context = AsyncMock(return_value=user)
     storage.get_conversation = AsyncMock(return_value={"id": str(conversation_id), "project_id": None})

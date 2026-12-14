@@ -105,23 +105,6 @@
   object-position: center;
 }
 
-.rms-login-background {
-  object-position: center bottom;
-}
-
-.rms-login-headline {
-  position: relative;
-  z-index: 1;
-  margin: 0;
-  padding: clamp(44px, 7vh, 76px) clamp(32px, 4vw, 56px) 0;
-  font-family: var(--font-ui);
-  font-size: clamp(26px, 2.5vw, 36px);
-  font-weight: var(--weight-regular);
-  color: color-mix(in srgb, var(--brand-primary) 26%, var(--message-user-ink));
-  line-height: 1.45;
-  letter-spacing: 0.04em;
-}
-
 /* 右侧通高表单列：正文居中伸展，内容较长时独立滚动，底栏自然贴底且永不覆盖表单。 */
 .login-form-pane {
   display: flex;
@@ -185,11 +168,6 @@
   margin-bottom: var(--space-6);
 }
 
-.login-brand-header.is-rms {
-  align-items: center;
-  margin-bottom: var(--space-8);
-}
-
 /* MelonClaw 透明字标：留出上下安全余量避免亚像素裁切，左缘与标题/表单对齐。 */
 .melon-login-logo {
   display: block;
@@ -217,26 +195,6 @@
   line-height: var(--line-height-title);
   letter-spacing: 0.01em;
   color: var(--ink);
-}
-
-/* RMS 居中字标：按内容区居中展示并留出安全余量。 */
-.rms-login-logo {
-  display: block;
-  position: relative;
-  width: 156px;
-  aspect-ratio: 3.7;
-  overflow: hidden;
-  mix-blend-mode: multiply;
-}
-
-.rms-login-logo img {
-  position: absolute;
-  width: 170%;
-  max-width: none;
-  height: auto;
-  left: -35%;
-  top: -54%;
-  display: block;
 }
 
 /* 认证表单区域 */
@@ -306,12 +264,6 @@
   font-weight: var(--weight-medium);
   line-height: var(--line-height-base);
   color: var(--muted);
-}
-
-.rms-login-form .auth-register-title {
-  font-size: var(--text-lg);
-  font-weight: var(--weight-semibold);
-  color: var(--ink);
 }
 
 /* 表单字段与输入控件 */

@@ -14,7 +14,7 @@ from langgraph.types import Command
 from test_skill_import import VALID_SKILL_MD, make_zip
 from test_skill_refresh import ToolModel
 
-from melonclaw.core.agent import AgentContext
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.hitl import SENSITIVE_TOOL_INTERRUPTS
 from melonclaw.core.interpreter import INTERPRETER_PTC_TOOLS
 from melonclaw.tool.skill_install import build_skill_install_tools

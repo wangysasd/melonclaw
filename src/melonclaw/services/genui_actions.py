@@ -85,8 +85,3 @@ async def resolve_ui_action(storage, conversation_id, user_id, action: UIActionS
     prefix = f"{GENUI_ACTION_SUMMARY_PREFIX}{action_label}」（"
     body = "，".join(pieces)[: max(1, 499 - len(prefix))]
     return f"{prefix}{body}）", action_label
-
-
-async def validate_ui_action(storage, conversation_id, user_id, action: UIActionSubmission) -> str:
-    summary, _ = await resolve_ui_action(storage, conversation_id, user_id, action)
-    return summary

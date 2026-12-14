@@ -5,11 +5,11 @@ import { TaskEditor } from "../src/components/tasks/TaskEditor";
 import { taskApi, type Task } from "../src/api/tasks";
 import { ApiError } from "../src/api/client";
 const mocks = vi.hoisted(() => ({ models: [
-  { id: "custom:personal", display_name: "个人默认", available: true, scope: "user", is_default: true },
-  { id: "custom:test", display_name: "系统默认", available: true, scope: "global", is_default: true },
-  { id: "custom:chat", display_name: "聊天选择", available: true, scope: "global", is_default: false },
+  { id: "personal", display_name: "个人默认", available: true, scope: "user", is_default: true },
+  { id: "test", display_name: "系统默认", available: true, scope: "global", is_default: true },
+  { id: "chat", display_name: "聊天选择", available: true, scope: "global", is_default: false },
 ] }));
-vi.mock("../src/state/session", () => ({ useSession: () => ({ projects: [], selectedModelId: "custom:chat", modelOptions: mocks.models }) }));
+vi.mock("../src/state/session", () => ({ useSession: () => ({ projects: [], selectedModelId: "chat", modelOptions: mocks.models }) }));
 vi.mock("../src/api/tasks", () => ({ taskApi: { save: vi.fn() } }));
 beforeEach(() => Object.defineProperty(window, "matchMedia", { writable: true, value: vi.fn().mockImplementation(() => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() })) }));
 beforeEach(() => { const original = window.getComputedStyle; vi.spyOn(window, "getComputedStyle").mockImplementation(element => original(element)); });
@@ -32,14 +32,14 @@ it("saves a concrete manual definition and reuses the key after ambiguous networ
   await waitFor(() => expect(onSaved).toHaveBeenCalledWith("task-1"));
   const [first, second] = vi.mocked(taskApi.save).mock.calls;
   expect(first[1]).toEqual(second[1]);
-  expect(first[1]).toMatchObject({ run_now: false, enabled: true, definition: { model_id: "custom:test", schedule: { kind: "manual" } } });
+  expect(first[1]).toMatchObject({ run_now: false, enabled: true, definition: { model_id: "test", schedule: { kind: "manual" } } });
   expect(first[1]).not.toHaveProperty("user_id");
 });
 
 it("keeps an automatically paused task paused when editing its instruction", async () => {
   vi.mocked(taskApi.save).mockResolvedValue({ task: { id: "paused-task" } as Task, run: null });
   const task = { id: "paused-task", version: 2, status: "paused", definition: {
-    name: "暂停任务", instruction: "旧要求", model_id: "custom:chat", schedule: { kind: "manual" },
+    name: "暂停任务", instruction: "旧要求", model_id: "chat", schedule: { kind: "manual" },
   } } as Task;
   render(<App><TaskEditor task={task} onClose={() => {}} onSaved={() => {}} /></App>);
   expect(screen.getByRole("switch").getAttribute("aria-checked")).toBe("false");
@@ -49,7 +49,7 @@ it("keeps an automatically paused task paused when editing its instruction", asy
   fireEvent.change(screen.getByLabelText("任务要求"), { target: { value: "新要求" } });
   fireEvent.click(screen.getByRole("button", { name: /^保\s*存$/ }));
   await waitFor(() => expect(taskApi.save).toHaveBeenCalledOnce());
-  expect(vi.mocked(taskApi.save).mock.calls[0][1]).toMatchObject({ enabled: false, definition: { instruction: "新要求", model_id: "custom:chat" } });
+  expect(vi.mocked(taskApi.save).mock.calls[0][1]).toMatchObject({ enabled: false, definition: { instruction: "新要求", model_id: "chat" } });
 });
 
 it.each(["missing", "disabled"])("requires an explicit model when the system default is %s", async (state) => {

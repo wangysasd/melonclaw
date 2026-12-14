@@ -31,7 +31,7 @@ const session = {
   contextReady: true,
   status: { status: "ready" },
   userId: "admin-1",
-  users: [{ user_id: "admin-1", tenant_role: "admin" }],
+  account: { permissions: { manage_shared_skills: true, manage_providers: true, manage_global_models: true } },
   refreshSkills: vi.fn(),
   refreshModels: vi.fn(),
 };
@@ -138,7 +138,7 @@ describe("resource skills availability", () => {
 
     // 成员视角：自己的私有技能落在「我的」组。
     session.userId = "member-1";
-    session.users = [{ user_id: "member-1", tenant_role: "member" }];
+    session.account.permissions.manage_shared_skills = false;
     try {
       cleanup();
       await renderSkills([skill({ name: "mine", display_name: "我的技能", created_by: "member-1" })]);
@@ -159,7 +159,7 @@ describe("resource skills availability", () => {
       expect(await screen.findByRole("menuitem", { name: "启用" })).toBeTruthy();
     } finally {
       session.userId = "admin-1";
-      session.users = [{ user_id: "admin-1", tenant_role: "admin" }];
+      session.account.permissions.manage_shared_skills = true;
     }
   });
 
@@ -189,7 +189,7 @@ describe("resource skills availability", () => {
 
   it("hides a disabled shared skill from members", async () => {
     session.userId = "member-1";
-    session.users = [{ user_id: "member-1", tenant_role: "member" }];
+    session.account.permissions.manage_shared_skills = false;
     try {
       await renderSkills([
         skill({ name: "active", scope: "global", display_name: "可用共享技能" }),
@@ -198,7 +198,7 @@ describe("resource skills availability", () => {
       expect(screen.queryByText("待启用共享技能")).toBeNull();
     } finally {
       session.userId = "admin-1";
-      session.users = [{ user_id: "admin-1", tenant_role: "admin" }];
+      session.account.permissions.manage_shared_skills = true;
     }
   });
 

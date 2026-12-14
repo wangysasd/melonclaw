@@ -66,6 +66,17 @@ class FakeModelStorage:
             return None
         return row, provider
 
+    async def visible_model_pairs(self, user_id, **options):
+        pairs = []
+        for model in await self.list_visible_model_rows(user_id, **options):
+            key = model["provider_key"]
+            provider = self.providers.get(key)
+            if provider:
+                personal = self.user_keys.get((key, user_id))
+                effective = personal if model["scope"] == "user" else personal or provider["api_key"]
+                pairs.append((model, dict(provider, api_key=effective)))
+        return pairs
+
     async def list_visible_model_rows(self, user_id, *, include_disabled=False, purpose="chat"):
         rows = [
             row
@@ -122,12 +133,12 @@ class ModelsCatalogTests(unittest.IsolatedAsyncioTestCase):
         catalog = await runtime.models("anyone")
         self.assertEqual(
             [item["id"] for item in catalog["items"]],
-            ["custom:deepseek-flash", "custom:minimax-m3"],
+            ["deepseek-flash", "minimax-m3"],
         )
         self.assertTrue(catalog["items"][0]["is_default"])
         self.assertEqual(catalog["items"][0]["provider"], "DeepSeek")
         self.assertEqual(catalog["items"][0]["provider_key"], "deepseek")
-        self.assertEqual(catalog["default_model_id"], "custom:deepseek-flash")
+        self.assertEqual(catalog["default_model_id"], "deepseek-flash")
         self.assertNotIn("sk-x", str(catalog))
 
     async def test_rows_without_provider_key_are_unavailable(self):
@@ -169,24 +180,24 @@ class ResolveModelTests(unittest.IsolatedAsyncioTestCase):
         ])
         storage.user_keys[("deepseek", "member-1")] = "test-personal"
         runtime = make_runtime(storage)
-        self.assertEqual((await runtime.models("member-1"))["default_model_id"], "custom:personal")
-        self.assertEqual((await runtime.resolve_model("member-1")).profile_id, "custom:personal")
-        self.assertEqual((await runtime.resolve_model("member-2")).profile_id, "custom:global")
+        self.assertEqual((await runtime.models("member-1"))["default_model_id"], "personal")
+        self.assertEqual((await runtime.resolve_model("member-1")).profile_id, "personal")
+        self.assertEqual((await runtime.resolve_model("member-2")).profile_id, "global")
         storage.user_keys.clear()
-        self.assertEqual((await runtime.resolve_model("member-1")).profile_id, "custom:global")
+        self.assertEqual((await runtime.resolve_model("member-1")).profile_id, "global")
 
 
     async def test_personal_key_is_isolated_and_shared_models_remain_available(self):
         storage = FakeModelStorage([make_row("deepseek-flash", is_default=True)])
         runtime = make_runtime(storage)
-        shared = await runtime.resolve_model("member-1", "custom:deepseek-flash")
+        shared = await runtime.resolve_model("member-1", "deepseek-flash")
         storage.user_keys[("deepseek", "member-1")] = "test-personal-key"
-        personal = await runtime.resolve_model("member-1", "custom:deepseek-flash")
-        other = await runtime.resolve_model("member-2", "custom:deepseek-flash")
+        personal = await runtime.resolve_model("member-1", "deepseek-flash")
+        other = await runtime.resolve_model("member-2", "deepseek-flash")
         self.assertEqual(personal.api_key, "test-personal-key")
         self.assertEqual(other.api_key, shared.api_key)
         del storage.user_keys[("deepseek", "member-1")]
-        restored = await runtime.resolve_model("member-1", "custom:deepseek-flash")
+        restored = await runtime.resolve_model("member-1", "deepseek-flash")
         self.assertEqual(restored.api_key, shared.api_key)
 
     async def test_none_selects_default_row(self):
@@ -199,7 +210,7 @@ class ResolveModelTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         resolved = await runtime.resolve_model("anyone")
-        self.assertEqual(resolved.profile_id, "custom:deepseek-flash")
+        self.assertEqual(resolved.profile_id, "deepseek-flash")
         self.assertEqual(resolved.source, "system")
 
     async def test_none_without_default_flag_selects_first_available(self):
@@ -213,7 +224,7 @@ class ResolveModelTests(unittest.IsolatedAsyncioTestCase):
         )
         # no-key 供应商未配 Key，被跳过，选中 deepseek-pro。
         resolved = await runtime.resolve_model("anyone")
-        self.assertEqual(resolved.profile_id, "custom:deepseek-pro")
+        self.assertEqual(resolved.profile_id, "deepseek-pro")
 
     async def test_none_with_empty_database_requires_configuration(self):
         runtime = make_runtime(FakeModelStorage())
@@ -229,7 +240,7 @@ class ResolveModelTests(unittest.IsolatedAsyncioTestCase):
                 ]
             )
         )
-        resolved = await runtime.resolve_model("anyone", "custom:minimax-m3")
+        resolved = await runtime.resolve_model("anyone", "minimax-m3")
         self.assertEqual(resolved.display_name, "MiniMax M3")
         self.assertEqual(resolved.config_version, 1)
         self.assertEqual(resolved.provider_version, 1)
@@ -244,7 +255,7 @@ class ResolveModelTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         with self.assertRaises(ValueError):
-            await runtime.resolve_model("user-2", "custom:my-gpt")
+            await runtime.resolve_model("user-2", "my-gpt")
 
     async def test_disabled_row_rejected(self):
         runtime = make_runtime(
@@ -253,7 +264,7 @@ class ResolveModelTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         with self.assertRaises(ValueError):
-            await runtime.resolve_model("anyone", "custom:deepseek-flash")
+            await runtime.resolve_model("anyone", "deepseek-flash")
 
     async def test_disabled_provider_rejected(self):
         runtime = make_runtime(
@@ -263,7 +274,7 @@ class ResolveModelTests(unittest.IsolatedAsyncioTestCase):
             )
         )
         with self.assertRaises(ValueError):
-            await runtime.resolve_model("anyone", "custom:deepseek-flash")
+            await runtime.resolve_model("anyone", "deepseek-flash")
 
     async def test_unknown_id_rejected(self):
         runtime = make_runtime(FakeModelStorage())
@@ -275,15 +286,20 @@ class ResolveModelTests(unittest.IsolatedAsyncioTestCase):
             FakeModelStorage([make_row("deepseek-pro", is_default=True)])
         )
         with self.assertRaises(ValueError):
-            await runtime.resolve_model("anyone", "custom:deepseek-flash")
+            await runtime.resolve_model("anyone", "deepseek-flash")
 
-    async def test_model_for_message_recovers_from_deleted_custom_model(self):
+    async def test_model_for_message_rejects_deleted_model(self):
         runtime = make_runtime(
             FakeModelStorage([make_row("deepseek-flash", is_default=True)])
         )
-        message = {"model": {"id": "custom:deleted-model", "model": "gone"}}
-        resolved = await runtime.model_for_message("anyone", message)
-        self.assertEqual(resolved.profile_id, "custom:deepseek-flash")
+        message = {"model": {"id": "deleted-model", "model": "gone"}}
+        with self.assertRaises(ValueError):
+            await runtime.model_for_message("anyone", message)
+
+    async def test_old_prefix_is_never_accepted(self):
+        runtime = make_runtime(FakeModelStorage([make_row("m")]))
+        with self.assertRaises(ValueError):
+            await runtime.resolve_model("anyone", "custom:m")
 
 
 if __name__ == "__main__":
@@ -301,18 +317,18 @@ class PersonalProviderTests(unittest.IsolatedAsyncioTestCase):
         runtime = make_runtime(storage)
         catalog = await runtime.models("member-1")
         items = {item["id"]: item for item in catalog["items"]}
-        self.assertTrue(items["custom:private"]["available"])
-        self.assertFalse(items["custom:shared"]["available"])
-        explicit = await runtime.resolve_model("member-1", "custom:private")
+        self.assertTrue(items["private"]["available"])
+        self.assertFalse(items["shared"]["available"])
+        explicit = await runtime.resolve_model("member-1", "private")
         default = await runtime.resolve_model("member-1")
         self.assertEqual(explicit.api_key, "test-personal-key")
         self.assertEqual(default.profile_id, explicit.profile_id)
         with self.assertRaises(ValueError):
-            await runtime.resolve_model("member-2", "custom:private")
+            await runtime.resolve_model("member-2", "private")
         storage.user_keys.clear()
         storage.providers["deepseek"]["enabled"] = True
         catalog = await runtime.models("member-1")
-        private = next(item for item in catalog["items"] if item["id"] == "custom:private")
+        private = next(item for item in catalog["items"] if item["id"] == "private")
         self.assertFalse(private["available"])
         with self.assertRaises(ValueError):
-            await runtime.resolve_model("member-1", "custom:private")
+            await runtime.resolve_model("member-1", "private")

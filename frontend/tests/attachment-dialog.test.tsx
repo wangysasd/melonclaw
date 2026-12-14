@@ -56,7 +56,7 @@ function renderDialog(
 ) {
   const onConfirm = vi.fn();
   const onClose = vi.fn();
-  const view = render(
+  const dialog = (props: typeof overrides) => (
     <AttachmentDialog
       open
       sessionId={1}
@@ -69,9 +69,11 @@ function renderDialog(
       onClose={onClose}
       onConfirm={onConfirm}
       {...overrides}
-    />,
+      {...props}
+    />
   );
-  return { view, onConfirm, onClose };
+  const view = render(dialog({}));
+  return { view, rerender: (props: typeof overrides) => view.rerender(dialog(props)), onConfirm, onClose };
 }
 
 beforeEach(() => {
@@ -88,7 +90,7 @@ describe("attachment dialog", () => {
   it("checks the effective PDF page limit before beginning the upload", async () => {
     vi.mocked(validatePdfPages).mockResolvedValueOnce("six.pdf 超过 PDF 页数上限 5 页。");
     renderDialog({
-      modelId: "custom:text", modelSupportsImage: false,
+      modelId: "text", modelSupportsImage: false,
       capabilities: {
         ...capabilities, pdf_max_pages: 5,
         items: [{ extension: ".pdf", media_type: "application/pdf", kind: "pdf", ocr: "always" }],
@@ -206,41 +208,11 @@ describe("attachment dialog", () => {
 
   it("waits for a conversation or project scope before auto-uploading initial files", async () => {
     const file = makeFile("pending.txt", 3, "text/plain");
-    const onClose = vi.fn();
-    const onConfirm = vi.fn();
-    const view = render(
-      <AttachmentDialog
-        open
-        sessionId={1}
-        initialFiles={[file]}
-        capabilities={capabilities}
-        userId="u1"
-        projectId={null}
-        conversationId=""
-        existingCount={0}
-        existingTotalBytes={0}
-        onClose={onClose}
-        onConfirm={onConfirm}
-      />,
-    );
+    const { rerender } = renderDialog({ initialFiles: [file], projectId: null, conversationId: "" });
     await flush();
     expect(client.uploadAttachment).not.toHaveBeenCalled();
 
-    view.rerender(
-      <AttachmentDialog
-        open
-        sessionId={1}
-        initialFiles={[file]}
-        capabilities={capabilities}
-        userId="u1"
-        projectId={null}
-        conversationId="c-ready"
-        existingCount={0}
-        existingTotalBytes={0}
-        onClose={onClose}
-        onConfirm={onConfirm}
-      />,
-    );
+    rerender({ conversationId: "c-ready" });
     await flush();
     expect(client.uploadAttachment).toHaveBeenCalledTimes(1);
     expect(client.uploadAttachment).toHaveBeenCalledWith(
@@ -249,4 +221,20 @@ describe("attachment dialog", () => {
       expect.anything(),
     );
   });
+});
+
+it("labels the server page-limit failure per PDF and keeps a valid sibling", async () => {
+  vi.mocked(client.uploadAttachment).mockImplementation(async (_, input) => {
+    if (input.file.name === "six.pdf") throw Object.assign(new Error("页数超限"), { errorCode: "pdf_pages_exceeded" });
+    return uploaded(input.file.name, input.file.size);
+  });
+  renderDialog({ capabilities: { ...capabilities, pdf_max_pages: 5,
+    items: [...capabilities.items, { extension: ".pdf", media_type: "application/pdf", kind: "pdf", ocr: "always" }] } });
+  fireEvent.change(screen.getByLabelText("选择附件"), { target: { files: [
+    makeFile("six.pdf", 5, "application/pdf"), makeFile("ok.txt", 4, "text/plain"),
+  ] } });
+  expect(await screen.findByText("six.pdf 超过 PDF 页数上限 5 页。")).toBeTruthy();
+  expect(screen.getByText("ok.txt")).toBeTruthy();
+  expect(client.uploadAttachment).toHaveBeenCalledTimes(2);
+  expect(client.deleteAttachment).not.toHaveBeenCalled();
 });

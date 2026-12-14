@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
-
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from melonclaw.database.database import Database
@@ -21,6 +19,7 @@ from melonclaw.repository.locks import ConcurrencyMixin
 from melonclaw.repository.mcp import McpRepositoryMixin
 from melonclaw.repository.mcp_install import McpInstallRepositoryMixin
 from melonclaw.repository.memory_events import MemoryEventRepositoryMixin
+from melonclaw.repository.pending import PendingRepositoryMixin
 from melonclaw.repository.projects import ProjectRepositoryMixin
 from melonclaw.repository.reports import ReportRepositoryMixin
 from melonclaw.repository.resource_versions import ResourceVersions
@@ -41,6 +40,7 @@ class BusinessRepository(
     SmsAuthRepositoryMixin,
     EnvironmentRepositoryMixin,
     UserRepositoryMixin,
+    PendingRepositoryMixin,
     ProjectRepositoryMixin,
     ConversationRepositoryMixin,
     ArtifactRepositoryMixin,
@@ -57,8 +57,6 @@ class BusinessRepository(
     def __init__(self, database: Database) -> None:
         self.database = database
         self.resource_versions = ResourceVersions()
-        # 留出业务查询连接，避免所有连接被等待下游 SQL 的身份锁占满。
-        self._account_slots = asyncio.Semaphore(4)
 
     @property
     def engine(self) -> AsyncEngine:

@@ -6,7 +6,7 @@ function hasMessageUpdate(previous: ChatMessage[], next: ChatMessage[]) {
   return next.some((message) => {
     const old = known.get(message.id);
     return !old || old.content !== message.content || old.status !== message.status
-      || old.assistantSteps !== message.assistantSteps || old.events !== message.events
+      || old.steps !== message.steps || old.observations !== message.observations
       || old.phases.at(-1) !== message.phases.at(-1);
   });
 }

@@ -15,7 +15,7 @@ from test_task_agent import resolved_model, settings_for
 from test_task_postgres import claim, database_fixture, definition, enqueue, install_model
 
 from melonclaw.api.app import create_app
-from melonclaw.core.agent import AgentContext
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.database.schema import chat_conversations, chat_messages, users
 from melonclaw.middleware.task_context import TaskContextMiddleware
 from melonclaw.repository import ConversationBusyError
@@ -46,7 +46,7 @@ async def normal_pair(storage, conversation_id):
         str(uuid4()),
         "继续分析",
         attachment_ids=[],
-        model_id="custom:offline",
+        model_id="offline",
         model_provider="offline",
         model_name="offline",
         model_display_name="离线",
@@ -236,7 +236,6 @@ def test_followup_binds_accumulated_history_and_retry_keeps_original(monkeypatch
             )
 
             class Agent:
-                melonclaw_skill_references = []
 
                 async def aget_state(self, config):
                     return SimpleNamespace(interrupts=(), tasks=(), next=(), values={})
@@ -248,9 +247,8 @@ def test_followup_binds_accumulated_history_and_retry_keeps_original(monkeypatch
                 return None
 
             async def agent(*args, **kwargs):
-                instance = Agent()
-                instance.melonclaw_resolved_model = await resolve()
-                return instance
+                from melonclaw.agent.profile import BuiltAgent
+                return BuiltAgent(Agent(), await resolve(), False, False)
 
             runtime = SimpleNamespace(
                 require_ready=lambda: storage,

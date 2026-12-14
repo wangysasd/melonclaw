@@ -41,10 +41,10 @@ class MemoryReports:
     async def account_guard(self, **_kwargs):
         yield
 
-    async def active_user(self, user_id):
+    async def active_user(self, user_id, *, connection=None):
         return self.users.get(user_id)
 
-    async def account_password(self, user_id):
+    async def account_password(self, user_id, *, connection=None):
         return self.encoded if user_id in self.users else None
 
     def add_message(self, *, owner, conversation_id, message_id, content, seq=2, status="completed"):

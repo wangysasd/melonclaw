@@ -14,9 +14,9 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from melonclaw.api.app import create_app
+from melonclaw.core.database_url import normalize_async_database_url
 from melonclaw.core.passwords import hash_password
 from melonclaw.database import update_runner
-from melonclaw.database.connection import normalize_async_database_url
 from melonclaw.database.update_runner import apply_schema_updates
 from melonclaw.repository.accounts import AccountConflict
 from melonclaw.repository.repository import BusinessRepository

@@ -5,13 +5,12 @@ import { BindPhoneDialog } from "../src/components/BindPhoneDialog";
 import { GlobalNav } from "../src/components/GlobalNav";
 import { MyReports } from "../src/components/MyReports";
 import { PrivacyPage } from "../src/components/PrivacyPage";
-import { getAuthConfig, getAuthSession, sendBindChallenge } from "../src/api/auth";
+import { getAuthConfig, sendBindChallenge } from "../src/api/auth";
 import { getMyReport, listMyReports, type ReportSummary } from "../src/api/reports";
 import { publicOperatorEmail } from "../src/lib/privacyMail";
 
 vi.mock("../src/api/auth", () => ({
   getAuthConfig: vi.fn(),
-  getAuthSession: vi.fn(),
   logout: vi.fn(),
   sendBindChallenge: vi.fn(),
   bindPhone: vi.fn(),
@@ -24,7 +23,8 @@ vi.mock("../src/api/reports", async (importOriginal) => ({
 vi.mock("../src/state/session", () => ({
   useSession: () => ({
     userId: "alice",
-    users: [{ user_id: "alice", display_name: "Alice" }],
+    account: { user_name_zh: "Alice", phone_tail: "", permissions: { bind_phone: true } },
+    users: [],
     status: { status: "ready" },
     modelOptions: [],
   }),
@@ -43,7 +43,6 @@ beforeEach(() => {
   vi.resetAllMocks();
   sessionStorage.clear();
   vi.mocked(getAuthConfig).mockResolvedValue(contact);
-  vi.mocked(getAuthSession).mockResolvedValue({ user_id: "alice", user_name_zh: "Alice", tenant_id: "alice", tenant_name_zh: "Alice", phone_tail: "" });
   Object.defineProperty(window, "matchMedia", {
     writable: true,
     value: vi.fn().mockImplementation(() => ({
@@ -71,6 +70,11 @@ it("stays readable and does not invent a mail link when contact is missing", asy
   expect(await screen.findByText(/暂未提供个人信息申请邮箱/)).toBeTruthy();
   expect(screen.queryByRole("link", { name: "写邮件申请" })).toBeNull();
   expect(screen.queryByLabelText("运营邮箱")).toBeNull();
+  const text = document.body.textContent ?? "";
+  for (const period of ["5 分钟", "1 分钟", "30 分钟", "24 小时", "48 小时", "30 天", "184 天"]) {
+    expect(text).toContain(period);
+  }
+  expect(text).not.toMatch(/@|已提交|已受理/);
   expect(document.body.innerHTML).not.toContain("mailto:");
   expect(screen.queryByText(/已提交|已受理/)).toBeNull();
 });
@@ -86,7 +90,7 @@ it("keeps the page available when the contact request fails", async () => {
 it("opens the feedback workspace from the account menu", async () => {
   const openFeedback = vi.fn();
   vi.mocked(getAuthConfig).mockResolvedValue({ ...contact, sms_login: false });
-  render(<App><GlobalNav view="chat" onHome={() => {}} onResources={() => {}} onAmp={() => {}} onMindera={() => {}} onFeedback={openFeedback} /></App>);
+  render(<App><GlobalNav view="chat" onHome={() => {}} onResources={() => {}} onFeedback={openFeedback} /></App>);
   fireEvent.click(screen.getByRole("button", { name: /当前用户/ }));
   expect(screen.queryByText("个人信息申请")).toBeNull();
   fireEvent.click(await screen.findByText("意见反馈"));
@@ -130,10 +134,28 @@ it("filters recent reports as the user types and queries an older report on Ente
   expect(getMyReport).toHaveBeenCalledWith(olderCode);
 });
 
+function renderBindDialog() {
+  return render(<App><BindPhoneDialog userId="alice" onClose={vi.fn()} onBound={vi.fn()} /></App>);
+}
+
 it("shows the bind notice without sending a code", () => {
-  render(<App><BindPhoneDialog onClose={vi.fn()} onBound={vi.fn()} /></App>);
+  renderBindDialog();
   expect(screen.getByText(/验证码由阿里云发送并核验/)).toBeTruthy();
   fireEvent.click(screen.getByRole("link", { name: "隐私说明" }));
   expect(sendBindChallenge).not.toHaveBeenCalled();
   expect(screen.getByRole("link", { name: "隐私说明" }).getAttribute("href")).toBe("/privacy");
+});
+
+it("restores only the same account’s phone after returning from privacy", async () => {
+  const view = renderBindDialog();
+  fireEvent.change(screen.getByLabelText("当前密码"), { target: { value: "private-input" } });
+  fireEvent.change(screen.getByLabelText("手机号"), { target: { value: "sample" } });
+  fireEvent.change(screen.getByLabelText("验证码"), { target: { value: "hidden" } });
+  fireEvent.click(screen.getByRole("link", { name: "隐私说明" }));
+  view.unmount();
+  renderBindDialog();
+  expect(await screen.findByDisplayValue("sample")).toBeTruthy();
+  expect((screen.getByLabelText("当前密码") as HTMLInputElement).value).toBe("");
+  expect((screen.getByLabelText("验证码") as HTMLInputElement).value).toBe("");
+  expect(sendBindChallenge).not.toHaveBeenCalled();
 });

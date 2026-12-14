@@ -201,7 +201,7 @@ def test_knowledge_processor_publishes_txt_and_cleans_up(tmp_path, monkeypatch):
             self.stages = []
             self.published = []
 
-        async def fixed_embedding_model_id(self, config):
+        async def fixed_embedding_config_id(self, config):
             return "fixed-development-model"
 
         async def knowledge_job_check(self, job, stage=None):
@@ -228,7 +228,7 @@ def test_knowledge_processor_publishes_txt_and_cleans_up(tmp_path, monkeypatch):
             "kb_id": kb_id,
             "document_id": document_id,
             "revision_id": revision_id,
-            "knowledge_mode": "vector",
+            "knowledge_mode": "vector", "embedding_config_id": "fixed-development-model",
             "revision": {
                 "processing_spec": spec,
                 "source_byte_size": len(source_bytes),
@@ -296,7 +296,8 @@ def test_upload_limit_and_idempotent_file_cleanup(tmp_path):
     from starlette.datastructures import UploadFile
     async def run():
         config = replace(settings(tmp_path), knowledge_max_file_bytes=4)
-        repo = SimpleNamespace(knowledge_detail=AsyncMock(return_value={"role": "editor", "knowledge_mode": "vector", "active_pipeline_job_id": None}), knowledge_upload=AsyncMock())
+        repo = SimpleNamespace(fixed_embedding_config_id=AsyncMock(return_value="fixed-development-model"),
+            knowledge_detail=AsyncMock(return_value={"role": "editor", "knowledge_mode": "vector", "embedding_config_id": "fixed-development-model", "active_pipeline_job_id": None}), knowledge_upload=AsyncMock())
         service = KnowledgeDocuments(config, repo)
         with pytest.raises(ValueError):
             await service.upload("user", uuid4(), UploadFile(io.BytesIO(b"large"), filename="demo.txt"), "request")
@@ -313,7 +314,8 @@ def test_upload_accepts_deepseek_types_and_rejects_xlsx(tmp_path):
 
     async def run():
         config = settings(tmp_path)
-        repo = SimpleNamespace(knowledge_detail=AsyncMock(return_value={"role": "editor", "knowledge_mode": "vector", "active_pipeline_job_id": None}), knowledge_upload=AsyncMock())
+        repo = SimpleNamespace(fixed_embedding_config_id=AsyncMock(return_value="fixed-development-model"),
+            knowledge_detail=AsyncMock(return_value={"role": "editor", "knowledge_mode": "vector", "embedding_config_id": "fixed-development-model", "active_pipeline_job_id": None}), knowledge_upload=AsyncMock())
 
         async def uploaded(*_args, **kwargs):
             return {"revision_id": kwargs["revision_id"]}
@@ -585,7 +587,7 @@ def processor_job(tmp_path, config):
     spec = processing_spec(".pdf")
     spec["chunk_config"] = {"chunk_size": 800, "chunk_overlap": 120}
     job = {"id": job_id, "kb_id": kb_id, "document_id": document_id, "revision_id": revision_id,
-           "knowledge_mode": "vector", "revision": {"processing_spec": spec, "source_byte_size": len(source_bytes),
+           "knowledge_mode": "vector", "embedding_config_id": "fixed-development-model", "revision": {"processing_spec": spec, "source_byte_size": len(source_bytes),
                         "source_hash": hashlib.sha256(source_bytes).hexdigest()}}
     return files, job, source
 
@@ -596,7 +598,7 @@ def recording_repository():
             self.stages = []
             self.published = []
 
-        async def fixed_embedding_model_id(self, config):
+        async def fixed_embedding_config_id(self, config):
             return "fixed-development-model"
 
         async def knowledge_job_check(self, job, stage=None):
@@ -772,4 +774,32 @@ def test_claim_conflict_finishes_only_that_job(tmp_path):
         assert executor.ready is True
         repo.knowledge_finish_failure.assert_awaited_once()
         assert repo.knowledge_finish_failure.await_args.args[0]["id"] == "job-1"
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["cancel", "overflow"])
+def test_parser_child_is_reaped_before_return(tmp_path, monkeypatch, mode):
+    import sys
+
+    async def run():
+        started = asyncio.Event()
+        spawn = asyncio.create_subprocess_exec
+        children = []
+        async def controlled(*args, **kwargs):
+            assert args[1] == "-I"
+            assert set(kwargs["env"]) == {"PATH", "LANG"}
+            flood = 'sys.stdout.buffer.write(b"x"*400000); sys.stdout.flush()' if mode == "overflow" else ""
+            child = await spawn(sys.executable, "-I", "-c", "import sys,time\n" + flood + "\ntime.sleep(30)", **kwargs)
+            children.append(child)
+            started.set()
+            return child
+        monkeypatch.setattr(asyncio, "create_subprocess_exec", controlled)
+        config = replace(settings(tmp_path), knowledge_max_chars=100)
+        task = asyncio.create_task(parse_in_process(config, tmp_path / "x", ".txt", tmp_path))
+        await asyncio.wait_for(started.wait(), timeout=3)
+        if mode == "cancel":
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if mode == "cancel" else KnowledgeProcessingError):
+            await asyncio.wait_for(task, 5)
+        assert children[0].returncode is not None
     asyncio.run(run())

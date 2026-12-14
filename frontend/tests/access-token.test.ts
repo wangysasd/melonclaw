@@ -1,3 +1,4 @@
+import { authEvents } from "../src/api/authLifecycle";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { apiRequest, uploadAttachment } from "../src/api/client";
@@ -14,13 +15,30 @@ import { conversationStorageKey, projectStorageKey } from "../src/state/storage"
 
 afterEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   vi.unstubAllGlobals();
 });
+
+function fakeUnauthorizedUpload(headers: Record<string, string>) {
+  let respond!: () => void;
+  class FakeRequest {
+    status = 401;
+    responseText = JSON.stringify({ detail: "请先登录。" });
+    upload = {};
+    onload: (() => void) | null = null;
+    open() {}
+    setRequestHeader(name: string, value: string) { headers[name] = value; }
+    send() { respond = () => this.onload?.(); }
+    abort() {}
+  }
+  vi.stubGlobal("XMLHttpRequest", FakeRequest);
+  return () => respond();
+}
 
 describe("browser access token", () => {
   it("stores login and passwordless tokens, and keeps the current token when switch fails", async () => {
     const events = vi.fn();
-    window.addEventListener(AUTH_EVENT, events);
+    authEvents.addEventListener(AUTH_EVENT, events);
     localStorage.setItem(projectStorageKey("bob"), "project-1");
     localStorage.setItem(conversationStorageKey("bob"), "conversation-1");
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -41,12 +59,15 @@ describe("browser access token", () => {
       await login("alice", "password-123");
       expect(localStorage.getItem(ACCESS_TOKEN_STORAGE)).toBe("alice-token");
       expect(events).toHaveBeenCalledTimes(1);
+      sessionStorage.setItem("melonclaw.bind-draft.v1", "{}");
       await expect(switchUser("missing")).rejects.toMatchObject({ status: 422 });
       expect(localStorage.getItem(ACCESS_TOKEN_STORAGE)).toBe("alice-token");
       expect(localStorage.getItem(projectStorageKey("bob"))).toBe("project-1");
       expect(localStorage.getItem(conversationStorageKey("bob"))).toBe("conversation-1");
       expect(events).toHaveBeenCalledTimes(1);
+      expect(sessionStorage.getItem("melonclaw.bind-draft.v1")).toBe("{}");
       await switchUser("bob");
+      expect(sessionStorage.getItem("melonclaw.bind-draft.v1")).toBeNull();
       expect(localStorage.getItem(ACCESS_TOKEN_STORAGE)).toBe("bob-token");
       expect(localStorage.getItem(projectStorageKey("bob"))).toBe("");
       expect(localStorage.getItem(conversationStorageKey("bob"))).toBe("");
@@ -67,7 +88,7 @@ describe("browser access token", () => {
       expect(fetchMock).toHaveBeenCalledTimes(calls);
       expect(events).toHaveBeenCalledTimes(4);
     } finally {
-      window.removeEventListener(AUTH_EVENT, events);
+      authEvents.removeEventListener(AUTH_EVENT, events);
     }
   });
 
@@ -78,7 +99,7 @@ describe("browser access token", () => {
     const fetchMock = vi.fn().mockReturnValue(response);
     vi.stubGlobal("fetch", fetchMock);
     const expired = vi.fn();
-    window.addEventListener("melonclaw-auth-expired", expired);
+    authEvents.addEventListener("melonclaw-auth-expired", expired);
     try {
       const pending = apiRequest("/api/protected");
       expect(fetchMock.mock.calls[0][1].headers.Authorization).toBe(token ? `Bearer ${token}` : undefined);
@@ -88,7 +109,7 @@ describe("browser access token", () => {
       expect(localStorage.getItem(ACCESS_TOKEN_STORAGE)).toBe("new-token");
       expect(expired).not.toHaveBeenCalled();
     } finally {
-      window.removeEventListener("melonclaw-auth-expired", expired);
+      authEvents.removeEventListener("melonclaw-auth-expired", expired);
     }
   });
 
@@ -96,19 +117,8 @@ describe("browser access token", () => {
     localStorage.setItem(ACCESS_TOKEN_STORAGE, "upload-token");
     const headers: Record<string, string> = {};
     const expired = vi.fn();
-    window.addEventListener("melonclaw-auth-expired", expired);
-    let respond!: () => void;
-    class FakeRequest {
-      status = 401;
-      responseText = JSON.stringify({ detail: "请先登录。" });
-      upload = {};
-      onload: (() => void) | null = null;
-      open() {}
-      setRequestHeader(name: string, value: string) { headers[name] = value; }
-      send() { respond = () => this.onload?.(); }
-      abort() {}
-    }
-    vi.stubGlobal("XMLHttpRequest", FakeRequest);
+    authEvents.addEventListener("melonclaw-auth-expired", expired);
+    const respond = fakeUnauthorizedUpload(headers);
     try {
       const file = new File(["a"], "a.txt", { type: "text/plain" });
       const pending = uploadAttachment(
@@ -122,7 +132,7 @@ describe("browser access token", () => {
       expect(localStorage.getItem(ACCESS_TOKEN_STORAGE)).toBe(replaced ? "new-token" : null);
       expect(expired).toHaveBeenCalledTimes(replaced ? 0 : 1);
     } finally {
-      window.removeEventListener("melonclaw-auth-expired", expired);
+      authEvents.removeEventListener("melonclaw-auth-expired", expired);
     }
   });
 });

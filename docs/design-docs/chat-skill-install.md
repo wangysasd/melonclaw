@@ -12,7 +12,7 @@
 - `.data/skills/shared/melonclaw-tutorial/`：入口及对话、知识库、Skill、MCP、模型、排障参考。通过既有 `skill_index` 初始化，内置新增行默认启用，不覆盖已有开关和个人偏好。自定义数据根需部署这份目录到相应 shared 目录。
 - `tool/skill_install.py`：两个工具及 provider 协议；`ToolRuntime[Any]` 隐式注入上下文，模型 schema 无 user_id、tenant_id、conversation_id 或本地路径。
 - `services/skill_install.py`：聊天适配器校验用户租户、会话与项目归属，附件只接受服务端映射的 ID；调用 `ChatService` 已有 prepare 门面及 `SkillImportService.confirm`，不回环请求 HTTP、不直接写 SQL。
-- `core/agent.py`、`services/runtime.py`、`services/execution.py`：注入 provider 和当前 conversation_id；两个工具常驻主模型目录，不受 MCP 动态筛选遗漏影响。未加入 PTC。
+- `agent/chat.py`、`services/runtime.py`、`services/execution.py`：注入 provider 和当前 conversation_id；两个工具常驻主模型目录，不受 MCP 动态筛选遗漏影响。未加入 PTC。
 - `parsers/archives.py`、附件服务/仓储/模型 hydration：ZIP 属于 archive，校验容器、路径、链接、数量、大小和压缩比；不解压、不生成 Markdown、不调用文档解析器。模型收到文件名与 attachment_id。
 - `core/hitl.py`、前端 `SkillInstallApproval`：一次 approve/reject 审批，显示来源、安装范围和启用影响，原始摘要和 commit 可展开查看。
 
@@ -45,7 +45,7 @@ GitHub 来源限公开仓库及 tree 子目录；纯仓库默认 main，不支�
 
 ## 初始化、操作和预期结果
 
-按 [README](../../README.md#聊天安装-skill-与内置教程) 更新代码并重启服务；本次增强没有数据库/依赖变更。首次建库才执行 `uv run melonclaw-db-init`，既有库升级使用 `uv run melonclaw-db-update`。默认数据根已有教程时会自动补索引；自定义数据根要先复制教程正文。
+运行时只使用外部数据目录中的已登记资源。安装与更新按[持久文件](persistent-user-files.md)操作，不直接覆盖用户正文。
 
 - 输入“如何配置模型/MCP/Skill”：读取教程中对应参考，返回实际界面步骤，不虚构个人配置。
 - 上传合法单 Skill ZIP，发送“帮我安装并启用”：看到预览和一次审批，允许后下一条消息可用。

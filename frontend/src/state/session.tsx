@@ -1,11 +1,13 @@
-import { switchUser } from "../api/auth";
+import { createSessionStore, type Scope, type Slice } from "./sessionStore";
+import { useSessionAccount } from "./useSessionAccount";
+import { switchUser, type AuthUser } from "../api/auth";
 import {
   createContext,
   useCallback,
   useContext,
   useEffect,
   useMemo,
-  useReducer,
+  useSyncExternalStore,
   useRef,
   type ReactNode,
 } from "react";
@@ -23,20 +25,15 @@ import {
   listSkills,
   listModels,
   listConversations,
-  listDevUsers,
   listProjects,
 } from "../api/client";
 import type { ConversationSummary, Project } from "../types/api";
 import {
-  INITIAL_STATE,
-  reducer,
   type RunStatus,
-  type SessionAction,
   type SessionState,
 } from "./sessionState";
 import {
   conversationStorageKey,
-  modelStorageKey,
   projectStorageKey,
   readStorage,
   writeStorage,
@@ -44,9 +41,12 @@ import {
 
 export type { RunStatus, SessionState };
 
-const SessionContext = createContext<SessionContextValue | null>(null);
+type Commands = Omit<SessionContextValue, keyof SessionState>;
+type Context = Commands & { store: ReturnType<typeof createSessionStore> };
+const SessionContext = createContext<Context | null>(null);
 
-export interface SessionContextValue extends SessionState {
+export interface SessionContextValue extends SessionState, ReturnType<typeof useSessionAccount> {
+  smsLogin: boolean;
   getCurrentContext: () => Pick<SessionState, "conversationId" | "draftConversationId" | "projectId" | "userId" | "epoch">;
   changeUser: (userId: string) => Promise<void>;
   openProject: (projectId: string) => Promise<void>;
@@ -68,8 +68,6 @@ export interface SessionContextValue extends SessionState {
   refreshSkills: () => Promise<void>;
   /** 重新加载模型目录（自定义模型增删改后刷新选择器）。 */
   refreshModels: () => Promise<void>;
-  /** 重新加载用户列表（admin 创建用户后刷新选择器）。 */
-  refreshUsers: () => Promise<void>;
   selectModel: (modelId: string) => void;
   startNewConversation: (projectId?: string | null) => void;
   ensureConversation: () => Promise<ConversationSummary | null>;
@@ -92,36 +90,29 @@ export interface SessionContextValue extends SessionState {
   markConversationIdle: (conversationId: string) => void;
 }
 
-export function SessionProvider({ children, initialUserId = "" }: { children: ReactNode; initialUserId?: string }) {
+export function SessionProvider({ children, initialUser, smsLogin }: {
+  children: ReactNode; initialUser: AuthUser; smsLogin: boolean;
+}) {
+  const { account, users, refreshUsers } = useSessionAccount(initialUser);
   const { message } = AntdApp.useApp();
-  const [state, dispatch] = useReducer(reducer, { ...INITIAL_STATE, userId: initialUserId });
-
-  // generation 与最新 state 通过 ref 供异步操作读取与过期校验（对齐旧实现）。
+  const store = useMemo(() => createSessionStore(initialUser.user_id), [initialUser.user_id]);
+  const { dispatch, stateRef } = store;
   const generationRef = useRef(0);
-  const stateRef = useRef(state);
-  stateRef.current = state;
   const dataControllerRef = useRef<AbortController | null>(null);
   const streamControllersRef = useRef(new Map<string, AbortController>());
   /** 首次发送与附件入口同时请求时共用一次创建。 */
   const creationPromiseRef = useRef<Promise<ConversationSummary | null> | null>(null);
 
-  // dispatch 的同时同步 stateRef，保证异步操作立即读到最新上下文
-  // （React 的重渲染是异步的，直接读 stateRef 会拿到过期值）。
-  const dispatchSync = useCallback((action: SessionAction) => {
-    stateRef.current = reducer(stateRef.current, action);
-    dispatch(action);
-  }, []);
-
   const getCurrentContext = useCallback(() => {
     const { conversationId, draftConversationId, projectId, userId, epoch } = stateRef.current;
     return { conversationId, draftConversationId, projectId, userId, epoch };
-  }, []);
+  }, [stateRef]);
 
   const bumpGeneration = useCallback(() => {
     generationRef.current += 1;
-    dispatchSync({ type: "epoch" });
+    dispatch({ type: "epoch" });
     return generationRef.current;
-  }, [dispatchSync]);
+  }, [dispatch]);
 
   const contextMatches = useCallback(
     (generation: number, ctx: {
@@ -141,26 +132,26 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       }
       return true;
     },
-    [],
+    [stateRef],
   );
 
   const markConversationRunning = useCallback((conversationId: string) => {
     if (!conversationId) return;
-    dispatchSync({ type: "runStarted", conversationId });
-    dispatchSync({ type: "busy", busy: true });
-  }, [dispatchSync]);
+    dispatch({ type: "runStarted", conversationId });
+    dispatch({ type: "busy", busy: true });
+  }, [dispatch]);
 
   const markConversationIdle = useCallback((conversationId: string) => {
     if (!conversationId) return;
-    dispatchSync({ type: "runFinished", conversationId });
+    dispatch({ type: "runFinished", conversationId });
     const remaining = stateRef.current.runningConversationIds.filter(
       (id) => id !== conversationId,
     );
     if (remaining.length === 0) {
-      dispatchSync({ type: "busy", busy: false });
-      dispatchSync({ type: "runStatus", runStatus: null });
+      dispatch({ type: "busy", busy: false });
+      dispatch({ type: "runStatus", runStatus: null });
     }
-  }, [dispatchSync]);
+  }, [stateRef, dispatch]);
 
   const abortActiveDataRequests = useCallback(() => {
     dataControllerRef.current?.abort();
@@ -174,8 +165,8 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
     bumpGeneration();
     const { userId } = stateRef.current;
     writeStorage(conversationStorageKey(userId), conversationId);
-    dispatchSync({ type: "conversationSelected", conversationId });
-  }, [abortActiveDataRequests, bumpGeneration, dispatchSync]);
+    dispatch({ type: "conversationSelected", conversationId });
+  }, [stateRef, abortActiveDataRequests, bumpGeneration, dispatch]);
 
   /** 加载会话列表；autoSelect 时恢复记忆会话或选第一项（仅 bootstrap 路径）。 */
   const loadConversationsInternal = useCallback(
@@ -192,7 +183,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       dataControllerRef.current?.abort();
       const controller = new AbortController();
       dataControllerRef.current = controller;
-      if (projectId && !append) dispatchSync({ type: "conversationsLoading" });
+      if (projectId && !append) dispatch({ type: "conversationsLoading" });
       try {
         const data = await listConversations(
           {
@@ -209,7 +200,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
         ) {
           return;
         }
-        dispatchSync({
+        dispatch({
           type: "conversationsLoaded",
           append,
           items: data.items,
@@ -223,7 +214,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
           if (target) {
             selectConversationInternal(target.id);
           } else {
-            dispatchSync({ type: "conversationSelected", conversationId: null });
+            dispatch({ type: "conversationSelected", conversationId: null });
           }
         }
       } catch (error) {
@@ -231,7 +222,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
           return;
         }
         if (contextMatches(generation, { userId, projectId })) {
-          dispatchSync({ type: "conversationsLoadFailed" });
+          dispatch({ type: "conversationsLoadFailed" });
           message.error(error instanceof Error ? error.message : String(error));
         }
       } finally {
@@ -240,7 +231,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
         }
       }
     },
-    [contextMatches, dispatchSync, message, selectConversationInternal],
+    [stateRef, contextMatches, dispatch, message, selectConversationInternal],
   );
 
   const loadProjectsInternal = useCallback(async () => {
@@ -255,7 +246,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
         ? saved
         : "";
       writeStorage(projectStorageKey(userId), projectId);
-      dispatchSync({
+      dispatch({
         type: "bootstrapProjects",
         projects: data.items,
         projectId,
@@ -264,7 +255,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       if (error instanceof DOMException && error.name === "AbortError") return;
       throw error;
     }
-  }, [contextMatches, dispatchSync]);
+  }, [stateRef, contextMatches, dispatch]);
 
   const loadRecentsInternal = useCallback(
     async (append = false) => {
@@ -279,7 +270,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
           cursor,
         });
         if (!contextMatches(generation, { userId })) return;
-        dispatchSync({
+        dispatch({
           type: "recentsLoaded",
           append,
           items: data.items,
@@ -292,19 +283,8 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
         }
       }
     },
-    [contextMatches, dispatchSync, message],
+    [stateRef, contextMatches, dispatch, message],
   );
-
-  const refreshUsersInternal = useCallback(async () => {
-    const usersData = await listDevUsers();
-    const current = stateRef.current.userId;
-    const userId = current;
-    if (!usersData.items.some((user) => user.user_id === current)) {
-      window.dispatchEvent(new Event("melonclaw-auth-expired"));
-      return;
-    }
-    dispatchSync({ type: "bootstrapUsers", users: usersData.items, userId });
-  }, [dispatchSync]);
 
   const loadModelsInternal = useCallback(async () => {
     const generation = generationRef.current;
@@ -316,8 +296,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       const selectedModelId = availableItems.find(
         (item) => item.id === data.default_model_id,
       )?.id || availableItems[0]?.id || "";
-      writeStorage(modelStorageKey(userId), selectedModelId);
-      dispatchSync({
+      dispatch({
         type: "modelsLoaded",
         items: data.items,
         selectedModelId,
@@ -328,25 +307,25 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
         message.error(error instanceof Error ? error.message : String(error));
       }
     }
-  }, [contextMatches, dispatchSync, message]);
+  }, [stateRef, contextMatches, dispatch, message]);
 
   const loadSkillsInternal = useCallback(async () => {
     const userId = stateRef.current.userId;
     const generation = generationRef.current;
-    dispatchSync({ type: "skillsLoading", loading: true });
+    dispatch({ type: "skillsLoading", loading: true });
     try {
       const data = await listSkills({ userId });
       if (!contextMatches(generation, { userId })) return;
-      dispatchSync({ type: "skillsLoaded", items: data.items });
+      dispatch({ type: "skillsLoaded", items: data.items });
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") return;
       if (!contextMatches(generation, { userId })) return;
-      dispatchSync({
+      dispatch({
         type: "skillsFailed",
         error: error instanceof Error ? error.message : String(error),
       });
     }
-  }, [contextMatches, dispatchSync]);
+  }, [stateRef, contextMatches, dispatch]);
 
   const changeUser = useCallback(
     async (userId: string) => {
@@ -370,18 +349,18 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
         abortActiveDataRequests();
         bumpGeneration();
         writeStorage(projectStorageKey(snapshot.userId), "");
-        dispatchSync({ type: "contextCleared" });
+        dispatch({ type: "contextCleared" });
         await loadConversationsInternal({ append: false, refreshOnly: false });
         return;
       }
       abortActiveDataRequests();
       bumpGeneration();
       writeStorage(projectStorageKey(snapshot.userId), projectId);
-      dispatchSync({ type: "projectSelected", projectId });
-      dispatchSync({ type: "conversationSelected", conversationId: null });
+      dispatch({ type: "projectSelected", projectId });
+      dispatch({ type: "conversationSelected", conversationId: null });
       await loadConversationsInternal({ append: false, refreshOnly: false });
     },
-    [abortActiveDataRequests, bumpGeneration, dispatchSync, loadConversationsInternal],
+    [stateRef, abortActiveDataRequests, bumpGeneration, dispatch, loadConversationsInternal],
   );
 
   const openProjectConversation = useCallback((projectId: string, conversationId: string) => {
@@ -395,18 +374,18 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
     bumpGeneration();
     writeStorage(projectStorageKey(snapshot.userId), projectId);
     writeStorage(conversationStorageKey(snapshot.userId), conversationId);
-    dispatchSync({ type: "projectConversationSelected", projectId, conversationId });
+    dispatch({ type: "projectConversationSelected", projectId, conversationId });
     void loadConversationsInternal({ refreshOnly: true });
-  }, [abortActiveDataRequests, bumpGeneration, dispatchSync, loadConversationsInternal, selectConversationInternal]);
+  }, [stateRef, abortActiveDataRequests, bumpGeneration, dispatch, loadConversationsInternal, selectConversationInternal]);
 
   const closeProject = useCallback(() => {
     const { userId } = stateRef.current;
     abortActiveDataRequests();
     bumpGeneration();
     writeStorage(projectStorageKey(userId), "");
-    dispatchSync({ type: "contextCleared" });
+    dispatch({ type: "contextCleared" });
     void loadConversationsInternal({ append: false, refreshOnly: false });
-  }, [abortActiveDataRequests, bumpGeneration, dispatchSync, loadConversationsInternal]);
+  }, [stateRef, abortActiveDataRequests, bumpGeneration, dispatch, loadConversationsInternal]);
 
   const openRecent = useCallback(
     (conversationId: string) => {
@@ -415,9 +394,9 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       bumpGeneration();
       writeStorage(projectStorageKey(userId), "");
       writeStorage(conversationStorageKey(userId), conversationId);
-      dispatchSync({ type: "recentSelected", conversationId });
+      dispatch({ type: "recentSelected", conversationId });
     },
-    [abortActiveDataRequests, bumpGeneration, dispatchSync],
+    [stateRef, abortActiveDataRequests, bumpGeneration, dispatch],
   );
 
   /** 新建项目：创建成功后刷新列表并打开新项目。 */
@@ -453,7 +432,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
         return null;
       }
     },
-    [contextMatches, loadProjectsInternal, message, openProject],
+    [stateRef, contextMatches, loadProjectsInternal, message, openProject],
   );
 
   const updateProject = useCallback(async (id: string, changes: { name?: string; isPinned?: boolean }) => {
@@ -466,7 +445,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       message.error(error instanceof Error ? error.message : String(error));
       return false;
     }
-  }, [loadProjectsInternal, message]);
+  }, [stateRef, loadProjectsInternal, message]);
 
   const deleteProject = useCallback(async (id: string) => {
     const { userId, projectId } = stateRef.current;
@@ -477,7 +456,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
         bumpGeneration();
         writeStorage(projectStorageKey(userId), "");
         writeStorage(conversationStorageKey(userId), "");
-        dispatchSync({ type: "contextCleared" });
+        dispatch({ type: "contextCleared" });
       }
       await loadProjectsInternal();
       if (projectId === id) await loadConversationsInternal({ refreshOnly: true });
@@ -486,7 +465,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       message.error(error instanceof Error ? error.message : String(error));
       return false;
     }
-  }, [abortActiveDataRequests, bumpGeneration, dispatchSync, loadConversationsInternal, loadProjectsInternal, message]);
+  }, [stateRef, abortActiveDataRequests, bumpGeneration, dispatch, loadConversationsInternal, loadProjectsInternal, message]);
 
   const updateConversation = useCallback(async (id: string, changes: { name?: string; isPinned?: boolean }) => {
     const { userId } = stateRef.current;
@@ -501,7 +480,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       message.error(error instanceof Error ? error.message : String(error));
       return false;
     }
-  }, [loadConversationsInternal, loadRecentsInternal, message]);
+  }, [stateRef, loadConversationsInternal, loadRecentsInternal, message]);
 
   const moveConversationToProject = useCallback(async (id: string, projectId: string) => {
     const snapshot = stateRef.current;
@@ -511,7 +490,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       await apiMoveConversationToProject(id, { userId, projectId });
       const current = stateRef.current;
       if (current.userId !== userId) return true;
-      dispatchSync({ type: "conversationMoved" });
+      dispatch({ type: "conversationMoved" });
       if (current.conversationId === id && !current.projectId) openProjectConversation(projectId, id);
       await Promise.all([
         loadRecentsInternal(),
@@ -523,7 +502,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       message.error(error instanceof Error ? error.message : String(error));
       return false;
     }
-  }, [dispatchSync, loadConversationsInternal, loadRecentsInternal, message, openProjectConversation]);
+  }, [stateRef, dispatch, loadConversationsInternal, loadRecentsInternal, message, openProjectConversation]);
 
   const deleteConversation = useCallback(async (id: string) => {
     const { userId, conversationId } = stateRef.current;
@@ -532,7 +511,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       if (conversationId === id) {
         bumpGeneration();
         writeStorage(conversationStorageKey(userId), "");
-        dispatchSync({ type: "conversationSelected", conversationId: null });
+        dispatch({ type: "conversationSelected", conversationId: null });
       }
       await Promise.all([
         loadConversationsInternal({ refreshOnly: true }),
@@ -543,7 +522,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       message.error(error instanceof Error ? error.message : String(error));
       return false;
     }
-  }, [bumpGeneration, dispatchSync, loadConversationsInternal, loadRecentsInternal, message]);
+  }, [stateRef, bumpGeneration, dispatch, loadConversationsInternal, loadRecentsInternal, message]);
 
   const selectConversation = useCallback(
     (conversationId: string) => {
@@ -565,8 +544,8 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
     const generation = generationRef.current;
     const data = await listConversations({ userId: snapshot.userId, taskOnly: true, limit: 100 }, signal);
     if (signal.aborted || !contextMatches(generation, { userId: snapshot.userId })) return;
-    dispatchSync({ type: "taskConversationsUpdated", items: data.items });
-  }, [contextMatches, dispatchSync]);
+    dispatch({ type: "taskConversationsUpdated", items: data.items });
+  }, [stateRef, contextMatches, dispatch]);
 
   const refreshConversations = useCallback(async () => {
     await loadConversationsInternal({ append: false, refreshOnly: true });
@@ -588,12 +567,12 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
     bumpGeneration();
     writeStorage(projectStorageKey(snapshot.userId), projectId);
     writeStorage(conversationStorageKey(snapshot.userId), "");
-    dispatchSync({ type: "newDraftStarted", projectId });
-    dispatchSync({ type: "runStatus", runStatus: null });
+    dispatch({ type: "newDraftStarted", projectId });
+    dispatch({ type: "runStatus", runStatus: null });
     if (projectId && projectId !== snapshot.projectId) {
       void loadConversationsInternal({ refreshOnly: true });
     }
-  }, [abortActiveDataRequests, bumpGeneration, dispatchSync, loadConversationsInternal]);
+  }, [stateRef, abortActiveDataRequests, bumpGeneration, dispatch, loadConversationsInternal]);
 
   /** 首次发送或普通会话附件上传时才创建持久会话。 */
   const createConversationInternal = useCallback(async () => {
@@ -605,7 +584,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
     const projectId = snapshot.projectId;
     const generation = bumpGeneration();
     const { userId } = snapshot;
-    dispatchSync({ type: "creating", creating: true });
+    dispatch({ type: "creating", creating: true });
     try {
       const conversation = await apiCreateConversation({
         userId,
@@ -616,7 +595,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       }
       writeStorage(conversationStorageKey(userId), conversation.id);
       bumpGeneration();
-      dispatchSync({ type: "conversationCreated", conversation });
+      dispatch({ type: "conversationCreated", conversation });
       return conversation;
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
@@ -629,12 +608,12 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       );
       return null;
     } finally {
-      dispatchSync({ type: "creating", creating: false });
+      dispatch({ type: "creating", creating: false });
     }
-  }, [
+  }, [stateRef,
     bumpGeneration,
     contextMatches,
-    dispatchSync,
+    dispatch,
     message,
   ]);
 
@@ -650,58 +629,57 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       if (creationPromiseRef.current === promise) creationPromiseRef.current = null;
     });
     return promise;
-  }, [createConversationInternal]);
+  }, [stateRef, createConversationInternal]);
 
   const markConversationSubmitted = useCallback((conversationId: string, projectId: string, content: string, localOnly = false) => {
     const title = content.trim().replace(/\s+/g, " ").slice(0, 30) || "附件消息";
-    dispatchSync({ type: "conversationSubmitted", conversation: {
+    dispatch({ type: "conversationSubmitted", conversation: {
       id: conversationId,
       project_id: projectId || null,
       title,
       updated_at: new Date().toISOString(),
       localOnly,
     } });
-  }, [dispatchSync]);
+  }, [dispatch]);
 
   const identifyConversationSubmission = useCallback((localId: string, conversationId: string) => {
-    dispatchSync({ type: "conversationSubmissionIdentified", localId, conversationId });
-  }, [dispatchSync]);
+    dispatch({ type: "conversationSubmissionIdentified", localId, conversationId });
+  }, [dispatch]);
 
   const cancelConversationSubmission = useCallback((conversationId: string) => {
-    dispatchSync({ type: "conversationSubmissionFailed", conversationId });
-  }, [dispatchSync]);
+    dispatch({ type: "conversationSubmissionFailed", conversationId });
+  }, [dispatch]);
 
   const acknowledgeConversationRows = useCallback((conversationIds: string[]) => {
     if (conversationIds.some((id) => stateRef.current.optimisticConversations.some((item) => item.id === id))) {
-      dispatchSync({ type: "conversationListed", conversationIds });
+      dispatch({ type: "conversationListed", conversationIds });
     }
-  }, [dispatchSync]);
+  }, [stateRef, dispatch]);
 
   const markConversationStarted = useCallback((conversationId: string, projectId: string) => {
-    dispatchSync({ type: "conversationStarted", conversationId });
+    dispatch({ type: "conversationStarted", conversationId });
     if (stateRef.current.projectId === projectId) void loadConversationsInternal({ refreshOnly: true });
     else if (!projectId) void loadRecentsInternal();
-  }, [dispatchSync, loadConversationsInternal, loadRecentsInternal]);
+  }, [stateRef, dispatch, loadConversationsInternal, loadRecentsInternal]);
 
   const setBusy = useCallback((busy: boolean) => {
-    dispatchSync({ type: "busy", busy });
-  }, [dispatchSync]);
+    dispatch({ type: "busy", busy });
+  }, [dispatch]);
 
   const setRunStatus = useCallback((runStatus: RunStatus | null) => {
-    dispatchSync({ type: "runStatus", runStatus });
-  }, [dispatchSync]);
+    dispatch({ type: "runStatus", runStatus });
+  }, [dispatch]);
 
   const selectModel = useCallback((modelId: string) => {
     const snapshot = stateRef.current;
     const option = snapshot.modelOptions.find((item) => item.id === modelId);
     if (!option || !option.available) return;
-    writeStorage(modelStorageKey(snapshot.userId), modelId);
-    dispatchSync({
+    dispatch({
       type: "modelsLoaded",
       items: snapshot.modelOptions,
       selectedModelId: modelId,
     });
-  }, [dispatchSync]);
+  }, [stateRef, dispatch]);
 
   const attachStream = useCallback((controller: AbortController | null, conversationId?: string | null) => {
     const key = conversationId ?? stateRef.current.conversationId ?? "";
@@ -714,9 +692,9 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       return;
     }
     streamControllersRef.current.clear();
-  }, []);
+  }, [stateRef]);
 
-  // 启动引导：轮询 /api/status，ready 后串行 users→projects→conversations。
+  // 启动引导：轮询 /api/status，ready 后按当前会话加载项目及会话。
   useEffect(() => {
     let cancelled = false;
     let timer: number | undefined;
@@ -724,7 +702,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
 
     const fail = (err: unknown) => {
       const text = err instanceof Error ? err.message : String(err);
-      dispatchSync({
+      dispatch({
         type: "status",
         status: {
           status: "error",
@@ -741,17 +719,6 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
 
     const bootstrap = async () => {
       try {
-        const usersData = await listDevUsers();
-        if (cancelled) return;
-        const users = usersData.items;
-        const savedUserId = stateRef.current.userId;
-        const userId = savedUserId;
-        if (!users.some((user) => user.user_id === userId)) {
-          window.dispatchEvent(new Event("melonclaw-auth-expired"));
-          return;
-        }
-        dispatchSync({ type: "bootstrapUsers", users, userId });
-
         await Promise.all([
           loadModelsInternal(),
           loadProjectsInternal(),
@@ -767,7 +734,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
           loadRecentsInternal(),
         ]);
         if (cancelled) return;
-        dispatchSync({ type: "bootstrapped" });
+        dispatch({ type: "bootstrapped" });
       } catch (error) {
         if (!cancelled) fail(error);
       }
@@ -777,7 +744,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       try {
         const status = await getStatus();
         if (cancelled) return;
-        dispatchSync({ type: "status", status });
+        dispatch({ type: "status", status });
         if (status.status === "ready") {
           await bootstrap();
           return;
@@ -804,9 +771,9 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const value = useMemo<SessionContextValue>(
+  const value = useMemo<Context>(
     () => ({
-      ...state,
+      store,
       getCurrentContext,
       changeUser,
       openProject,
@@ -826,7 +793,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       refreshTaskConversations,
       refreshSkills: loadSkillsInternal,
       refreshModels: loadModelsInternal,
-      refreshUsers: refreshUsersInternal,
+      account, users, refreshUsers, smsLogin,
       selectModel,
       startNewConversation,
       ensureConversation,
@@ -842,7 +809,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       markConversationIdle,
     }),
     [
-      state,
+      store,
       getCurrentContext,
       changeUser,
       openProject,
@@ -862,7 +829,7 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
       refreshTaskConversations,
       loadSkillsInternal,
       loadModelsInternal,
-      refreshUsersInternal,
+      account, users, refreshUsers, smsLogin,
       selectModel,
       startNewConversation,
       ensureConversation,
@@ -882,10 +849,10 @@ export function SessionProvider({ children, initialUserId = "" }: { children: Re
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 
-export function useSession(): SessionContextValue {
+export function useSession<S extends Scope = "all">(scope?: S): Commands & Slice<S> {
   const context = useContext(SessionContext);
-  if (!context) {
-    throw new Error("useSession 必须在 SessionProvider 内使用。");
-  }
-  return context;
+  if (!context) throw new Error("useSession 必须在 SessionProvider 内使用。");
+  const { store } = context;
+  const snapshot = useSyncExternalStore(store.subscribe, () => store.snapshot(scope ?? "all" as S));
+  return useMemo(() => ({ ...context, ...snapshot }), [context, snapshot]);
 }

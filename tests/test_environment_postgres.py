@@ -7,12 +7,13 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from resource_turn import resource_turn
 from sqlalchemy import event, insert, select, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from melonclaw.core.auth_token import issue_token
 from melonclaw.core.config import load_settings
-from melonclaw.database.connection import normalize_async_database_url
+from melonclaw.core.database_url import normalize_async_database_url
 from melonclaw.database.schema import (
     environment_operations,
     environment_variables,
@@ -208,7 +209,7 @@ def test_environment_resources_approval_and_authentication():
                         request_id=context.request_id,
                     )
                     assert "chat-fixture" not in clean
-                    await provider.stage(draft, user, context.conversation_id, context.request_id)
+                    await resource_turn(storage, context, clean, environment=await provider.prepare_input(draft, user))
                     prepared = await provider.prepare(context, draft["id"])
                     assert prepared["status"] == "prepared"
                     return draft, prepared["change"]

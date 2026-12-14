@@ -10,6 +10,8 @@ from urllib.parse import urlsplit
 from fastapi import HTTPException, Request
 
 from melonclaw.api.dependencies import get_chat_service
+from melonclaw.core.tenants import is_system_admin
+from melonclaw.repository.accounts import account_identity
 from melonclaw.services.accounts import AccountService
 
 PUBLIC_PATHS = {
@@ -77,17 +79,18 @@ async def require_session(request: Request):
         await authenticate(request, accounts(request))
         yield
     else:
-        async with account_session(request):
+        await authenticate(request, accounts(request), require_enabled_tenant=True)
+        with account_identity(request.state.user):
             yield
 
 
 @asynccontextmanager
 async def account_session(request: Request, *, check_body: bool = True):
-    """身份与业务归属校验共用锁，不把外部 I/O 放在这个作用域内。"""
+    """语音路由的短身份与归属查询，共用同一连接。"""
     service = accounts(request)
-    async with service.storage.account_guard():
-        await authenticate(request, service, check_body=check_body, require_enabled_tenant=True)
-        yield
+    async with service.storage.account_guard() as conn:
+        await authenticate(request, service, check_body=check_body, require_enabled_tenant=True, connection=conn)
+        yield conn
 
 
 def assert_request_user(provided: Iterable[object], user_id: str) -> None:
@@ -95,8 +98,8 @@ def assert_request_user(provided: Iterable[object], user_id: str) -> None:
         raise HTTPException(409, "当前用户已变化，请刷新页面。")
 
 
-async def authenticate(request, service, *, check_body: bool = True, require_enabled_tenant: bool = False):
-    context = await service.session(bearer_token(request))
+async def authenticate(request, service, *, check_body: bool = True, require_enabled_tenant: bool = False, connection=None):
+    context = await service.session(bearer_token(request), connection=connection)
     if context is None:
         raise HTTPException(401, "请先登录。")
     if require_enabled_tenant and not context.tenant_enabled:
@@ -106,7 +109,7 @@ async def authenticate(request, service, *, check_body: bool = True, require_ena
     if expected is not None and expected != context.user_id:
         raise HTTPException(409, "当前用户已变化，请刷新页面。")
     if request.url.path.startswith("/api/admin/"):
-        if context.user_id != "admin" or context.tenant_id != "system":
+        if not is_system_admin(context.user_id, context.tenant_id):
             raise HTTPException(403, "只有 admin 可以管理用户和租户。")
         return
     if request.url.path.startswith("/api/auth/"):

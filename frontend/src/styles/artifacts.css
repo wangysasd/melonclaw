@@ -73,7 +73,7 @@
 .artifact-markdown { padding: 16px; }
 .artifact-image { display: flex; justify-content: center; align-items: flex-start; padding: 16px; }
 .artifact-image img { max-width: 100%; height: auto; }
-.artifact-preview-state { padding: 24px; color: var(--muted); font-size: 14px; }
+.artifact-preview-state { padding: 24px; color: var(--muted); font-size: var(--text-base); }
 .artifact-update { padding: 8px 12px; background: var(--brand-soft); display: flex; gap: 8px; align-items: center; }
 .artifact-error { color: var(--status-error); padding: 8px 12px; margin: 0; overflow-wrap: anywhere; }
 .artifact-expanded .artifact-resizer { display: none; }
@@ -96,7 +96,7 @@
 .workspace-file-browser { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .file-browser-toolbar { display: flex; align-items: center; gap: 8px; padding: 8px 12px; }
 .file-browser-toolbar > .icon-button { flex: 0 0 auto; min-width: 32px; min-height: 32px; }
-.file-scope-segmented { flex: 0 0 auto; max-width: 100%; margin-left: auto; font-size: 14px; }
+.file-scope-segmented { flex: 0 0 auto; max-width: 100%; margin-left: auto; font-size: var(--text-base); }
 .file-scope-segmented.ant-segmented {
   padding: var(--space-1);
   background: var(--glass-blue);

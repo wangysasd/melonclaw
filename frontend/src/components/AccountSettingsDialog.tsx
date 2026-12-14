@@ -1,3 +1,4 @@
+import { copyText } from "../lib/clipboard";
 import { App, Button, Form, Input, Modal, Tabs, Tooltip } from "antd";
 import { useEffect, useState } from "react";
 import { updateProfile } from "../api/auth";
@@ -244,9 +245,9 @@ export function AccountSettingsDialog({
   const statusMeta = resolveStatusMeta(accountStatus);
 
   async function copyValue(value: string, label: string) {
-    if (!value || !navigator.clipboard?.writeText) return;
+    if (!value) return;
     try {
-      await navigator.clipboard.writeText(value);
+      await copyText(value);
       message.success(`已复制${label}`);
     } catch {
       message.error(`复制${label}失败`);

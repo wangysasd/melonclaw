@@ -4,9 +4,9 @@ import { bindPhone, sendBindChallenge } from "../api/auth";
 import { clearBindDraft, readBindDraft, remainingSeconds, writeBindDraft } from "../lib/loginDraft";
 import { SmsPurposeNote } from "./SmsPurposeNote";
 
-export function BindPhoneDialog({ onClose, onBound }: { onClose: () => void; onBound: (tail: string) => void }) {
+export function BindPhoneDialog({ userId, onClose, onBound }: { userId: string; onClose: () => void; onBound: (tail: string) => void }) {
   const [form] = Form.useForm<{ password: string; phone_number: string; verify_code: string }>();
-  const [draft] = useState(readBindDraft);
+  const [draft] = useState(() => readBindDraft(userId));
   const [saving, setSaving] = useState(false);
   const [challengeId, setChallengeId] = useState(draft?.challengeId ?? "");
   const [wait, setWait] = useState(remainingSeconds(draft?.waitUntil ?? 0));
@@ -14,9 +14,7 @@ export function BindPhoneDialog({ onClose, onBound }: { onClose: () => void; onB
   useEffect(() => {
     if (!draft) return;
     form.setFieldsValue({
-      password: draft.password,
       phone_number: draft.phone_number,
-      verify_code: draft.verify_code,
     });
   }, [draft, form]);
   useEffect(() => {
@@ -38,9 +36,8 @@ export function BindPhoneDialog({ onClose, onBound }: { onClose: () => void; onB
   function rememberDraft() {
     const values = form.getFieldsValue();
     writeBindDraft({
-      password: String(values.password ?? ""),
+      user_id: userId,
       phone_number: String(values.phone_number ?? ""),
-      verify_code: String(values.verify_code ?? ""),
       challengeId,
       waitUntil: wait > 0 ? Date.now() + wait * 1000 : 0,
     });

@@ -558,7 +558,7 @@ def test_prepare_uses_saved_answer_only():
         "role": "assistant",
         "status": "completed",
         "content": " 正文 ",
-        "assistant_steps": [{"content": "不要朗读步骤"}],
+        "execution_snapshot": {"steps": [{"content": "不要朗读步骤"}]},
     }
     assert speech.prepare_speech_text(message, "stella") == " 正文 "
     with pytest.raises(SpeechError, match="没有可朗读的文本") as blank:
@@ -769,13 +769,13 @@ def _storage(message=None, error=None):
         finally:
             storage.guards -= 1
 
-    async def active_user(user_id):
+    async def active_user(user_id, *, connection=None):
         assert storage.guards == 1
         if user_id == "alice":
             return SimpleNamespace(user_id="alice", tenant_enabled=True)
         return None
 
-    async def get_visible_message(conversation_id, user_id, message_id):
+    async def get_visible_message(conversation_id, user_id, message_id, *, connection=None):
         assert storage.guards == 1
         storage.seen["lookup"] = (str(conversation_id), user_id, str(message_id))
         if error is not None:
@@ -806,7 +806,7 @@ def _answer():
         "role": "assistant",
         "status": "failed",
         "content": "正文",
-        "assistant_steps": [{"content": "不要合成步骤"}],
+        "execution_snapshot": {"steps": [{"content": "不要合成步骤"}]},
     }
 
 

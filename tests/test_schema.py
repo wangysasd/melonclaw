@@ -34,7 +34,8 @@ def test_user_has_one_required_tenant():
 
 
 def test_assistant_steps_are_embedded_in_chat_messages():
-    assert "assistant_steps" in chat_messages.c
+    assert "execution_snapshot" in chat_messages.c
+    assert "assistant_steps" not in chat_messages.c
     assert "ui_specs" in chat_messages.c
     assert "execution_duration_ms" in chat_messages.c
 
@@ -204,6 +205,10 @@ def test_personal_default_index_is_scoped_to_creator():
     indexes = {index.name: index for index in model_configs.indexes}
     personal = indexes["ux_model_configs_user_default"]
     assert personal.unique
-    assert [column.name for column in personal.columns] == ["created_by", "purpose"]
+    assert [column.name for column in personal.columns] == ["created_by"]
+    assert "purpose" not in model_configs.c
+    assert not model_configs.c.context_window.nullable
+    shared = indexes["ux_model_configs_is_default"]
+    assert shared.unique and [column.name for column in shared.columns] == ["is_default"]
     assert "scope = 'user'" in str(personal.dialect_options["postgresql"]["where"])
     assert "scope = 'global'" in str(indexes["ux_model_configs_is_default"].dialect_options["postgresql"]["where"])
