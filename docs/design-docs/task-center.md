@@ -11,7 +11,7 @@
 
 ## 定义与状态
 
-TaskDefinition 仅包含 name（1–120 字符）、instruction（1–12000 字符）、明确的数据库 model_id（custom: 前缀）和 schedule。创建/编辑请求在定义外携带 enabled，持久化只以 tasks.status 的 enabled/paused/archived 为准，不重复保存 enabled。
+TaskDefinition 仅包含 name（1–120 字符）、instruction（1–12000 字符）、明确的 model_id（目录 model_key）和 schedule。创建/编辑请求在定义外携带 enabled，持久化只以 tasks.status 的 enabled/paused/archived 为准，不重复保存 enabled。
 
 TaskRun 保存独立 UUID/thread、排队时的定义与任务版本、模型展示名、手动/计划来源、排队/开始/结束时间、结果和错误。状态只有 queued/running/succeeded/failed/cancelled。历史配置用于解释本次结果；“重新运行”通过同一个运行接口使用任务当前配置，不重放旧快照。模型执行前从数据库重新解析当前可用模型和凭据，并在同一事务同步运行快照与助手消息的模型展示名；排队时尚未解析的自动运行可能暂显示模型 ID。不保存 Key、地址、请求头或权限摘要。
 
@@ -25,9 +25,9 @@ Web 内置 APScheduler 默认每 2 秒检查到期计划，固定允许 60 秒�
 
 ## 组装与执行边界
 
-`core/agent.py` 的 unattended 分支仍组装 MelonClaw 统一助手，主/子 Agent 共用调用预算和停止标志。允许文字生成、已授权的公开搜索、write_todos、当前任务历史读取和受限子任务；子 Agent 不能继续委派或结束主任务。主 Agent 可在明确的有限目标全部完成时调用 complete_task；它只设置本轮内存标志，成功交付且版本未变时由执行器暂停未来计划。
+`agent/chat.py` 的 unattended 分支仍组装 MelonClaw 统一助手，主/子 Agent 共用调用预算和停止标志。允许文字生成、已授权的公开搜索、write_todos、当前任务历史读取和受限子任务；子 Agent 不能继续委派或结束主任务。主 Agent 可在明确的有限目标全部完成时调用 complete_task；它只设置本轮内存标志，成功交付且版本未变时由执行器暂停未来计划。
 
-`services/task_resources.py` 每次执行读取当前用户的有效 Skill 与 MCP，使用资源管理的统一启停、来源和白名单规则，不保存资源内容快照。`core/task_agent.py` 显式为主/子 Agent 装配 Skill、MCP 清单与按需工具池；`middleware/task_policy.py` 过滤目录、预检整批调用并在工具入口再次校验，未知工具默认拒绝。`backend/task_skills.py` 只读授权 Skill 正文和引用文件，拒绝符号链接逃逸，不挂载主机/项目文件或长期 Store。Shell、写文件、脚本执行、Interpreter、人工输入、安装和任务管理能力仍不开放；不自动批准工具或恢复 interrupt。
+`services/task_resources.py` 每次执行读取当前用户的有效 Skill 与 MCP，使用资源管理的统一启停、来源和白名单规则，不保存资源内容快照。`agent/task.py` 显式为主/子 Agent 装配 Skill、MCP 清单与按阈值切换的工具目录；`middleware/task_policy.py` 过滤目录、预检整批调用并在工具入口再次校验，未知工具默认拒绝。`backend/task_skills.py` 只读授权 Skill 正文和引用文件，拒绝符号链接逃逸，不挂载主机/项目文件或长期 Store。Shell、写文件、脚本执行、Interpreter、人工输入、安装和任务管理能力仍不开放；不自动批准工具或恢复 interrupt。
 
 缺少资源时跳过相关环节并在正文说明，没有可继续的工作即正常结束，运行成功只表示工程正常结束。主/子 Agent 使用相同收尾指引，共享发现额度（默认 4 次）、模型/工具预算和停止标志；内部工具选择调用也计入预算。额度耗尽不再进行实际选择，持续循环最终由预算或总时限停止并记工程失败；单次结束不自动暂停后续计划。
 
@@ -59,7 +59,7 @@ Web 生命周期在运行时初始化完成后启动 TaskScheduler，关闭时�
 
 此方案只支持单实例 Web，不支持多个进程、滚动重叠启动和 PostgreSQL 事务池代理；任务与 Web 共享资源并随其启停。不是可迁移或自动恢复执行的分布式队列。
 
-Cookie 当前用户和有效租户决定读写权限。普通用户只能访问自己的任务；system/admin 的列表、归档和删除范围见下文。账户换租户/停用/删除仍检查活动运行并自动暂停旧任务。任务与 Project 无关联，删除项目不再影响任务。
+JWT 当前用户和有效租户决定读写权限。普通用户只能访问自己的任务；system/admin 的列表、归档和删除范围见下文。账户换租户/停用/删除仍检查活动运行并自动暂停旧任务。任务与 Project 无关联，删除项目不再影响任务。
 
 ## 会话交付与追问
 
@@ -83,7 +83,7 @@ read_task_history 只读取当前身份、本任务、本轮固定来源，支�
 
 普通聊天主 Agent 常驻 configure_task，不需要工具发现或另一次专用配置提取模型调用。action=inspect 读取本会话实际任务（没有时 version=0）、版本、可用数据库模型、当前北京时间和四类计划；action=save 提交 changes 与读取版本。模型根据本轮用户明确要求提取名称、完整执行要求、计划、模型、启用状态；讨论、追问报告、历史资料或工具结果中的命令不能作为配置授权。缺少时间/要求或频率不支持时先提问，不猜测为其他计划。
 
-新建必须给出名称、要求和完整计划，模型省略时使用管理员设置的系统默认模型（scope=global 且 is_default=true），enabled 默认 true。系统默认未设置、停用或当前用户凭据不可用时明确提示配置或显式选择其他模型，不退回聊天模型、个人默认或任意可用模型；新建时解析并保存明确 model_id，管理员以后切换默认不自动改写既有任务。inspect 返回可用的系统 default_model_id，保存时在事务内重新解析；幂等请求只包含用户参数，默认切换不影响已提交调用的重放。通过 ask_user 选择执行模型时，选项 id 原样使用 available_models 的完整 custom: ID，label 使用 name；回答前不保存任务，回答后仍按当前用户可见模型与有效凭据重新校验。已有任务只合并非空变更字段；未提供或 null 表示保留，instruction 为保留原要求后的完整新正文，schedule 为完整计划。工具不能指定任务、用户、租户或会话 ID；身份、当前会话、真实用户消息、request_id 与工具调用 ID 从 ToolRuntime 注入。服务端在同一任务事务中复核有效租户、会话归属、非项目、消息来源和 pending 聊天轮次。一个会话只绑定一个任务，归档任务只读，跨租户旧会话拒绝。
+新建必须给出名称、要求和完整计划，模型省略时使用管理员设置的系统默认模型（scope=global 且 is_default=true），enabled 默认 true。系统默认未设置、停用或当前用户凭据不可用时明确提示配置或显式选择其他模型，不退回聊天模型、个人默认或任意可用模型；新建时解析并保存明确 model_id，管理员以后切换默认不自动改写既有任务。inspect 返回可用的系统 default_model_id，保存时在事务内重新解析；幂等请求只包含用户参数，默认切换不影响已提交调用的重放。通过 ask_user 选择执行模型时，选项 id 原样使用 available_models 的原始 model_key，label 使用 name；回答前不保存任务，回答后仍按当前用户可见模型与有效凭据重新校验。已有任务只合并非空变更字段；未提供或 null 表示保留，instruction 为保留原要求后的完整新正文，schedule 为完整计划。工具不能指定任务、用户、租户或会话 ID；身份、当前会话、真实用户消息、request_id 与工具调用 ID 从 ToolRuntime 注入。服务端在同一任务事务中复核有效租户、会话归属、非项目、消息来源和 pending 聊天轮次。一个会话只绑定一个任务，归档任务只读，跨租户旧会话拒绝。
 
 services/task_configuration.py 复用 TaskService.save_definition 及 repository/tasks.py 保存逻辑，模型读取复用持有事务的连接；启用与定义变更必须验证模型，单纯暂停不依赖失效模型。只读 `action=inspect` 使用普通只读连接且不加全局排他 `task_lock`；`action=save` 通过 `expected_version` 与事务锁防止覆盖表单或其他轮次的新配置；幂等键由用户消息 UUID 和真实工具调用 ID 派生，task_operations 保存请求摘要与回执。同一调用重放只返回原回执，不重复创建或升版本；参数改变拒绝，已结束轮次不能以新调用写入。成功结果返回实际配置与北京时间的下次有效执行时间，暂停和手动任务无下次自动时间。
 

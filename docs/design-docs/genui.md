@@ -2,7 +2,7 @@
 
 **目的**：定义聊天内生成式 UI（GenUI）的端到端架构与安全契约。在浏览器按需动态渲染受控界面，覆盖静态数据可视化、声明式多维筛选看板，以及支持显式提交发起追问对话的交互式表单。
 
-基线依赖为 FastAPI、LangGraph、Deep Agents、Vite 5.4、React 18（`^18.3.1`）、Ant Design 6（`antd@^6.6.3`）、`@json-render/{core,directives,react}@0.24.0` 与 `zod@4.6.7`。既有背景与实施历史见[验收记录](../exec-plans/completed/2026-12-10-genui.md)、[收尾验收](../exec-plans/completed/2026-12-12-genui-final.md)、[架构](../ARCHITECTURE.md)、[按需工具池](on-demand-tool-pool.md)、[助手消息流](assistant-message-stream.md)、[执行准备与重放](execution-stream-performance.md)与[用户交互与审批](user-input-hitl.md)。
+基线依赖为 FastAPI、LangGraph、Deep Agents、Vite 5.4、React 18（`^18.3.1`）、Ant Design 6（`antd@^6.6.3`）、`@json-render/{core,directives,react}@0.24.0` 与 `zod@4.6.7`。既有背景与实施历史见[验收记录](../exec-plans/completed/2026-12-10-genui.md)、[收尾验收](../exec-plans/completed/2026-12-12-genui-final.md)、[架构](../ARCHITECTURE.md)、[按需工具池](on-demand-tool-pool.md)、[助手消息流](execution-projection.md)、[执行准备与重放](environment-and-preparation.md)与[用户交互与审批](user-input-hitl.md)。
 
 ---
 
@@ -10,10 +10,10 @@
 
 ### 1.1 架构与职责边界
 
-1. **单一工具入口，自动派生交互模式**：仅向普通聊天主 Agent 按需开放单一工具 `render_ui`（注册于按需工具池，`description_key="genui"`）。工具顶层参数为 `title`、`root`、`elements`，可选 `state`、`submit`；`core/genui_catalog.py` 根据是否声明顶层 `submit` 或包含交互控件自动派生 `mode`（`"display"` 或 `"interactive"`）。
+1. **单一工具入口，自动派生交互模式**：仅向普通聊天主 Agent 开放单一工具 `render_ui`（注册于按需工具池，`description_key="genui"`）。工具顶层参数为 `title`、`root`、`elements`，可选 `state`、`submit`；`core/genui_catalog.py` 根据是否声明顶层 `submit` 或包含交互控件自动派生 `mode`（`"display"` 或 `"interactive"`）。
 2. **闭集组件白名单与 Ant Design 6 原生实现**：仅开放 21 个可控组件，前后端共享同一份能力清单；前端使用 Ant Design 6 与 MelonClaw 设计 token（`14px` 正文、一致圆角与间距）直接实现全部 21 个组件，不引入 Tailwind、Radix 或 `@json-render/shadcn`。
 3. **声明式通用 `dataset` 与安全通用 `submit`**：用声明式 `dataset` 统一驱动 `Chart`（`records`、`filters`、`group_by`、`group_order?`、`metrics`）和 `DataTable`（`records`、`filters`、`column_fields`）的浏览器端本地筛选与聚合；显式回传使用按钮 `on.press = {"action": "submit_action"}` 与顶层 `submit`（`action_id`、`button_id`、`fields`、可选 `label`），`action_id` 仅允许 `^[a-z][a-z0-9_]{0,31}$`（不能为 `submit_action` 或敏感字段名），拒绝敏感控件/路径名及 `repeat` 作用域内提交。
-4. **独立持久化与专用流事件**：`chat_messages.ui_specs`（`JSONB NOT NULL DEFAULT '[]'::jsonb`，首次空库经 `uv run melonclaw-db-init` 创建，已有部署停服后经 `uv run melonclaw-db-update` 应用 `20261211_chat_message_ui_specs`）专责保存卡片配置与初始状态，与执行过程轨迹 `assistant_steps` 彻底解耦。流式传输使用独立的 `assistant_ui_spec` SSE 帧。
+4. **独立持久化与专用流事件**：`chat_messages.ui_specs`（`JSONB NOT NULL DEFAULT '[]'::jsonb`，首次空库经 `uv run melonclaw-db-init` 创建，已有部署停服后经 `uv run melonclaw-db-update` 应用 `20261211_chat_message_ui_specs`）专责保存卡片配置与初始状态，与执行过程轨迹 `execution_snapshot.steps` 彻底解耦。流式传输使用独立的 `assistant_ui_spec` SSE 帧。
 5. **与 HITL、PTC 和文件交付隔离**：`render_ui` 免逐次审批、不触发 `interrupt()`、不进入 PTC、不替代 `ask_user` 或 `core/hitl.py`；子 Agent 与后台定时任务默认排除。
 
 ### 1.2 工程与安全指标
@@ -33,7 +33,7 @@
 | `core/` | `genui_catalog.py`、`genui_components.py`、`genui_directives.py`、`genui_budget.py`、`genui_guard.py`、`genui_text.py` | 21 组件白名单、`dataset` 与 `submit` 验证、深度/节点/指令/JSON 预算校验、表达式求值与替身校验、`ui_id` 确定性生成、Checkpoint 前安全清理、报告/标题文本提取 |
 | `tool/` | `genui.py`、`tools.py` | 实现单一 `render_ui`（`content_and_artifact`），校验、预算控制与结果索引返回 |
 | `middleware/` | `genui_budget.py`、`invalid_tool_call_recovery.py` | 主 Agent 单轮 `render_ui` 预算管理与按需前置清洗 |
-| `output/` | `ui_specs.py`、`assistant_steps.py`、`events.py` | 从工具执行提取卡片与 `assistant_ui_spec` 事件；独立维持 `assistant_steps` 文本预算；`events_from_snapshot(id, steps, ui_specs)` 按权威卡片顺序回放 |
+| `output/` | `ui_specs.py`、`assistant_steps.py`、`events.py` | 从工具执行提取卡片与 `assistant_ui_spec` 事件；独立维持 `execution_snapshot.steps` 文本预算；重放直接携带已提交的 ui_specs 数组 |
 | `services/` | `genui_actions.py`、`result_index.py`、`execution.py`、`execution_finalize.py`、`chat.py`、`tracing.py` | `ui_action` 校验（带 `action_id`/`label`/`payload`）与新一轮对话构建；索引 `Chart.sources[].ref` 与 `Link.href`；持久化与 Langfuse 隐私脱敏 |
 | `repository/` | `conversations.py`、`attachments.py`、`mappers.py`、`reports.py` | 读写 `chat_messages.ui_specs`；生成无重复标题的纯文本导出 |
 | `frontend/` | `src/genui/{types,dataset,registry,GenUIBlock,anchors,genui.css}`、`src/components/{ChatView,ResultChartCanvas}.tsx`、`src/state/chatStream.ts`、`src/hooks/useChatStream.ts` | AntD 6 21 组件实现、`dataset` 本地计算、单实例 ECharts 更新、统一流式/完成渲染树、Store 跨锚点保持、历史与提交状态解耦 |
@@ -46,7 +46,7 @@
 
 ### 3.1 `render_ui` 工具与 21 组件闭集
 
-主 Agent 通过按需工具池发现并调用 `render_ui(title, root, elements, state?, submit?)`：
+主 Agent 从当前工具中直接调用，或在大目录中先发现再调用 `render_ui(title, root, elements, state?, submit?)`：
 - **21 个允许组件**：
   - 布局（5）：`Card`、`Stack`、`Grid`、`Separator`、`Tabs`
   - 展示（7）：`Heading`、`Text`、`Badge`、`Alert`、`Chart`、`DataTable`、`Diff`
@@ -79,12 +79,12 @@
 ### 4.1 数据库持久化与升级
 
 - `chat_messages` 表新增 `ui_specs` 列（`JSONB NOT NULL DEFAULT '[]'::jsonb`），空库由 `melonclaw-db-init` 随 `schema.py` 创建，已有数据库由 `20261211_chat_message_ui_specs`（`ALTER TABLE chat_messages ADD COLUMN IF NOT EXISTS ui_specs JSONB NOT NULL DEFAULT '[]'::jsonb`）在停服后执行 `uv run melonclaw-db-update` 原子升级。
-- **零混合结构**：`assistant_steps` 仅记录文本/思考/工具调用状态，不再内嵌完整 `ui_spec`；`enforce_assistant_steps_text_budget` 专注维持 `512 KiB` 执行轨迹文本预算，并在极端裁剪时至少保留一条 `SOURCE_TOOLS` 知识库引用记录。
+- **零混合结构**：`execution_snapshot.steps` 仅记录文本/思考/工具调用状态，不再内嵌完整 `ui_spec`；`enforce_assistant_steps_text_budget` 专注维持 `512 KiB` 执行轨迹文本预算，并在极端裁剪时至少保留一条 `SOURCE_TOOLS` 知识库引用记录。
 
 ### 4.2 流式事件与回放一致性
 
 - `output/ui_specs.py` 提取 `ToolMessage` 中已校验的卡片并通过独立的 `assistant_ui_spec` 事件下发给前端，`execution.py` 收集 `ui_specs` 并在完成事务随 `chat_messages.ui_specs` 与 `completed` 快照一并提交。
-- `output/events.py` 的 `events_from_snapshot(id, steps, ui_specs)` 在重放步骤后按已保存 `ui_specs` 数组的权威顺序发射 `assistant_ui_spec`，保证并行工具乱序完成时流式、重放、历史加载顺序完全一致。
+- 幂等重放由 `services/execution_finalize.py` 的 replay_event 回送保存的 ui_specs 数组，保留并行工具乱序完成时的权威卡片顺序。
 
 ### 4.3 `ui_action` 服务端校验与幂等重放
 
@@ -131,7 +131,7 @@
 
 ### 7.1 一期从工具调用到历史重放
 
-1. **按需发现**：首次简单问答工具列表不含 `render_ui`；请求展示图表、表格或 Diff 后，主 Agent 通过 `find_tools` 加载 `render_ui` 并生成合法配置。
+1. **按需发现**：小目录直接展示 `render_ui`，大目录首次简单问答工具列表不含该工具；请求展示图表、表格或 Diff 后，大目录下主 Agent 可通过 `find_tools` 加载 `render_ui` 并生成合法配置。
 2. **校验与流式展现**：`validate_ui_spec` 校验全部 21 种组件、深度、节点数与链接安全性，通过 `assistant_ui_spec` 下发并渲染；无锚点展示卡位于正文上方，折叠明细表支持 TSV 复制与 CSV 导出。
 3. **落库与历史重载**：完成回复把卡片快照独立写入 `chat_messages.ui_specs`；刷新页面或切换会话后从同一字段恢复，`Diff`、`Chart` 与 `{{ui:<ui_id>}}` 锚点位置、标题无重复。
 

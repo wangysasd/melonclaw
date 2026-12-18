@@ -60,17 +60,6 @@ users = Table(
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=text("now()")),
 )
 
-auth_sessions = Table(
-    "auth_sessions",
-    metadata,
-    Column("token_hash", String(64), primary_key=True),
-    Column("user_id", String(64), ForeignKey("users.user_id", ondelete="RESTRICT"), nullable=False),
-    # 仅用于密码重置撤销，不赋予原登录者的权限。
-    Column("login_user_id", String(64), ForeignKey("users.user_id", ondelete="RESTRICT"), nullable=False),
-    Column("created_at", DateTime(timezone=True), nullable=False),
-    Column("expires_at", DateTime(timezone=True), nullable=False),
-)
-
 user_phones = Table(
     "user_phones",
     metadata,
@@ -207,7 +196,7 @@ chat_messages = Table(
     Column("role", String(16), nullable=False),
     Column("content", Text, nullable=False, server_default=""),
     Column("status", String(16), nullable=False),
-    Column("assistant_steps", JSONB, nullable=False, server_default="[]"),
+    Column("execution_snapshot", JSONB, nullable=False, server_default="{}"),
     Column("ui_specs", JSONB, nullable=False, server_default="[]"),
     Column("execution_duration_ms", BigInteger, nullable=True),
     Column("display_metadata", JSONB, nullable=False, server_default="{}"),
@@ -299,6 +288,19 @@ user_interactions = Table(
         unique=True,
         postgresql_where=text("status = 'waiting'"),
     ),
+)
+
+conversation_pending_interactions = Table(
+    "conversation_pending_interactions",
+    metadata,
+    Column("conversation_id", PGUUID(as_uuid=True), ForeignKey("chat_conversations.id", ondelete="CASCADE"), primary_key=True),
+    Column("assistant_message_id", PGUUID(as_uuid=True), ForeignKey("chat_messages.id", ondelete="CASCADE"), nullable=False),
+    Column("request_id", String(36), nullable=False),
+    Column("phase", String(16), nullable=False),
+    Column("kind", String(16), nullable=True),
+    Column("payload", JSONB, nullable=True),
+    CheckConstraint("phase IN ('waiting', 'resuming', 'reconcile')", name="ck_pending_phase"),
+    CheckConstraint("kind IN ('approval', 'question')", name="ck_pending_kind"),
 )
 
 chat_attachments = Table(
@@ -535,6 +537,7 @@ mcp_install_drafts = Table(
     Column("id", PGUUID(as_uuid=True), primary_key=True),
     Column("user_id", String(64), ForeignKey("users.user_id", ondelete="CASCADE"), nullable=False),
     Column("conversation_id", PGUUID(as_uuid=True), ForeignKey("chat_conversations.id", ondelete="CASCADE"), nullable=False),
+    Column("binding", JSONB, nullable=False),
     Column("payload", JSONB, nullable=False),
     Column("installation", JSONB(none_as_null=True)),
     Column("installed_id", PGUUID(as_uuid=True)),
@@ -588,7 +591,7 @@ model_configs = Table(
     "model_configs",
     metadata,
     Column("id", PGUUID(as_uuid=True), primary_key=True),
-    # 全局与个人模型统一通过 custom:<model_key> 作为对外模型 ID。
+    # 全局与个人模型统一通过 model_key 作为对外模型 ID。
     Column("model_key", String(64), nullable=False, unique=True),
     # 归属的模型供应商；供应商下还有模型时删除被 RESTRICT 拒绝。
     Column(
@@ -598,17 +601,14 @@ model_configs = Table(
         nullable=False,
     ),
     Column("scope", String(16), nullable=False),
-    Column("purpose", String(24), nullable=False, server_default="chat"),
-    CheckConstraint("purpose IN ('chat','embedding','document_parser') AND (purpose = 'chat' OR scope = 'global')", name="ck_model_configs_purpose"),
     Column("source_type", String(16), nullable=False),
     Column("display_name", String(120), nullable=False),
     Column("model_name", String(160), nullable=False),
     Column("enabled", Boolean, nullable=False, server_default="true"),
     # 默认模型：全局至多一个，每个用户的个人模型至多一个。
     Column("is_default", Boolean, nullable=False, server_default="false"),
-    Column("context_window", Integer, nullable=True),
-    CheckConstraint("(purpose IN ('chat') AND context_window IS NOT NULL AND context_window > 0) OR (purpose IN ('embedding','document_parser') AND context_window IS NULL)", name="ck_model_configs_context_window"),
-    CheckConstraint("purpose <> 'embedding' OR length(btrim(model_name)) > 0", name="ck_model_configs_embedding"),
+    Column("context_window", Integer, nullable=False),
+    CheckConstraint("context_window > 0", name="ck_model_configs_context_window"),
     # 模型接受的输入形态（["text"] / ["text", "image"]），目录与运行时共用。
     Column("input_modalities", JSONB, nullable=False, server_default='["text"]'),
     Column(
@@ -634,13 +634,13 @@ model_configs = Table(
     # 全局默认唯一，个人默认按创建者唯一。
     Index(
         "ux_model_configs_is_default",
-        "purpose",
+        "is_default",
         unique=True,
         postgresql_where=text("is_default IS TRUE AND scope = 'global'"),
     ),
     Index(
         "ux_model_configs_user_default",
-        "created_by", "purpose",
+        "created_by",
         unique=True,
         postgresql_where=text("is_default IS TRUE AND scope = 'user'"),
     ),
@@ -806,6 +806,7 @@ environment_operations = Table(
     ForeignKeyConstraint(["conversation_id", "user_id"],
                          ["chat_conversations.id", "chat_conversations.user_id"]),
     Column("request_id", String(80), nullable=False),
+    Column("binding", JSONB(none_as_null=True)),
     Column("payload", JSONB),
     Column("manifest", JSONB),
     Column("response", JSONB),

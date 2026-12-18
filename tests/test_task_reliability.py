@@ -13,7 +13,7 @@ from sqlalchemy import func, inspect, select, text, update
 from test_task_agent import Model, settings_for
 from test_task_postgres import claim, database_fixture, definition, enqueue, install_model
 
-from melonclaw.core import task_agent
+from melonclaw.agent import task as task_agent
 from melonclaw.core.task_errors import TaskError
 from melonclaw.core.task_policy import TaskExecutionError, TaskRunControl
 from melonclaw.core.task_snapshot import TaskDefinition
@@ -330,7 +330,7 @@ def test_background_total_timeout_includes_agent_build(monkeypatch, tmp_path, st
                 stopped.set()
     async def build(*args, **kwargs):
         if stage == "execute":
-            return HangingAgent()
+            return SimpleNamespace(graph=HangingAgent())
         try:
             await asyncio.Future()
         finally:
@@ -370,7 +370,7 @@ def test_progress_only_saves_changed_text_and_still_checks_cancellation(monkeypa
                 texts.append(value)
                 return await original_progress(run, value, **kwargs)
             async def agent(*args, **kwargs):
-                return object()
+                return SimpleNamespace(graph=object())
             async def execute(*args, progress, **kwargs):
                 progress.text = "保持不变的部分结果"
                 await asyncio.Future()

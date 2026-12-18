@@ -45,8 +45,8 @@ function confirmDisposition(modal: ReturnType<typeof App.useApp>["modal"], notif
 
 export function KnowledgeManager({ onClose }: { onClose: () => void }) {
   const { message, modal } = App.useApp();
-  const session = useSession();
-  const systemAdmin = session.userId === "admin";
+  const session = useSession("identity");
+  const systemAdmin = session.account.permissions.moderate_knowledge;
   const [rows, setRows] = useState<KnowledgeBase[]>([]);
   const [suspendedRows, setSuspendedRows] = useState<KnowledgeModerationBase[]>([]);
   const [listing, setListing] = useState<"active" | "suspended">("active");
@@ -309,7 +309,7 @@ function userLabel(user: { user_name_zh: string; user_id: string; tenant_name_zh
 
 function KnowledgeMembers({ base, onClose, onChanged, onScopeSaved }: { base: KnowledgeBase; onScopeSaved: (updated: KnowledgeBase) => void; onClose: () => void; onChanged: () => void }) {
   const { message, modal } = App.useApp();
-  const session = useSession();
+  const session = useSession("identity");
   const [members, setMembers] = useState<KnowledgeMember[]>([]);
   const [candidates, setCandidates] = useState<KnowledgeCandidate[]>([]);
   const [target, setTarget] = useState<string>();

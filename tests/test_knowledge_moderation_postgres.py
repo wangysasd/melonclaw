@@ -44,7 +44,9 @@ async def share_tenant(repo, base):
 
 
 def provider(repo):
-    return ChatKnowledgeProvider(SimpleNamespace(require_ready=lambda: repo, settings=SimpleNamespace()))
+    return ChatKnowledgeProvider(SimpleNamespace(require_ready=lambda: repo, settings=SimpleNamespace(
+        knowledge_embedding_url="https://api.siliconflow.cn/v1", knowledge_embedding_model_name="BAAI/bge-m3",
+        knowledge_embedding_dimensions=1024)))
 
 
 async def job_status(repo, job_id):

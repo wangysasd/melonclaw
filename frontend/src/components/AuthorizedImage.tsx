@@ -1,3 +1,4 @@
+import { downloadBlob } from "../lib/resultExport";
 import { useEffect, useRef, useState } from "react";
 import { fetchAuthorizedBlob } from "../api/client";
 import { ImageLightbox } from "./ImageLightbox";
@@ -10,6 +11,7 @@ export function useAuthorizedObjectUrl(url: string, onError?: () => void): strin
     const controller = new AbortController();
     let current = "";
     void fetchAuthorizedBlob(url, controller.signal).then((blob) => {
+      if (controller.signal.aborted) return;
       current = URL.createObjectURL(blob);
       setObjectUrl(current);
     }).catch(() => {
@@ -38,14 +40,6 @@ export function AuthorizedLightbox({ url, alt, onClose }: { url: string; alt: st
   return <ImageLightbox src={src} alt={alt} onClose={onClose} />;
 }
 
-export async function downloadAuthorized(url: string, fileName: string) {
-  const blob = await fetchAuthorizedBlob(url);
-  const objectUrl = URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = objectUrl;
-  link.download = fileName;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+export async function downloadAuthorized(url: string, fileName: string, signal?: AbortSignal) {
+  downloadBlob(await fetchAuthorizedBlob(url, signal), fileName);
 }

@@ -104,8 +104,6 @@ melonclaw_requirements:
 - `tests/test_skill_refresh.py`：本地假模型 + 真实 Deep Agent 图与 Checkpoint，验证每轮摘要刷新。
 - `tests/test_skill_remote.py`：ref 固定及子目录 ZIP 超限提前拒绝；无真实外部 GitHub 下载依赖。
 - `frontend/tests/resource-skills.test.tsx`：全员/个人动作隔离、同名卡片、更新预览及确认、按 scope 读取正文。
-- 真实 PostgreSQL 隔离 schema：建新表、安装、更新、保留个人偏好、可见性、详情及删除通过；临时 schema 已清理，未改当前业务数据。
-- `scripts/check.sh` 全量检查通过。
-- 本地开发库已备份并重建 Skill 两表，db-init 重新索引 20 个 Skill；模型和会话数据保留。真实 HTTP 安装→个人/全员开关→更新→详情→删除→恢复验证通过，测试 Skill 已清理。
-- 页面检查发现第三方 requirements 元数据冲突，应用声明使用独立的 melonclaw_requirements；回归测试覆盖第三方字段不影响可用性。
-- 浏览器交互验证共享卡片与详情正文/文件清单；截图工具超时，未完成截图视觉验收。
+## 提交与恢复边界
+
+有效性评估只读已索引且归属相符的目录，本次读取的原始正文同时供 YAML 解析及摘要计算。生成文本限 32 个文件、64000 UTF-8 字节，只能写顶层 SKILL.md 和 references 下允许的文本，独占创建后进入统一静态校验。外部 ZIP 仍独立校验。聊天确认核对消息绑定、权限、版本与文件摘要。跨库与磁盘提交保留操作日志、同盘切换、启动对账与运行快照。

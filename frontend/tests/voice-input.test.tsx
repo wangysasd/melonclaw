@@ -44,7 +44,7 @@ const session = {
   busy: false,
   conversationCreating: false,
   modelOptions: [{
-    id: "custom:deepseek-flash",
+    id: "deepseek-flash",
     display_name: "DeepSeek Flash",
     source: "system",
     provider: "deepseek",
@@ -54,7 +54,7 @@ const session = {
     is_default: true,
     input_modalities: ["text"],
   }],
-  selectedModelId: "custom:deepseek-flash",
+  selectedModelId: "deepseek-flash",
   selectModel: vi.fn(),
   skills: [],
   skillsLoading: false,

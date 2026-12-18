@@ -17,7 +17,13 @@ def parse(spec):
     extension = spec["extension"]
     if extension not in {".txt", ".md"}:
         raise ParseError("unsupported")
-    content = source.read_text(encoding="utf-8-sig")
+    if source.is_symlink() or not source.is_file():
+        raise ParseError("parse_failed")
+    with source.open("rb") as stream:
+        raw = stream.read(spec["max_file_bytes"] + 1)
+    if len(raw) > spec["max_file_bytes"]:
+        raise ParseError("text_limit", 1)
+    content = raw.decode("utf-8-sig")
     if len(content) > spec["max_chars"]:
         raise ParseError("text_limit", 1)
     return [{"page": 1, "content": content}]

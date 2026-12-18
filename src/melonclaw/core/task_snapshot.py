@@ -4,6 +4,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from melonclaw.core.model_catalog import MODEL_KEY_RE
 from melonclaw.core.task_schedule import TaskSchedule
 
 
@@ -17,7 +18,7 @@ class TaskDefinition(BaseModel):
     @field_validator("model_id")
     @classmethod
     def concrete_model(cls, value):
-        if not value.startswith("custom:") or not value.removeprefix("custom:"):
+        if not MODEL_KEY_RE.fullmatch(value):
             raise ValueError("请选择数据库中明确的模型。")
         return value
 

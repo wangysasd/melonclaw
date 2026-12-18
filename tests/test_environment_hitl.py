@@ -14,7 +14,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from test_skill_refresh import ToolModel
 
-from melonclaw.core.agent import AgentContext
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.hitl import SENSITIVE_TOOL_INTERRUPTS
 from melonclaw.core.interpreter import INTERPRETER_PTC_TOOLS
 from melonclaw.services.environment_chat import parse_environment_chat

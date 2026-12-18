@@ -94,7 +94,7 @@ system 租户的 admin 可以查看、检索和下载所有未删除的活动知
 | 首版 | `.docx`、`.xlsx`、`.pptx` | 复用现有解析器的抽取结果，但现有实现把 docx 段落与表格分段拼接、工作表/幻灯片序号只写在 Markdown 标题里；结构化位置口径见 6.1 与第 15 节。不执行公式、宏或内嵌图片 OCR |
 | 首版 | `.txt`、`.md`、`.csv` | 文本直接加载，Markdown 保留标题，CSV 保留表头；编码明确校验，不猜测后静默乱码。CSV 作为文档问答，不替代数据分析 |
 | 后续 | 公网 HTTPS URL | 网页正文或受支持文件直链，保存快照、抓取时间与来源；不递归爬站。安全约束见第 8.2 节，首版没有导入入口 |
-| 首版 | 扫描 PDF、`.png`、`.jpg`、`.jpeg`、`.tif`、`.tiff` | 走 7.3 的 SiliconFlow VLM OCR 通道。实测 DeepSeek-OCR 支持整份 PDF base64，PaddleOCR-VL-1.5 需逐页图片；TIFF 多帧须单独限制展开体积。输出带 `<|ref|>`／`<|det|>` 版面标记，无置信度，多页行为待验证 |
+| 首版 | 扫描 PDF、`.png`、`.jpg`、`.jpeg`、`.tif`、`.tiff` | 走 7.3 的 SiliconFlow VLM OCR 通道。实测 DeepSeek-OCR 支持整份 PDF base64，PaddleOCR-VL-1.5 需逐页图片；TIFF 多帧须单独限制展开体积。输出带 `<\|ref\|>`／`<\|det\|>` 版面标记，无置信度，多页行为待验证 |
 | 后续 | `.html`、`.htm`、旧 Word `.doc` | HTML 只提取正文并移除脚本；旧 DOC 需受控 LibreOffice。缺协议或组件时明确不支持 |
 | 再后续 | JSON、RTF、EPUB 等 | 先确定内容映射与维护价值；JSON 按显式字段加载，不整份任意结构盲目拼接 |
 
@@ -548,7 +548,7 @@ docx、xlsx、pptx 复用现有解析器的抽取结果，再交给 Splitter；�
 | 固定维度与实测校验 | 探针实测 `BAAI/bge-m3` 返回 1024 维；不符即停止并报错，不静默改维度；更换维度须走 db-update 并全量重建 |
 | 扫描 PDF、无文本层 PDF、图片走 OCR 通道 | 按 7.3 产出正文与版面标记，可检索、可定位；OCR 失败保留旧版本且不发布空索引（后续阶段，未实现） |
 | OCR 多页覆盖与 finish_reason | 逐页拆分补测确认覆盖全部页；不假设一次调用覆盖整份 PDF |
-| OCR 版面坐标与 offset 映射 | `<|det|>` 像素框能定位到对应页与正文片段；不把坐标当成字符 offset，不补造置信度 |
+| OCR 版面坐标与 offset 映射 | `<\|det\|>` 像素框能定位到对应页与正文片段；不把坐标当成字符 offset，不补造置信度 |
 | OCR 配置缺失、停用、429／503／504、取消后迟到结果 | 明确区分能力缺失与远端故障；迟到结果不发布；纯文本资料不受影响（后续阶段，未实现） |
 
 权限、锁、组合外键、事务发布、pgvector 与 GIN 行为需在真实 PostgreSQL 的独立测试 schema 中验证。HTTP 覆盖 Cookie、来源、状态码和归属；前端测试覆盖角色、上传/替换状态、冲突和引用。性能先记录授权过滤后的 1 万/10 万 chunk 下 P50/P95、查询计划与并发对聊天的影响，再决定容量和 ANN 门槛；这些是拟测场景，尚无性能结论。
@@ -654,7 +654,7 @@ docx、xlsx、pptx 复用现有解析器的抽取结果，再交给 Splitter；�
 | 其他嵌入参数 | `input` 为字符串或数组；`encoding_format=float｜base64`（默认 float）。另有 VL 嵌入 `Qwen/Qwen3-VL-Embedding-8B`，`input` 可接受 `{"image": URL 或 base64}`，并支持 `truncate=left｜right`、`user`（请求追踪与限流） |
 | 嵌入响应 | `object=list`、`data[{object,embedding,index}]`、`usage{prompt_tokens,completion_tokens,total_tokens}`；带 `index`，可校验返回顺序 |
 | 视觉输入与 OCR 模型 | 所有多模态模型统一走 `/chat/completions`，`messages[].content` 为数组，图片项为 `{"type":"image_url","image_url":{"url":...}}`，`url` 支持公网 URL 或 base64，`detail` 为 `auto｜low｜high`。指南列出 **DeepSeek-OCR**（仅视觉，支持 PDF 输入）；模型广场另有 `PaddlePaddle/PaddleOCR-VL`、`PaddlePaddle/PaddleOCR-VL-1.5` |
-| PDF 直接 OCR | DeepSeek-OCR 的 `image_url.url` 可以是 `data:application/pdf;base64,...` 整份 PDF；提示词模板有「`<image>\n<|grounding|>Convert the document to markdown.`」转 Markdown、「`OCR this image.`」通用 OCR、「`Free OCR.`」无布局提取，以及图表解析与文本定位。官方未给出这些提示词的响应结构示例 |
+| PDF 直接 OCR | DeepSeek-OCR 的 `image_url.url` 可以是 `data:application/pdf;base64,...` 整份 PDF；提示词模板有「`<image>\n<\|grounding\|>Convert the document to markdown.`」转 Markdown、「`OCR this image.`」通用 OCR、「`Free OCR.`」无布局提取，以及图表解析与文本定位。官方未给出这些提示词的响应结构示例 |
 | 视觉 token 计费 | Qwen 系列 56×56–3584×3584、按 28 倍数取整，`detail=low` 约 256 token；DeepSeek-OCR 全局视图固定 1024×1024／272 token，局部基准 640×640，按 `272 + (h×10)×(w×10+1) + 1` 估算 |
 | 结构化输出与工具 | `response_format` 支持 `json_schema`（Structured Outputs）、`json_object`、`text`，官方注明以模型是否支持为准；`tools` 支持 function calling，最多 128 个函数 |
 | 追踪与错误码 | 请求头 `X-Trace-Id`／`traceparent`，响应头 `x-siliconcloud-trace-id`；400（`code=20012`）／401／403／404／429（TPM limit reached）／503（`code=50505` 服务过载）／504 |
@@ -681,7 +681,7 @@ docx、xlsx、pptx 复用现有解析器的抽取结果，再交给 Splitter；�
 | 嵌入 `Qwen/Qwen3-Embedding-8B` + `dimensions=4096` | HTTP 200，0.29 s；2 条输入均返回 **4096** 维，`index` 为 0、1，`usage.total_tokens=26` |
 | 样本 PDF | 645,246 字节，11 页；`pypdf` 前 5 页文本层分别只有 507／532／324／174／137 字符，说明有文本层但内容稀薄，是 OCR 有意义的场景 |
 | OCR：`PaddlePaddle/PaddleOCR-VL-1.5` 传整份 PDF base64 | HTTP 400，`code=20015 cannot identify image file`。该模型不接受 PDF 输入，需逐页图片 |
-| OCR：`deepseek-ai/DeepSeek-OCR` 传整份 PDF base64 + grounding 提示词 | HTTP 200，9.82 s；`usage` 为 prompt 1104／completion 367／total 1471 tokens；正文 803 字符，含 `<|ref|>` 与 `<|det|>` 标记 |
+| OCR：`deepseek-ai/DeepSeek-OCR` 传整份 PDF base64 + grounding 提示词 | HTTP 200，9.82 s；`usage` 为 prompt 1104／completion 367／total 1471 tokens；正文 803 字符，含 `<\|ref\|>` 与 `<\|det\|>` 标记 |
 
 返回形态样例（保留结构）：
 
@@ -888,7 +888,7 @@ OCR 单次超时 120 秒、嵌入单次超时 60 秒、SDK 自动重试为 0；�
 
 先停止 Web 并结束活动定时运行，备份数据库和用户数据，然后运行 `uv run melonclaw-db-update`，再启动 `uv run melonclaw-web`。不要对已有库运行 db-init，更不需要重建八张知识库表。知识库模型由开发人员维护，没有嵌入或解析配置页；用户创建私库后按需共享。仅移除配置页面及改为 .env 取值本身不要求数据库升级，以上升级命令针对既有知识库结构与模型用途升级。
 
-本阶段验证结果见[执行计划](../active/knowledge-management.md)。真实外部 API 未执行；第 15/16 节的历史探针结果保留，不能充当本阶段生产链路验收。真实 PostgreSQL 与浏览器验证受当前执行环境限制的事实会单独记录，不将 skipped 或连接超时记为通过。
+本阶段验证结果见[执行计划](../completed/knowledge-management.md)。真实外部 API 未执行；第 15/16 节的历史探针结果保留，不能充当本阶段生产链路验收。真实 PostgreSQL 与浏览器验证受当前执行环境限制的事实会单独记录，不将 skipped 或连接超时记为通过。
 
 
 ## 19. 开发侧固定嵌入（2026-11-06）

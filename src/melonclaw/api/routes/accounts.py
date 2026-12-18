@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, StringConstraints
 from melonclaw.api.auth import accounts, bearer_token, public_user
 from melonclaw.core.config import load_settings
 from melonclaw.core.phone import normalize_mainland_phone
+from melonclaw.services.accounts import session_permissions
 from melonclaw.services.sms_errors import SmsRequestError
 
 router = APIRouter()
@@ -235,9 +236,15 @@ async def passwordless(request: Request, response: Response):
 async def session(request: Request, response: Response):
     response.headers["Cache-Control"] = "no-store"
     identity = public_user(request.state.user)
-    reader = getattr(accounts(request).storage, "phone_tail", None)
+    service = accounts(request)
+    reader = getattr(service.storage, "phone_tail", None)
     tail = await reader(request.state.user.user_id) if reader else None
     identity["phone_tail"] = tail or ""
+    settings = load_settings()
+    identity["permissions"] = session_permissions(
+        request.state.user, profile=settings.profile, sms_enabled=(service.settings or settings).sms_enabled,
+        phone_tail=identity["phone_tail"],
+    )
     return identity
 
 

@@ -40,7 +40,7 @@ pg_config --pkglibdir
 
 ### 2.2 填写应用配置
 
-按 [README](../README.md#配置文件) 在 `.env` 填写 `DATABASE_URL`。脚本只从配置里提取**库名**，不输出连接串、密码或文件其它内容。
+按 [应用配置](../docs/configuration.md#数据库连接) 在 `.env` 填写 `DATABASE_URL`。脚本只从配置里提取**库名**，不输出连接串、密码或文件其它内容。
 
 ### 2.3 安装 pgvector 扩展文件
 
@@ -130,6 +130,8 @@ SELECT extversion FROM pg_extension WHERE extname = 'vector';
 `--apply` 只负责首次启用扩展，对已启用的扩展不会更新版本。更新后用 `--check` 复验目标库，再继续应用 schema 升级和服务启动。托管数据库由平台提供扩展文件时，按其扩展升级流程处理。
 
 ## 4. 脚本做了什么
+
+`--check` 允许目标不可达、未选库或扩展缺失时仍返回 0。必须核对目标库、扩展版本和 vector(1024) 临时表验证三项结果。库名按 --db、进程 DATABASE_URL、显式 MELONCLAW_ENV_FILE 或项目根 .env 解析。脚本不会自行选择 systemd 外部文件。psql 连接的主机、端口、账号另由受控 libpq 环境及 --admin-user 提供。不要把库名相同当成实例相同。
 
 | 阶段 | 行为 |
 |---|---|

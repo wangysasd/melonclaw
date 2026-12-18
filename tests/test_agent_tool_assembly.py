@@ -13,9 +13,9 @@ from langchain_core.runnables import RunnableLambda
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from melonclaw.core import agent as agent_module
-from melonclaw.core.agent import build_research_agent
-from melonclaw.core.agent_controls import TODO_GUIDANCE
+from melonclaw.agent import chat as agent_module
+from melonclaw.agent.chat import build_research_agent
+from melonclaw.agent.controls import TODO_GUIDANCE
 from melonclaw.core.chat_model import ProviderChatOpenAI
 from melonclaw.core.config import Settings
 from melonclaw.core.model_catalog import ResolvedModel
@@ -23,6 +23,12 @@ from melonclaw.core.prompts import FILE_EXECUTION_GUIDANCE, MCP_EXECUTION_GUIDAN
 from melonclaw.core.tool_catalog import catalog_fingerprint
 from melonclaw.tool import search as search_module
 from melonclaw.tool import tools as tools_module
+
+
+def summary_model():
+    return ResolvedModel(profile_id='offline', display_name='offline', source='custom',
+        adapter_type='openai_compatible', provider='offline', model_name='offline',
+        base_url=None, api_key='offline-placeholder', context_window=16000)
 
 
 @pytest.mark.parametrize("use_eval", [False, True])
@@ -105,8 +111,9 @@ def test_web_tools_are_always_visible_without_discovery(monkeypatch, tmp_path, u
         resolved = ResolvedModel(profile_id="offline", display_name="离线模型", source="custom",
             adapter_type="openai", provider="offline", model_name="offline", base_url=None,
             api_key="offline-placeholder")
-        agent = await build_research_agent(settings, workspace_dir=tmp_path / "workspace", model=resolved,
+        built = await build_research_agent(settings, workspace_dir=tmp_path / "workspace", model=resolved,
             checkpointer=InMemorySaver(), runtime_backend=StateBackend())
+        agent = built.graph
         config = {"configurable": {"thread_id": "application-tools"}}
         for index, content in enumerate(["普通问答", "查找资料", "委派搜索"]):
             result = await agent.ainvoke({"messages": [HumanMessage(id=f"u{index}", content=content)]}, config)
@@ -121,7 +128,8 @@ def test_web_tools_are_always_visible_without_discovery(monkeypatch, tmp_path, u
         child_bindings = [names for content, names in bindings if content == "查找子任务资料"]
         assert {"internet_search", "web_fetch"} <= child_bindings[0]
         assert {"internet_search", "web_fetch"} <= child_bindings[-1]
-        assert (await agent.aget_state(config)).values["tool_pool"]["names"] == []
+        assert not (await agent.aget_state(config)).values.get("tool_pool")
+        assert all("find_tools" not in names for _, names in bindings)
 
     asyncio.run(run())
 
@@ -192,9 +200,10 @@ def test_mcp_and_file_tools_execute_without_approval_but_protected_paths_are_den
             adapter_type="openai", provider="offline", model_name="offline", base_url=None,
             api_key="offline-placeholder")
         workspace = tmp_path / "workspace"
-        agent = await build_research_agent(settings, workspace_dir=workspace, model=resolved,
+        built = await build_research_agent(settings, workspace_dir=workspace, model=resolved,
             checkpointer=InMemorySaver(),
             client_capabilities=["user_input_v1"], mcp_servers=servers)
+        agent = built.graph
         config = {"configurable": {"thread_id": "mcp-approval-boundary"}}
         result = await agent.ainvoke({"messages": [HumanMessage(id="mcp", content="调用外部工具")]}, config)
         assert result["messages"][-1].content == "完成"
@@ -244,7 +253,8 @@ def test_summary_counts_visible_catalog_and_still_compacts_history(monkeypatch, 
         return 'offline'
 
     catalog = [StructuredTool.from_function(catalog_tool, description='large schema ' * 10000)]
-    fingerprint = catalog_fingerprint(catalog)
+    catalog.append(StructuredTool.from_function(catalog_tool, name="spare", description="Other tool"))
+    fingerprint = catalog_fingerprint(catalog, scope="chat/main", pool_size=1)
 
     async def build_tools(*args, **kwargs):
         return catalog
@@ -255,13 +265,12 @@ def test_summary_counts_visible_catalog_and_still_compacts_history(monkeypatch, 
 
     async def run():
         settings = Settings(workspace_root=tmp_path, data_root=tmp_path / 'data',
-                            agent_usage_enabled=False, agent_output_reserve=128,
+                            tool_pool_size=1, agent_usage_enabled=False, agent_output_reserve=128,
                             agent_summary_keep_tokens=500)
-        resolved = ResolvedModel(profile_id='offline', display_name='offline', source='custom',
-            adapter_type='openai_compatible', provider='offline', model_name='offline',
-            base_url=None, api_key='offline-placeholder', context_window=16000)
-        agent = await build_research_agent(settings, workspace_dir=tmp_path / 'workspace',
+        resolved = summary_model()
+        built = await build_research_agent(settings, workspace_dir=tmp_path / 'workspace',
             model=resolved, checkpointer=InMemorySaver(), runtime_backend=StateBackend())
+        agent = built.graph
         config = {'configurable': {'thread_id': 'summary-catalog'}}
         history_pairs = 20 if scenario == 'long_history' else 1
         messages = [message for index in range(history_pairs) for message in (
@@ -317,6 +326,7 @@ def test_child_summary_does_not_count_hidden_catalog(monkeypatch, tmp_path):
         return 'child history ' * 500
 
     catalog = [StructuredTool.from_function(catalog_tool, description='large schema ' * 10000),
+               StructuredTool.from_function(catalog_tool, name='spare', description='Other tool'),
                StructuredTool.from_function(list_mcp_tools, description='Read offline history.')]
 
     async def build_tools(*args, **kwargs):
@@ -328,13 +338,12 @@ def test_child_summary_does_not_count_hidden_catalog(monkeypatch, tmp_path):
 
     async def run():
         settings = Settings(workspace_root=tmp_path, data_root=tmp_path / 'data',
-                            agent_usage_enabled=False, agent_output_reserve=128,
+                            tool_pool_size=1, agent_usage_enabled=False, agent_output_reserve=128,
                             agent_summary_keep_tokens=500)
-        resolved = ResolvedModel(profile_id='offline', display_name='offline', source='custom',
-            adapter_type='openai_compatible', provider='offline', model_name='offline',
-            base_url=None, api_key='offline-placeholder', context_window=16000)
-        agent = await build_research_agent(settings, workspace_dir=tmp_path / 'workspace',
+        resolved = summary_model()
+        built = await build_research_agent(settings, workspace_dir=tmp_path / 'workspace',
             model=resolved, checkpointer=InMemorySaver(), runtime_backend=StateBackend())
+        agent = built.graph
         result = await agent.ainvoke({'messages': [HumanMessage(id='user', content='delegate')]},
                                     {'configurable': {'thread_id': 'child-summary'}})
         assert result['messages'][-1].content == 'done'
@@ -394,8 +403,9 @@ def test_todo_switch_overrides_codex_profile_in_main_and_child(monkeypatch, tmp_
             resolved = ResolvedModel(profile_id='offline', display_name='offline', source='custom',
                 adapter_type='openai_compatible', provider='offline', model_name='gpt-5.2-codex',
                 base_url='https://offline.invalid/v1', api_key='offline-placeholder')
-            agent = await build_research_agent(settings, workspace_dir=tmp_path / 'workspace',
+            built = await build_research_agent(settings, workspace_dir=tmp_path / 'workspace',
                 model=resolved, checkpointer=InMemorySaver(), runtime_backend=StateBackend())
+            agent = built.graph
             config = {'configurable': {'thread_id': 'todo-switch'}}
             # 同一个任务 ID，验证关闭后的清理不依赖新任务触发预算重置。
             await agent.aupdate_state(config, {
@@ -418,7 +428,7 @@ def test_knowledge_tools_follow_each_turn_context_in_main_and_child(monkeypatch,
     from unittest.mock import AsyncMock
     from uuid import uuid4
 
-    from melonclaw.core.agent import AgentContext
+    from melonclaw.core.agent_context import AgentContext
     from melonclaw.services.knowledge_search import ChatKnowledgeProvider
 
     kb = str(uuid4())
@@ -456,11 +466,12 @@ def test_knowledge_tools_follow_each_turn_context_in_main_and_child(monkeypatch,
     monkeypatch.setattr(agent_module, "build_chat_model", lambda *args, **kwargs: Model(responses=[]))
     monkeypatch.setattr(agent_module, "build_agent_tools", AsyncMock(return_value=[]))
     async def run():
-        settings = Settings(workspace_root=tmp_path, data_root=tmp_path / "data", agent_usage_enabled=False)
+        settings = Settings(workspace_root=tmp_path, data_root=tmp_path / "data", agent_usage_enabled=False, tool_pool_size=1)
         resolved = ResolvedModel(profile_id="offline", display_name="offline", source="custom",
             adapter_type="openai", provider="offline", model_name="offline", base_url=None, api_key="offline-placeholder")
-        agent = await build_research_agent(settings, workspace_dir=tmp_path / "workspace", model=resolved,
+        built = await build_research_agent(settings, workspace_dir=tmp_path / "workspace", model=resolved,
             checkpointer=InMemorySaver(), knowledge_provider=provider, runtime_backend=StateBackend())
+        agent = built.graph
         config = {"configurable": {"thread_id": "knowledge-context"}}
         for index, selection in enumerate([(kb,), ()]):
             result = await agent.ainvoke({"messages": [HumanMessage(id=f"user-{index}", content="委派查询" if delegate else "查收入")]},

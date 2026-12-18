@@ -7,12 +7,28 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import and_, insert, select, update
 
-from melonclaw.database.schema import projects
-from melonclaw.repository.errors import ProjectNotFoundError
+from melonclaw.database.schema import chat_conversations, chat_messages, projects
+from melonclaw.repository.accounts import business_write
+from melonclaw.repository.errors import ConversationBusyError, ProjectNotFoundError
 from melonclaw.repository.mappers import (
     _now,
     _project_dict,
 )
+
+
+async def lock_active_project(conn, project_id, user_id, *, deleting=False):
+    current = await conn.scalar(select(projects.c.id).where(
+        projects.c.id == project_id, projects.c.user_id == user_id, projects.c.status == "active",
+    ).with_for_update(read=not deleting))
+    if not current:
+        raise ProjectNotFoundError
+    if deleting and await conn.scalar(select(select(1).select_from(chat_conversations)
+        .join(chat_messages, chat_messages.c.conversation_id == chat_conversations.c.id)
+        .where(chat_conversations.c.project_id == project_id, chat_conversations.c.user_id == user_id,
+               chat_conversations.c.status == "active", chat_messages.c.role == "assistant",
+               ~chat_messages.c.display_metadata.has_key("task_run"),
+               chat_messages.c.status.in_(["pending", "interrupted"])).exists())):
+        raise ConversationBusyError("项目中有进行中的会话，结束后再删除。")
 
 
 class ProjectRepositoryMixin:
@@ -35,7 +51,7 @@ class ProjectRepositoryMixin:
             "status": "active",
             "is_pinned": False,
         }
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             await connection.execute(insert(projects).values(**values))
         return _project_dict(values)
 
@@ -84,7 +100,9 @@ class ProjectRepositoryMixin:
             values["is_pinned"] = is_pinned
         if delete:
             values["status"] = "deleted"
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
+            if delete:
+                await lock_active_project(connection, project_id, user_id, deleting=True)
             row = (await connection.execute(
                 update(projects)
                 .where(and_(projects.c.id == project_id, projects.c.user_id == user_id,

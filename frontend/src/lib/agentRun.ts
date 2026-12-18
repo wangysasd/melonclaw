@@ -255,7 +255,7 @@ export function buildAgentRun(
   conversationId: string | null = null,
 ): AgentRun {
   const status = runStatusFromMessage(message);
-  const ordered = [...message.assistantSteps].sort(
+  const ordered = [...message.steps].sort(
     (left, right) => left.ordinal - right.ordinal,
   );
   const finalStep = ordered.find((step) => step.is_final) ?? null;

@@ -111,8 +111,10 @@ class KnowledgeExecutor:
             async with asyncio.timeout(self.settings.knowledge_job_timeout_seconds):
                 while not process.done():
                     await asyncio.wait({process}, timeout=0.5)
-                    if not process.done():
-                        await self.repository.knowledge_job_check(job)
+                    if process.done():
+                        break
+                    if await self.repository.knowledge_job_check(job, monitor=True) == "succeeded":
+                        break
                 await process
         except BaseException as exc:
             process.cancel()

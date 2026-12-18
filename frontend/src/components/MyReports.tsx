@@ -87,7 +87,7 @@ export function MyReports({ onClose }: { onClose: () => void }) {
         ]}
       />
     </div>
-    <Drawer title={detail ? detail.public_code : "反馈详情"} open={detail !== null} onClose={() => setDetail(null)} width="min(100vw, 520px)">
+    <Drawer title={detail ? detail.public_code : "反馈详情"} open={detail !== null} onClose={() => setDetail(null)} size="min(100vw, 520px)">
       {detail ? <Detail detail={detail} /> : null}
     </Drawer>
     {creating ? <ReportDialog

@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
+from execution_frames import payload
 from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
@@ -17,7 +18,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from test_langfuse_tracing import spans_after_flush
 from test_langfuse_tracing import telemetry as telemetry  # noqa: F401
 
-from melonclaw.core.agent import AgentContext
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.genui_budget import GenUIMessageBudget
 from melonclaw.core.genui_catalog import (
     GenUIValidationError,
@@ -28,11 +29,12 @@ from melonclaw.core.genui_catalog import (
 from melonclaw.core.genui_guard import contains_secret_or_unsafe_genui_args
 from melonclaw.core.tool_redaction import ToolResultRedactionMiddleware
 from melonclaw.middleware.genui_budget import GenUIAttemptBudgetMiddleware
-from melonclaw.output.assistant_steps import AssistantStepAccumulator, events_from_snapshot
+from melonclaw.output.assistant_steps import AssistantStepAccumulator
 from melonclaw.output.events import iter_research_events
 from melonclaw.repository import ConversationBusyError, ConversationNotFoundError
 from melonclaw.services.errors import AgentExecutionError
-from melonclaw.services.genui_actions import UIActionSubmission, validate_ui_action
+from melonclaw.services.execution_finalize import replay_event
+from melonclaw.services.genui_actions import UIActionSubmission, resolve_ui_action
 from melonclaw.services.speech import prepare_speech_text
 from melonclaw.tool.genui import build_genui_tools
 
@@ -249,7 +251,8 @@ def test_secret_guard_does_not_false_positive_on_benign_booleans():
 
 
 @pytest.mark.parametrize("variant", ["valid", "invalid", "sensitive", "interactive", "parallel", "card_size"])
-def test_genui_in_real_graph(variant):
+@pytest.mark.parametrize("redact", [True, False], ids=["general", "mandatory"])
+def test_genui_in_real_graph(variant, redact):
     async def run():
         interactive = variant == "interactive"
         args = _interactive_dashboard_fixture() if interactive else _display_chart_fixture()
@@ -277,7 +280,10 @@ def test_genui_in_real_graph(variant):
         ]} if variant == "sensitive" else {}), AIMessage(content="分析完成。")])
         agent = create_agent(
             model, build_genui_tools(known_secrets=[secret]), context_schema=AgentContext,
-            middleware=[ToolResultRedactionMiddleware([secret]), GenUIAttemptBudgetMiddleware(known_secrets=[secret])],
+            middleware=[
+                *([ToolResultRedactionMiddleware([secret])] if redact else []),
+                GenUIAttemptBudgetMiddleware(known_secrets=[secret], scrub_model_response=not redact),
+            ],
             checkpointer=InMemorySaver(),
         )
         config = {"configurable": {"thread_id": f"genui-{variant}"}}
@@ -315,9 +321,9 @@ def test_genui_in_real_graph(variant):
         snapshot = projector.terminal_snapshot(status="completed")
         assert compact_json_bytes(snapshot) <= 512 * 1024
         assert len(projector.ui_specs) == len(cards)
-        replay = events_from_snapshot("assistant", snapshot, projector.ui_specs)
-        assert all("ui_spec" not in str(event) for event in replay if event["type"] != "assistant_ui_spec")
-        replayed = [event["ui_spec"] for event in replay if event["type"] == "assistant_ui_spec"]
+        replay = saved_card_replay(snapshot, projector.ui_specs)
+        assert "ui_spec" not in str(replay["execution_snapshot"])
+        replayed = replay["ui_specs"]
         assert len(replayed) == len(cards)
         assert {card["ui_id"]: card for card in replayed} == {card["ui_id"]: card for card in cards}
 
@@ -334,7 +340,7 @@ def test_validates_saved_card_options_and_latest_message():
             "id": str(source_id),
             "role": "assistant",
             "status": "completed",
-            "assistant_steps": [],
+            "execution_snapshot": {},
             "ui_specs": [card],
         }
         storage = SimpleNamespace(
@@ -347,21 +353,21 @@ def test_validates_saved_card_options_and_latest_message():
             action_id="deep_analyze",
             payload={"region": "华东", "quarter": "Q3"},
         )
-        assert await validate_ui_action(storage, conversation_id, "owner", action) == (
-            "提交「深入分析」（地区=华东，季度=第三季度）"
+        assert await resolve_ui_action(storage, conversation_id, "owner", action) == (
+            "提交「深入分析」（地区=华东，季度=第三季度）", "深入分析"
         )
         assert '"quarter":"Q3"' in action.agent_input()
         other = action.model_copy(update={"payload": {"region": "华东", "quarter": "Q5"}})
         assert action.fingerprint(None, None, (), ()) != other.fingerprint(None, None, (), ())
         with pytest.raises(AgentExecutionError) as exc:
-            await validate_ui_action(storage, conversation_id, "owner", other)
+            await resolve_ui_action(storage, conversation_id, "owner", other)
         assert exc.value.status_code == 422
         storage.get_latest_assistant.return_value = {"id": str(UUID(int=3))}
         with pytest.raises(ConversationBusyError):
-            await validate_ui_action(storage, conversation_id, "owner", action)
+            await resolve_ui_action(storage, conversation_id, "owner", action)
         storage.get_visible_message.return_value = None
         with pytest.raises(ConversationNotFoundError):
-            await validate_ui_action(storage, conversation_id, "other", action)
+            await resolve_ui_action(storage, conversation_id, "other", action)
 
     asyncio.run(run())
 
@@ -373,7 +379,7 @@ def test_genui_spans_two_turns_in_postgres(monkeypatch, tmp_path, telemetry):
     from test_environment_api import environment_api, login
     from test_langfuse_chat_postgres import chat_runtime
 
-    from melonclaw.core import agent as agent_module
+    from melonclaw.agent import chat as agent_module
     from melonclaw.core.genui_catalog import derive_ui_id
     from melonclaw.repository import RequestConflictError
     from melonclaw.services.errors import RequestInProgressError
@@ -398,9 +404,6 @@ def test_genui_spans_two_turns_in_postgres(monkeypatch, tmp_path, telemetry):
             first_request = str(uuid4())
             model = Model(responses=[
                 AIMessage(content="", tool_calls=[{
-                    "name": "find_tools", "id": "find-ui", "args": {"tool_names": ["render_ui"]},
-                }]),
-                AIMessage(content="", tool_calls=[{
                     "name": "render_ui", "id": "sales-ui", "args": fixture,
                 }, {
                     "name": "render_ui", "id": "sales-invalid", "args": invalid,
@@ -411,11 +414,11 @@ def test_genui_spans_two_turns_in_postgres(monkeypatch, tmp_path, telemetry):
             monkeypatch.setattr(agent_module, "build_chat_model", lambda *args, **kwargs: model)
             first = await chat.prepare_message(conversation_id, "admin", first_request, "画可筛选图表")
             card_id = derive_ui_id(str(first.assistant_message_id), "sales-ui")
-            model.responses[2] = AIMessage(content="整体趋势。\n\n{{ui:" + card_id + "}}\n\n请查看图表。")
-            first_events = [event async for event in chat.stream_execution(first)]
+            model.responses[1] = AIMessage(content="整体趋势。\n\n{{ui:" + card_id + "}}\n\n请查看图表。")
+            first_events = [payload(event) async for event in chat.stream_execution(first)]
             completed = next(event for event in first_events if event["type"] == "completed")
             saved = await storage.get_visible_message(conversation_id, "admin", first.assistant_message_id)
-            assert saved["assistant_steps"] == completed["assistant_steps"]
+            assert saved["execution_snapshot"]["steps"] == completed["execution_snapshot"]["steps"]
             assert saved["ui_specs"] == completed["ui_specs"]
             assert card_id in saved["content"]
             cards = saved["ui_specs"]
@@ -446,18 +449,21 @@ def test_genui_spans_two_turns_in_postgres(monkeypatch, tmp_path, telemetry):
             second = await chat.prepare_message(conversation_id, "admin", request_id, "", ui_action=action)
             with pytest.raises(RequestInProgressError):
                 await chat.prepare_message(conversation_id, "admin", request_id, "", ui_action=action)
-            second_events = [event async for event in chat.stream_execution(second)]
+            second_events = [payload(event) async for event in chat.stream_execution(second)]
             assert second_events[0]["user_content"] == "提交「深入分析」（地区=华东，季度=第三季度）"
             assert any(event.get("content") == "华东第三季度合计 145 万元。" for event in second_events)
-            state = await second.agent.aget_state(second.config)
+            state = await second.agent.graph.aget_state(second.config)
             last_user = next(message for message in reversed(state.values["messages"]) if message.type == "human")
             assert '"quarter":"Q3"' in last_user.content and '"region":"华东"' in last_user.content
 
             replay = await chat.prepare_message(conversation_id, "admin", request_id, "", ui_action=action)
             assert replay.replay_message["id"] == str(second.assistant_message_id)
-            replay_events = [event async for event in chat.stream_execution(replay)]
+            replay_events = [payload(event) async for event in chat.stream_execution(replay)]
             assert replay_events[0]["user_content"] == "提交「深入分析」（地区=华东，季度=第三季度）"
             assert replay_events[-1]["replayed"]
+            assert [event["type"] for event in replay_events] == ["message_started", "completed", "done"]
+            for field in ("content", "execution_snapshot", "artifacts", "ui_specs"):
+                assert replay_events[1][field] == second_events[-2][field]
             with pytest.raises(ConversationBusyError):
                 await chat.prepare_message(conversation_id, "admin", str(uuid4()), "", ui_action=action)
             changed = action.model_copy(update={"payload": {"region": "华南", "quarter": "Q3"}})
@@ -653,7 +659,7 @@ def test_cloud_cost_estimator_spec_and_boolean_summary():
             "id": str(source_id),
             "role": "assistant",
             "status": "completed",
-            "assistant_steps": [],
+            "execution_snapshot": {},
             "ui_specs": [card],
         }
         storage = SimpleNamespace(
@@ -666,7 +672,8 @@ def test_cloud_cost_estimator_spec_and_boolean_summary():
             action_id="generate_quote",
             payload={"spec": "ha", "users": 1000, "calls": 80, "dr": True, "support": False},
         )
-        summary = await validate_ui_action(storage, conversation_id, "owner", action)
+        summary, label = await resolve_ui_action(storage, conversation_id, "owner", action)
+        assert label == "生成详细报价方案"
         assert summary.startswith("提交「生成详细报价方案」（")
         assert "部署规格=ha" in summary
         assert "并发用户数=1000" in summary
@@ -858,8 +865,7 @@ def test_p0_spoofed_rejected_marker_and_nested_or_hidden_repeat_budgets():
     assert budget.reserve("c1", {"ui_id": "ui_11111111", "title": "B"}) == (False, "GENUI_ID_CONFLICT")
 
     # P1-07: snapshot replay follows authoritative ui_specs order even if calls finished out of order.
-    events = events_from_snapshot(
-        "m1",
+    replay = saved_card_replay(
         [{
             "id": "s1",
             "ordinal": 0,
@@ -871,7 +877,7 @@ def test_p0_spoofed_rejected_marker_and_nested_or_hidden_repeat_budgets():
         }],
         [{"ui_id": "ui_bbbbbbbb", "title": "B"}, {"ui_id": "ui_aaaaaaaa", "title": "A"}],
     )
-    spec_ids = [e["ui_spec"]["ui_id"] for e in events if e["type"] == "assistant_ui_spec"]
+    spec_ids = [card["ui_id"] for card in replay["ui_specs"]]
     assert spec_ids == ["ui_bbbbbbbb", "ui_aaaaaaaa"]
 
     # P2-03: retain at least one knowledge source record under extreme text budget pressure.
@@ -1009,3 +1015,9 @@ def test_pricing_rejects_invalid_numbers_and_checks_inactive_branch():
             resolve_value(expr, state={})
     with pytest.raises(GenUIValidationError, match="步骤"):
         resolve_value({"$cond": True, "$then": 1, "$else": {"$toNumber": "2"}}, state={}, _budget=[1])
+
+def saved_card_replay(steps, specs):
+    return replay_event({
+        "role": "assistant", "id": "m1", "content": "", "status": "completed",
+        "execution_snapshot": {"steps": steps}, "ui_specs": specs,
+    }, "request")

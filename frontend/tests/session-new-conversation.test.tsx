@@ -1,3 +1,5 @@
+import { authEvents } from "../src/api/authLifecycle";
+import { getAuthSession, type AuthUser } from "../src/api/auth";
 import { act, render, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -5,6 +7,20 @@ import { SessionProvider, useSession, type SessionContextValue } from "../src/st
 import * as client from "../src/api/client";
 import { projectStorageKey } from "../src/state/storage";
 import type { ConversationSummary } from "../src/types/api";
+
+vi.mock("../src/api/auth", () => ({ getAuthSession: vi.fn(), switchUser: vi.fn() }));
+
+function member(): AuthUser {
+  return {
+    user_id: "u1", user_name_zh: "U1", tenant_id: "t1", tenant_name_zh: "Team",
+    tenant_status: "active", tenant_role: "member", phone_tail: "",
+    permissions: {
+      manage_system: false, manage_shared_skills: false, manage_shared_mcp: false,
+      manage_global_models: false, manage_providers: false, manage_global_environment: false,
+      moderate_knowledge: false, manage_other_tasks: false, switch_user: false, bind_phone: false,
+    },
+  };
+}
 
 vi.mock("../src/api/client", () => ({
   createConversation: vi.fn(),
@@ -19,12 +35,13 @@ vi.mock("../src/api/client", () => ({
 
 vi.mock("antd", async (importOriginal) => {
   const actual = await importOriginal<typeof import("antd")>();
+  const message = { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() };
   return {
     ...actual,
     App: {
       ...actual.App,
       useApp: () => ({
-        message: { error: vi.fn(), warning: vi.fn(), success: vi.fn(), info: vi.fn() },
+        message,
         notification: {},
         modal: {},
       }),
@@ -49,10 +66,10 @@ function Probe() {
   return null;
 }
 
-async function renderBootstrapped() {
+async function renderBootstrapped(user = member()) {
   session = null;
   const view = render(
-    <SessionProvider initialUserId="u1">
+    <SessionProvider initialUser={user} smsLogin={false}>
       <Probe />
     </SessionProvider>,
   );
@@ -63,6 +80,7 @@ async function renderBootstrapped() {
 
 beforeEach(() => {
   localStorage.clear();
+  vi.mocked(getAuthSession).mockReset();
   vi.mocked(client.getStatus).mockReset();
   vi.mocked(client.getStatus).mockResolvedValue({
     status: "ready", message: "", provider: "deepseek", model: "deepseek-flash",
@@ -333,4 +351,85 @@ describe("new conversation draft", () => {
     expect(session?.conversationId).toBe("c1");
     view.unmount();
   });
+});
+
+it("boots a production member and refreshes the nickname without a directory read", async () => {
+  await renderBootstrapped();
+  expect(session!.account.user_name_zh).toBe("U1");
+  expect(session!.users).toEqual([]);
+  expect(getAuthSession).not.toHaveBeenCalled();
+  vi.mocked(getAuthSession).mockResolvedValue({ ...member(), user_name_zh: "Updated" });
+  await act(() => session!.refreshUsers());
+  expect(session!.account.user_name_zh).toBe("Updated");
+  expect(client.listDevUsers).not.toHaveBeenCalled();
+});
+
+it("loads the development directory only while the session permits switching", async () => {
+  const user = member();
+  user.permissions.switch_user = true;
+  await renderBootstrapped(user);
+  expect(session!.users.map(item => item.user_id)).toEqual(["u1"]);
+  vi.mocked(getAuthSession).mockResolvedValue(member());
+  await act(() => session!.refreshUsers());
+  expect(session!.users).toEqual([]);
+  expect(client.listDevUsers).toHaveBeenCalledOnce();
+});
+
+it("tolerates a failed dev directory without losing the session", async () => {
+  const user = member();
+  user.permissions.switch_user = true;
+  vi.mocked(client.listDevUsers).mockRejectedValueOnce(new Error("unavailable"));
+  const expired = vi.fn();
+  authEvents.addEventListener("melonclaw-auth-expired", expired);
+  try {
+    await renderBootstrapped(user);
+    expect(client.listDevUsers).toHaveBeenCalledOnce();
+    expect(session!.users).toEqual([]);
+    expect(expired).not.toHaveBeenCalled();
+  } finally {
+    authEvents.removeEventListener("melonclaw-auth-expired", expired);
+  }
+});
+
+it("drops an older identity refresh after a newer response", async () => {
+  await renderBootstrapped();
+  const old = deferred<AuthUser>();
+  vi.mocked(getAuthSession).mockReturnValueOnce(old.promise).mockResolvedValueOnce(member());
+  const first = session!.refreshUsers();
+  await act(() => session!.refreshUsers());
+  const stale = member();
+  stale.permissions.switch_user = true;
+  await act(async () => { old.resolve(stale); await first; });
+  expect(session!.account.permissions.switch_user).toBe(false);
+  expect(client.listDevUsers).not.toHaveBeenCalled();
+});
+
+it("uses the server default after reload and keeps a selection local to this workspace", async () => {
+  const options = ["first", "second"].map(id => ({ id, available: true, display_name: id }));
+  vi.mocked(client.listModels).mockResolvedValue({ items: options, default_model_id: "second" });
+  localStorage.setItem("melonclaw.model_id.u1", "first");
+  const view = await renderBootstrapped();
+  expect(session!.selectedModelId).toBe("second");
+  act(() => session!.selectModel("first"));
+  expect(session!.selectedModelId).toBe("first");
+  view.unmount();
+  await renderBootstrapped();
+  expect(session!.selectedModelId).toBe("second");
+  expect(localStorage.getItem("melonclaw.model_id.u1")).toBe("first");
+});
+
+it("aborts all remaining streams on unmount but keeps the second run busy when the first ends", async () => {
+  const view = await renderBootstrapped();
+  const stream = new AbortController();
+  act(() => {
+    session!.markConversationRunning("a");
+    session!.markConversationRunning("b");
+    session!.attachStream(stream, "b");
+    session!.markConversationIdle("a");
+  });
+  expect(session!.runningConversationIds).toEqual(["b"]);
+  expect(session!.busy).toBe(true);
+  expect(stream.signal.aborted).toBe(false);
+  view.unmount();
+  expect(stream.signal.aborted).toBe(true);
 });

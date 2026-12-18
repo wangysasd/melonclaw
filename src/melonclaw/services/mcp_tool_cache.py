@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from time import monotonic
 from typing import Any
 
+from melonclaw.services.mcp_flights import DiscoveryFlights
 from melonclaw.tool.tools import (
     DEFAULT_MCP_DISCOVERY_TIMEOUT_SECONDS,
     McpDiscoveryResult,
@@ -37,7 +38,11 @@ McpDiscoverer = Callable[
     Awaitable[McpDiscoveryResult],
 ]
 
-_ServerCacheKey = tuple[str, str]
+_ServerCacheKey = tuple[str, str, str]
+
+
+class DiscoveryInvalidated(RuntimeError):
+    """调用方须重新读取授权配置后再试。"""
 
 
 @dataclass
@@ -57,28 +62,6 @@ def mcp_server_fingerprint(
         "name": server_name,
         "config": config,
         "allowlist": list(allowlist) if allowlist is not None else None,
-    }
-    encoded = json.dumps(
-        payload,
-        sort_keys=True,
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
-
-
-def mcp_config_fingerprint(
-    servers: dict[str, dict[str, Any]],
-    allowlists: dict[str, tuple[str, ...]] | None = None,
-) -> str:
-    """对一组已解析的 MCP 配置与白名单生成稳定 SHA-256 摘要。"""
-
-    payload = {
-        "servers": servers,
-        "allowlists": {
-            name: list(names)
-            for name, names in sorted((allowlists or {}).items())
-        },
     }
     encoded = json.dumps(
         payload,
@@ -113,9 +96,22 @@ class McpToolCache:
         self._cache: OrderedDict[_ServerCacheKey, tuple[float | None, McpDiscoveryResult]] = (
             OrderedDict()
         )
-        self._pending: dict[_ServerCacheKey, _PendingDiscovery] = {}
+        self._pending = DiscoveryFlights()
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._recovery_epoch = 0
+        self._global_epoch = 0
+        self._personal_epochs = {}
+
+    def epoch_for(self, user_id):
+        return self._global_epoch, self._personal_epochs.get(f"user:{user_id}", 0)
+
+    def _advance(self, domain):
+        self._recovery_epoch += 1
+        if not domain or domain == "global":
+            self._global_epoch = self._recovery_epoch
+            self._personal_epochs.clear()
+        else:
+            self._personal_epochs[domain] = self._recovery_epoch
 
     @property
     def recovery_epoch(self) -> int:
@@ -153,6 +149,8 @@ class McpToolCache:
     ) -> McpDiscoveryResult:
         try:
             result = await self._discover_one(server_name, config, allowlist)
+            if self._pending.get(key) is not entry:
+                raise DiscoveryInvalidated("MCP 发现已失效，请重新读取配置。")
             if result.transient_failures:
                 ttl: float | None = self.transient_failure_ttl_seconds
                 should_cache = ttl > 0
@@ -160,7 +158,7 @@ class McpToolCache:
                 ttl = self.success_ttl_seconds
                 should_cache = ttl is None or ttl > 0
                 if had_transient_failure:
-                    self._recovery_epoch += 1
+                    self._advance(key[1])
             if should_cache:
                 expires_at = None if ttl is None else self._clock() + ttl
                 self._cache[key] = (expires_at, result)
@@ -174,11 +172,12 @@ class McpToolCache:
 
     async def _get_or_discover_one(
         self,
+        domain: str,
         server_name: str,
         config: dict[str, Any],
         allowlist: tuple[str, ...] | None,
     ) -> McpDiscoveryResult:
-        key: _ServerCacheKey = (server_name, mcp_server_fingerprint(server_name, config, allowlist))
+        key: _ServerCacheKey = (server_name, domain, mcp_server_fingerprint(server_name, config, allowlist))
         had_transient_failure = False
         cached = self._cache.get(key)
         if cached is not None:
@@ -192,7 +191,7 @@ class McpToolCache:
         entry = self._pending.get(key)
         if entry is None:
             entry = _PendingDiscovery(task=None)  # type: ignore[arg-type]
-            entry.task = asyncio.create_task(
+            self._pending.start(key, entry,
                 self._run_one(
                     key,
                     entry,
@@ -202,36 +201,27 @@ class McpToolCache:
                     had_transient_failure=had_transient_failure,
                 )
             )
-            self._pending[key] = entry
         entry.users += 1
         try:
             return await asyncio.shield(entry.task)
         finally:
-            entry.users -= 1
-            if entry.users == 0:
-                if self._pending.get(key) is entry:
-                    self._pending.pop(key, None)
-                if not entry.task.done():
-                    entry.task.cancel()
-                await asyncio.gather(entry.task, return_exceptions=True)
+            await self._pending.release(key, entry)
 
     async def get_or_discover(
         self,
         servers: dict[str, dict[str, Any]],
         allowlists: dict[str, tuple[str, ...]] | None = None,
-        *,
-        global_version: int = 0,  # 保留参数签名兼容调用方；单服务缓存以配置指纹自行换键
+        *, domains: dict[str, str] | None = None,
     ) -> McpDiscoveryResult:
         """按单个 MCP 服务并发查缓存，仅对冷未命中或已过冷却期的服务执行发现。"""
 
-        _ = global_version
         if not servers:
             return McpDiscoveryResult()
         names = list(servers)
         per_server = await asyncio.gather(
             *(
                 self._get_or_discover_one(
-                    name,
+                    (domains or {}).get(name, "global"), name,
                     servers[name],
                     (allowlists or {}).get(name),
                 )
@@ -251,21 +241,24 @@ class McpToolCache:
             transient.update(item.transient_failures)
         return McpDiscoveryResult(tuple(tools), catalog, failures, frozenset(transient))
 
-    def invalidate_server(self, server_name: str) -> bool:
-        """清除指定 MCP 服务的所有已缓存条目；若确有清除则递增 recovery_epoch。"""
-
-        keys = [key for key in self._cache if key[0] == server_name]
-        for key in keys:
-            self._cache.pop(key, None)
-        if keys:
-            self._recovery_epoch += 1
-            return True
-        return False
+    def invalidate_server(self, server_name: str, *, domain=None) -> bool:
+        """同步撤销代次。旧 entry 仍受 flights 监管，不能回填或删掉新 entry。"""
+        changed = False
+        for mapping in (self._cache, self._pending):
+            for key in list(mapping):
+                if key[0] == server_name and (domain is None or key[1] == domain):
+                    mapping.pop(key)
+                    changed = True
+        # 管理刷新还须覆盖工具已被 LRU 淘汰但 Agent 仍常驻的情况。
+        if changed or domain is not None:
+            self._advance(domain)
+        return changed
 
     def schedule_warmup(
         self,
         servers: dict[str, dict[str, Any]],
         allowlists: dict[str, tuple[str, ...]] | None = None,
+        *, domains: dict[str, str] | None = None,
     ) -> asyncio.Task[None] | None:
         """在后台异步预热指定 MCP 服务，不阻塞调用方且不向日志输出配置或凭据。"""
 
@@ -274,7 +267,7 @@ class McpToolCache:
 
         async def _runner() -> None:
             try:
-                await self.get_or_discover(servers, allowlists)
+                await self.get_or_discover(servers, allowlists, domains=domains)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - 后台预热失败不中断业务主链路
@@ -294,9 +287,5 @@ class McpToolCache:
         await asyncio.gather(*bg_tasks, return_exceptions=True)
         self._background_tasks.clear()
 
-        pending_tasks = [entry.task for entry in self._pending.values()]
-        for task in pending_tasks:
-            task.cancel()
-        await asyncio.gather(*pending_tasks, return_exceptions=True)
-        self._pending.clear()
+        await self._pending.close()
         self._cache.clear()

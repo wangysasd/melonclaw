@@ -1,6 +1,6 @@
 """聊天 MCP 同步：字段保留、不可变快照、独立探测与版本化提交。"""
 
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 from melonclaw.repository.mcp import McpConflictError
 from melonclaw.repository.mcp_install import MCP_CONFIG_FIELDS
@@ -14,28 +14,19 @@ class ChatMcpInstallService:
         self.chat = chat
         self.management = McpManagementService(chat.runtime)
 
-    async def _identity(self, context):
-        if context is None or not context.conversation_id:
-            raise McpConfigError("MCP 配置需要有效聊天上下文。")
-        user = await self.chat.conversations.resolve_user(context.user_id)
-        if user.user_id != context.user_id or str(user.tenant_id) != str(context.tenant_id):
-            raise McpConfigError("用户归属已变化。")
-        storage = self.chat.runtime.require_ready()
-        conversation = await storage.get_conversation(UUID(context.conversation_id), user.user_id)
-        if conversation is None:
-            raise McpConfigError("当前会话不存在或无权访问。")
-        project_id = str(conversation["project_id"]) if conversation["project_id"] else ""
-        if project_id != context.project_id:
-            raise McpConfigError("当前会话的项目归属已变化。")
-        if project_id and await storage.get_project(UUID(project_id), user.user_id) is None:
-            raise McpConfigError("当前项目不存在或无权访问。")
-        return storage, user.user_id, context.conversation_id
-
     async def _draft(self, context, identifier, installation=None):
-        storage, user_id, conversation_id = await self._identity(context)
+        from melonclaw.services.resource_context import resource_context
+        storage = self.chat.runtime.require_ready()
+        user, binding = await resource_context(storage, self.chat.conversations.resolve_user, context, McpConfigError)
+        user_id, conversation_id = user.user_id, context.conversation_id
         draft = await storage.get_mcp_install_draft(identifier, user_id, conversation_id)
         if draft is None:
             raise McpConfigError("MCP 草稿不存在、已过期或不属于当前会话，请重新粘贴配置。")
+        original = draft["binding"]
+        if (any(original[key] != binding[key] for key in ("user_id", "tenant_id", "role", "project_id", "conversation_id"))
+                or installation is not None and original != binding):
+            raise McpConfigError("身份、会话或审批消息已变化。")
+        draft["approval_binding"] = binding
         if installation is not None and draft["installation"] != installation:
             raise McpConfigError("审批清单已变化，请重新准备。")
         return storage, user_id, conversation_id, draft
@@ -94,7 +85,7 @@ class ChatMcpInstallService:
                 shadows_global=scope == "user" and any(item["scope"] == "global" and item["slug"] == row["slug"] for item in visible),
             )
             await storage.prepare_mcp_install_draft(draft, installation, {
-                "row": snapshot, "tenant_id": str(context.tenant_id), "project_id": context.project_id,
+                "binding": draft["approval_binding"], "row": snapshot, "tenant_id": str(context.tenant_id), "project_id": context.project_id,
                 "preference": preference, "base_preference": base_preference, "connection_status": "untested",
             })
             return {"status": "unchanged" if operation == "unchanged" else "prepared", "installation": installation,
@@ -135,14 +126,15 @@ class ChatMcpInstallService:
     async def confirm(self, context, installation):
         try:
             storage = self.chat.runtime.require_ready()
-            async with storage.account_guard():
-                storage, user_id, conversation_id, draft = await self._draft(context, installation["draft_id"], installation)
-                if draft["installed_id"]:
-                    return draft["payload"]["result"]
-                row = await self._prepared_row(context, user_id, draft, installation, verify_target=False)
-                return await storage.commit_mcp_install(
-                    installation["draft_id"], user_id, conversation_id, installation, row,
-                )
+            storage, user_id, conversation_id, draft = await self._draft(context, installation["draft_id"], installation)
+            if draft["installed_id"]:
+                return draft["payload"]["result"]
+            row = await self._prepared_row(context, user_id, draft, installation, verify_target=False)
+            saved = await storage.commit_mcp_install(
+                installation["draft_id"], user_id, conversation_id, installation, row,
+            )
+            self.management.invalidate_tool_cache(row)
+            return saved
         except (McpConfigError, McpConflictError) as exc:
             return {"status": "error", "message": str(exc)}
         except Exception:

@@ -12,12 +12,12 @@ from uuid import UUID, uuid4
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg_pool import AsyncConnectionPool
 
-from melonclaw.core.agent import build_research_agent
+from melonclaw.agent.chat import build_research_agent
+from melonclaw.agent.profile import BuiltAgent
 from melonclaw.core.config import Settings, load_settings
 from melonclaw.core.model_catalog import (
     ResolvedModel,
     catalog_item,
-    is_custom_model_id,
 )
 from melonclaw.core.tracing import Tracing
 from melonclaw.core.user_input import normalize_capabilities
@@ -33,9 +33,9 @@ from melonclaw.database import (
 from melonclaw.memory import MemoryService
 from melonclaw.output.formatting import sanitize_text
 from melonclaw.repository import BusinessRepository
-from melonclaw.services.mcp import resolve_user_mcp_servers
+from melonclaw.services.mcp import mcp_domain, mcp_domains, resolve_user_mcp_servers
 from melonclaw.services.mcp_discovery import McpDiscoveryCoordinator
-from melonclaw.services.mcp_tool_cache import McpToolCache
+from melonclaw.services.mcp_tool_cache import DiscoveryInvalidated, McpToolCache
 from melonclaw.services.model_resolution import ModelResolutionMixin
 from melonclaw.services.skill_snapshot import clear_stale_snapshots, skill_snapshot
 from melonclaw.services.skill_state import evaluate_skills
@@ -75,7 +75,7 @@ class ChatRuntime(ModelResolutionMixin):
     task_history_provider: Any | None = None
     task_configuration_provider: Any | None = None
     knowledge_provider: Any | None = None
-    workspace_agents: dict[Any, Any] | None = None
+    workspace_agents: dict[Any, BuiltAgent] | None = None
     agent_build_locks: dict[Any, _AgentBuildLock] = field(default_factory=dict)
     mcp_discovery: McpDiscoveryCoordinator = field(default_factory=McpDiscoveryCoordinator)
     mcp_tool_cache: McpToolCache = field(default_factory=McpToolCache)
@@ -197,7 +197,7 @@ class ChatRuntime(ModelResolutionMixin):
         }
         if not valid:
             return
-        self.mcp_tool_cache.schedule_warmup(valid, allowlists)
+        self.mcp_tool_cache.schedule_warmup(valid, allowlists, domains={row["slug"]: mcp_domain(row)})
 
     @property
     def ready(self) -> bool:
@@ -312,15 +312,7 @@ class ChatRuntime(ModelResolutionMixin):
         if self.settings is None:
             return {"items": [], "default_model_id": ""}
         storage = self.require_ready()
-        rows = await storage.list_visible_model_rows(user_id)
-        items = []
-        for row in rows:
-            provider_row = await storage.get_provider_row(row["provider_key"])
-            if provider_row is not None:
-                effective = await self._model_api_key(row, provider_row, user_id)
-                items.append(
-                    catalog_item(row, {**provider_row, "api_key": effective})
-                )
+        items = [catalog_item(row, provider) for row, provider in await storage.visible_model_pairs(user_id)]
         available = sorted(
             [item for item in items if item["available"]],
             key=lambda item: (not item["is_default"], item["scope"] != "user" if item["is_default"] else item["scope"] != "global"),
@@ -344,22 +336,11 @@ class ChatRuntime(ModelResolutionMixin):
     async def model_for_message(
         self, user_id: str, message: dict[str, Any]
     ) -> ResolvedModel:
-        """从消息的模型快照恢复模型绑定；快照为空时回落到当前默认模型。
-
-        自定义模型被删除或停用后，历史消息回放回落到当前默认模型，
-        避免旧会话因配置消失而无法打开。
-        """
-
-        snapshot = message.get("model") or {}
-        model_id = snapshot.get("id")
-        if model_id and is_custom_model_id(str(model_id)):
-            try:
-                return await self.resolve_model(user_id, str(model_id))
-            except ValueError:
-                return await self._resolve_default_model(user_id)
-        return await self.resolve_model(
-            user_id, str(model_id) if model_id else None
-        )
+        """恢复执行必须使用原绑定，不能替换为另一模型。"""
+        key = (message.get("model") or {}).get("id")
+        if not key:
+            raise ValueError("缺少原消息的模型绑定，无法恢复。")
+        return await self.resolve_model(user_id, key)
 
     def require_ready(self) -> BusinessRepository:
         if not self.ready:
@@ -412,9 +393,9 @@ class ChatRuntime(ModelResolutionMixin):
         capabilities: object = None,
         *,
         user_context=None,
-        fallback_default=False,
-    ) -> Any:
-        """六因子内存缓存；资源读取、模型解析和 Skill 扫描只在未命中时执行。"""
+        restoring=False,
+    ) -> BuiltAgent:
+        """按版本和 MCP 代次复用内存缓存；资源读取、模型解析和 Skill 扫描只在未命中时执行。"""
         storage = self.require_ready()
         if self.settings is None or self.checkpointer is None or self.memory_service is None:
             raise RuntimeError("Agent 仍在启动，请稍候。")
@@ -426,14 +407,16 @@ class ChatRuntime(ModelResolutionMixin):
             raise ValueError("用户不存在或所属租户已停用。")
         capabilities = normalize_capabilities(capabilities)
         selection = model.profile_id if isinstance(model, ResolvedModel) else model
-        model_key = ("message" if fallback_default else "explicit", selection) if selection else ("default",)
+        if restoring and not selection:
+            raise ValueError("缺少原消息的模型绑定，无法恢复。")
+        model_key = ("message" if restoring else "explicit", selection) if selection else ("default",)
         workspace_key = (
             f"project:{user_id}:{project['id']}" if project is not None
             else f"conversation:{user_id}:{conversation['id']}"
         )
         for _attempt in range(3):
             generation = await storage.resource_versions.read(user_id)
-            mcp_epoch = self.mcp_tool_cache.recovery_epoch
+            mcp_epoch = self.mcp_tool_cache.epoch_for(user_id)
             key = (workspace_key, context.tenant_id, model_key, capabilities, *generation, mcp_epoch)
             cached = self.workspace_agents.pop(key, None)
             if cached is not None:
@@ -445,19 +428,14 @@ class ChatRuntime(ModelResolutionMixin):
                 async with build_lock.lock:
                     if (
                         generation != await storage.resource_versions.read(user_id)
-                        or mcp_epoch != self.mcp_tool_cache.recovery_epoch
+                        or mcp_epoch != self.mcp_tool_cache.epoch_for(user_id)
                     ):
                         continue
                     cached = self.workspace_agents.pop(key, None)
                     if cached is not None:
                         self.workspace_agents[key] = cached
                         return cached
-                    try:
-                        resolved_model = await self.resolve_model(user_id, selection)
-                    except ValueError:
-                        if not fallback_default or not selection or not is_custom_model_id(selection):
-                            raise
-                        resolved_model = await self._resolve_default_model(user_id)
+                    resolved_model = await self.resolve_model(user_id, selection)
                     skill_state, mcp_rows, environment = await asyncio.gather(
                         skill_snapshot(storage, user_id, self.settings.data_root, self._catalog_for(user_id)),
                         storage.list_visible_mcp_rows(user_id),
@@ -465,10 +443,12 @@ class ChatRuntime(ModelResolutionMixin):
                     )
                     _, skill_dirs, skill_references = skill_state
                     mcp_servers, mcp_allowlists = resolve_user_mcp_servers(mcp_rows)
-                    mcp_discovery = await self.mcp_tool_cache.get_or_discover(
-                        mcp_servers,
-                        mcp_allowlists,
-                    )
+                    try:
+                        mcp_discovery = await self.mcp_tool_cache.get_or_discover(
+                            mcp_servers, mcp_allowlists, domains=mcp_domains(mcp_rows),
+                        )
+                    except DiscoveryInvalidated:
+                        continue
                     agent = await build_research_agent(
                         self.settings, checkpointer=self.checkpointer,
                         workspace_dir=self.workspace_dir(conversation, project),
@@ -478,27 +458,19 @@ class ChatRuntime(ModelResolutionMixin):
                         mcp_install_provider=self.mcp_install_provider,
                         environment_provider=self.environment_provider,
                         task_history_provider=self.task_history_provider,
-                        task_configuration_provider=self.task_configuration_provider,
+                        task_configuration_provider=self.task_configuration_provider if project is None else None,
                         knowledge_provider=self.knowledge_provider,
                         client_capabilities=capabilities, mcp_servers=mcp_servers,
                         mcp_tool_allowlists=mcp_allowlists, mcp_discovery=mcp_discovery,
                         skill_dirs=skill_dirs, immutable_skills=True,
+                        skill_references=tuple(skill_references),
                         environment=environment,
                     )
-                    agent.melonclaw_skill_references = skill_references
-                    agent.melonclaw_resolved_model = resolved_model
-                    if generation != await storage.resource_versions.read(user_id):
+                    if (generation != await storage.resource_versions.read(user_id)
+                            or mcp_epoch != self.mcp_tool_cache.epoch_for(user_id)):
                         continue
-                    store_key = (
-                        workspace_key,
-                        context.tenant_id,
-                        model_key,
-                        capabilities,
-                        *generation,
-                        self.mcp_tool_cache.recovery_epoch,
-                    )
-                    if not agent.melonclaw_mcp_failed:
-                        self.workspace_agents[store_key] = agent
+                    if not agent.mcp_failed:
+                        self.workspace_agents[key] = agent
                     while len(self.workspace_agents) > max(1, self.settings.agent_cache_entries):
                         self.workspace_agents.pop(next(iter(self.workspace_agents)))
                     return agent

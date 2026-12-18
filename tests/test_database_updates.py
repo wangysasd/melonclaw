@@ -9,8 +9,8 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from melonclaw.core.database_url import normalize_async_database_url
 from melonclaw.core.passwords import verify_password
-from melonclaw.database.connection import normalize_async_database_url
 from melonclaw.database.update_runner import apply_schema_updates
 
 

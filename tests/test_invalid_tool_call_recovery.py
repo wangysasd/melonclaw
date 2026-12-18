@@ -12,7 +12,7 @@ from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from melonclaw.core.agent import AgentContext
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.genui_budget import GenUIMessageBudget
 from melonclaw.core.tool_redaction import ToolResultRedactionMiddleware
 from melonclaw.middleware.genui_budget import GenUIAttemptBudgetMiddleware

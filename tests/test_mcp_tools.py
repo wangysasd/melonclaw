@@ -1,3 +1,4 @@
+import asyncio
 import os
 import unittest
 from types import SimpleNamespace
@@ -28,6 +29,23 @@ class HttpError(Exception):
 
 
 class McpToolLoadingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_empty_public_loader_does_not_discover_or_add_a_catalog(self):
+        with patch("melonclaw.tool.tools.discover_mcp_tools") as discover:
+            self.assertEqual(await load_mcp_tools({}), [])
+            discover.assert_not_called()
+
+    async def test_public_loader_propagates_cancellation(self):
+        with patch("melonclaw.tool.tools.discover_mcp_tools", side_effect=asyncio.CancelledError):
+            with self.assertRaises(asyncio.CancelledError):
+                await load_mcp_tools({"sample": {}})
+
+    async def test_public_loader_sanitizes_unexpected_failure(self):
+        with patch("melonclaw.tool.tools.discover_mcp_tools", side_effect=ValueError("private-input")):
+            with self.assertRaisesRegex(RuntimeError, "sample.*MCP 连接或协议错误") as caught:
+                await load_mcp_tools({"sample": {}})
+        self.assertNotIn("private-input", str(caught.exception))
+        self.assertTrue(caught.exception.__suppress_context__)
+
     async def test_failed_server_does_not_block_successful_server(self):
         servers = {
             "healthy": {"transport": "http", "url": "https://healthy.test/mcp"},
@@ -312,3 +330,19 @@ def test_partial_allowlist_keeps_existing_tools_and_ignores_new_tools():
         assert not result.transient_failures
 
     asyncio.run(run())
+
+
+def test_conflicting_authorized_mcp_definitions_reject_server():
+    import asyncio
+
+    class Client:
+        def __init__(self, servers):
+            pass
+
+        async def get_tools(self, **kwargs):
+            return [FakeTool("same"), FakeTool("same")]
+
+    with patch("melonclaw.tool.tools.MultiServerMCPClient", Client):
+        result = asyncio.run(discover_mcp_tools({"demo": {}}, {"demo": ("same",)}))
+    assert not result.tools and not result.catalog
+    assert result.failures == {"demo": "工具定义无效，请检查 MCP 服务。"}

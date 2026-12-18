@@ -2,7 +2,7 @@ import { Alert, Button, Form, Input, Popover } from "antd";
 import { InfoCircleOutlined } from "@ant-design/icons";
 import { useEffect, useRef, useState } from "react";
 import {
-  getAuthConfig, login, loginWithSms, passwordlessLogin, registerAccount, resetPasswordWithSms, sendSmsChallenge,
+  type AuthConfig, getAuthConfig, login, loginWithSms, passwordlessLogin, registerAccount, resetPasswordWithSms, sendSmsChallenge,
 } from "../api/auth";
 import {
   clearLoginDraft, readLoginDraft, remainingSeconds, writeLoginDraft, type LoginDraft, type LoginMode,
@@ -10,8 +10,9 @@ import {
 import { SmsPurposeNote } from "./SmsPurposeNote";
 
 export function AuthPanel({
-  onRegisterDraftSaver,
+  authConfig, onRegisterDraftSaver,
 }: {
+  authConfig?: AuthConfig;
   onRegisterDraftSaver?: (saver: (() => void) | null) => void;
 }) {
   const [form] = Form.useForm();
@@ -30,7 +31,7 @@ export function AuthPanel({
 
   useEffect(() => {
     let active = true;
-    void getAuthConfig().then((config) => {
+    void (authConfig ? Promise.resolve(authConfig) : getAuthConfig()).then((config) => {
       if (!active) return;
       setPasswordless(config.passwordless);
       setRegistration(Boolean(config.registration));
@@ -49,10 +50,7 @@ export function AuthPanel({
       if (draft.mode === "password") {
         form.setFieldsValue({
           login_identifier: draft.login_identifier,
-          login_secret: draft.login_secret,
-          confirm_secret: draft.confirm_secret,
           phone_number: draft.phone_number,
-          verify_code: draft.verify_code,
         });
       } else {
         pending.current = draft;
@@ -60,7 +58,7 @@ export function AuthPanel({
       }
     }).catch(() => { if (active) setError("无法连接服务，请稍后刷新重试。"); });
     return () => { active = false; };
-  }, [form]);
+  }, [authConfig, form]);
 
   useEffect(() => {
     if (mode === "password" && prefillUser.current) {
@@ -71,10 +69,7 @@ export function AuthPanel({
     if (!draft || draft.mode !== mode) return;
     form.setFieldsValue({
       login_identifier: draft.login_identifier,
-      login_secret: draft.login_secret,
-      confirm_secret: draft.confirm_secret,
       phone_number: draft.phone_number,
-      verify_code: draft.verify_code,
     });
     pending.current = null;
   }, [form, mode]);
@@ -105,10 +100,7 @@ export function AuthPanel({
     writeLoginDraft({
       mode,
       login_identifier: String(values.login_identifier ?? ""),
-      login_secret: String(values.login_secret ?? ""),
-      confirm_secret: String(values.confirm_secret ?? ""),
       phone_number: String(values.phone_number ?? ""),
-      verify_code: String(values.verify_code ?? ""),
       challengeId,
       waitUntil: wait > 0 ? Date.now() + wait * 1000 : 0,
     });

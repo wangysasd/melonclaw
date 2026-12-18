@@ -20,13 +20,31 @@ from langgraph.types import Overwrite
 from melonclaw.core.knowledge import KNOWLEDGE_TOOL_NAMES
 from melonclaw.core.task_policy import TaskExecutionError, TaskRunControl
 from melonclaw.core.tool_catalog import (
-    ENVIRONMENT_TOOL_NAMES,
     FIND_TOOLS_NAME,
-    MCP_INSTALL_TOOL_NAMES,
     CatalogSelectionState,
     catalog_fingerprint,
     selection_turn,
 )
+
+
+def _invalidate_pending(state):
+    """关闭上一目录排队回执，保持原消息位置和调用 ID，不在新目录重发。"""
+    pending = {r["id"] for r in state.get("tool_requests", ())}
+    processed = set((state.get("tool_pool") or {}).get("processed", ()))
+    return [ToolPoolMiddleware._receipt({"id": m.tool_call_id}, "unavailable", [], [])
+            for m in state["messages"] if isinstance(m, ToolMessage) and m.name == FIND_TOOLS_NAME
+            and m.tool_call_id in pending - processed and m.id == f"tool-discovery:{m.tool_call_id}"]
+
+
+class DirectToolsMiddleware(AgentMiddleware):
+    """直出时只维护私有状态通道，防止切回原目录后旧池复活。"""
+
+    state_schema = CatalogSelectionState
+
+    def before_model(self, state, runtime):
+        if state.get("tool_pool") or state.get("tool_requests"):
+            return {"tool_pool": {}, "tool_requests": Overwrite([]), "messages": _invalidate_pending(state)}
+        return None
 
 
 class ToolPoolMiddleware(AgentMiddleware):
@@ -37,14 +55,14 @@ class ToolPoolMiddleware(AgentMiddleware):
     def __init__(
         self, *, model: BaseChatModel, catalog_tools: list[Any], pool_size: int = 16,
         selection_size: int = 8, max_requests: int = 4, timeout_seconds: float = 10,
-        control: TaskRunControl | None = None,
+        control: TaskRunControl | None = None, scope: str = "standalone",
     ) -> None:
         super().__init__()
         if min(pool_size, selection_size, max_requests, timeout_seconds) <= 0:
             raise ValueError("工具池参数必须为正数。")
         self.catalog_tools = list(catalog_tools)
         self.catalog_names = frozenset(t.name for t in catalog_tools)
-        self.fingerprint = catalog_fingerprint(catalog_tools)
+        self.fingerprint = catalog_fingerprint(catalog_tools, scope=scope, pool_size=pool_size)
         self.pool_size = pool_size
         self.max_requests = max_requests
         self.timeout_seconds = timeout_seconds
@@ -57,14 +75,15 @@ class ToolPoolMiddleware(AgentMiddleware):
         previous = state.get("tool_pool")
         requests = [r for r in state.get("tool_requests", []) if r["turn_id"] == turn]
         pool = {"fingerprint": self.fingerprint, "turn_id": turn, "names": [], "processed": [], "outcome": "idle"}
-        if previous and previous["fingerprint"] == self.fingerprint:
-            pool["names"] = list(previous["names"])
+        if previous and previous["fingerprint"] != self.fingerprint:
+            # 同一轮消耗的发现额度仍计数，绝不重放旧目录请求。
+            pool["processed"] = [r["id"] for r in requests]
+            return {"tool_pool": pool, "tool_requests": Overwrite(requests), "messages": _invalidate_pending(state)}
+        if previous:
+            pool["names"] = [n for n in previous["names"] if n in self.catalog_names][-self.pool_size:]
             if previous["turn_id"] == turn:
                 pool["processed"] = list(previous["processed"])
                 pool["outcome"] = previous["outcome"]
-        elif previous:
-            # 旧目录请求不能在新目录下自动重放；新 find_tools 调用才重新选择。
-            pool["processed"] = [r["id"] for r in requests]
         pending = [r for r in requests[:self.max_requests] if r["id"] not in pool["processed"]]
         receipts = []
         if self.control is not None:
@@ -115,7 +134,7 @@ class ToolPoolMiddleware(AgentMiddleware):
         update = {"tool_pool": pool}
         if receipts:
             update["messages"] = receipts
-        if previous is None or previous["turn_id"] != turn:
+        if not previous or previous["turn_id"] != turn:
             update["tool_requests"] = Overwrite(requests)
         return update
 
@@ -179,17 +198,9 @@ class ToolPoolMiddleware(AgentMiddleware):
 
     @staticmethod
     def _turn_pinned_tools(request: ModelRequest) -> set[str]:
-        """本轮显式选库或服务端已提取受控草稿时，直接钉入对应只读/审批工具，免去一次 find_tools。"""
-        runtime = getattr(request, "runtime", None)
-        context = getattr(runtime, "context", None)
-        pinned: set[str] = set()
-        if getattr(context, "knowledge_base_ids", ()):
-            pinned.update(KNOWLEDGE_TOOL_NAMES)
-        if getattr(context, "has_environment_draft", False):
-            pinned.update(ENVIRONMENT_TOOL_NAMES)
-        if getattr(context, "has_mcp_draft", False):
-            pinned.update(MCP_INSTALL_TOOL_NAMES)
-        return pinned
+        """选库只影响当前请求，管理工具按角色常驻。"""
+        context = getattr(getattr(request, "runtime", None), "context", None)
+        return set(KNOWLEDGE_TOOL_NAMES) if getattr(context, "knowledge_base_ids", ()) else set()
 
     def filter_request(self, request: ModelRequest) -> ModelRequest:
         """摘要与主模型共用同一份 Checkpoint 可见工具规则。

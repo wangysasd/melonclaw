@@ -49,7 +49,7 @@ async def list_models(
 async def list_manageable_models(
     request: Request,
     user_id: str,
-    purpose: Literal["chat", "embedding", "document_parser"] = "chat",
+    purpose: Literal["chat"] = "chat",
 ) -> JSONResponse:
     manager = get_chat_service(request)
     if not manager.ready:
@@ -245,7 +245,7 @@ async def fetch_provider_remote_models(
     request: Request,
     provider_key: str,
     user_id: str,
-    purpose: Literal["chat", "embedding", "document_parser"] = "chat",
+    purpose: Literal["chat"] = "chat",
 ) -> JSONResponse:
     manager = get_chat_service(request)
     if not manager.ready:
@@ -304,10 +304,3 @@ async def delete_model(
         return JSONResponse({"ok": True})
     except Exception as exc:  # noqa: BLE001 - 统一返回安全错误
         return error_response(exc)
-
-
-@router.post("/api/models/{model_key}/test-connection")
-async def test_knowledge_model(request: Request, model_key: str):
-    from melonclaw.api.routes.knowledge import respond, storage
-    from melonclaw.services.knowledge_models import test_model_connection
-    return await respond(test_model_connection(storage(request), request.state.user.user_id, model_key))

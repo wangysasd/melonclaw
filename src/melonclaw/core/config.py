@@ -5,9 +5,13 @@ from __future__ import annotations
 import logging
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
+
+from melonclaw.core.database_url import derive_psycopg_database_url
 
 logger = logging.getLogger(__name__)
 _REPORT_WARNED: set[str] = set()
@@ -22,7 +26,7 @@ def _validate_persistent_root(root: Path) -> Path:
     return resolved
 
 
-def _create_workspace_root() -> Path:
+def _workspace_root() -> Path:
     """返回跨进程保留的工作区根目录。"""
 
     configured = os.getenv("MELONCLAW_WORKSPACE_DIR", "").strip()
@@ -32,11 +36,10 @@ def _create_workspace_root() -> Path:
         else Path.home() / ".melonclaw" / "workspaces"
     )
     workspace_root = _validate_persistent_root(workspace_root)
-    workspace_root.mkdir(parents=True, exist_ok=True)
     return workspace_root.resolve()
 
 
-def _create_data_root() -> Path:
+def _data_root() -> Path:
     """返回 Skill/MCP 等平台资源数据根目录，与 Agent 工作区隔离。
 
     这里的文件可能被 Agent 通过虚拟路径只读挂载，但绝不出现在 Shell 工作目录里；
@@ -50,7 +53,6 @@ def _create_data_root() -> Path:
         else Path.home() / ".melonclaw" / "data"
     )
     data_root = _validate_persistent_root(data_root)
-    data_root.mkdir(parents=True, exist_ok=True)
     return data_root.resolve()
 
 
@@ -138,7 +140,7 @@ class Settings:
     profile: str = ""
     jwt_secret: str = field(default="", repr=False)
     token_ttl_hours: int = 1000
-    data_root: Path = field(default_factory=_create_data_root)
+    data_root: Path = field(default_factory=_data_root)
     audit_dir: Path | None = None
     audit_alert_webhook_url: str = field(default="", repr=False)
     audit_alert_timeout_seconds: int = 2
@@ -315,8 +317,6 @@ class Settings:
     def psycopg_database_url(self) -> str:
         """把业务 asyncpg URL 派生为 Checkpointer 使用的 psycopg URL。"""
 
-        from melonclaw.database import derive_psycopg_database_url
-
         return derive_psycopg_database_url(self.database_url)
 
 
@@ -419,14 +419,40 @@ def _sms_config() -> dict[str, object]:
     }
 
 
+_active_settings: ContextVar[Settings | None] = ContextVar("application_settings", default=None)
+
+
+@contextmanager
+def settings_scope(settings: Settings):
+    token = _active_settings.set(settings)
+    try:
+        yield settings
+    finally:
+        _active_settings.reset(token)
+
+
+def prepare_directories(settings: Settings) -> None:
+    for directory in (settings.data_root, settings.workspace_root):
+        directory.mkdir(parents=True, exist_ok=True)
+
+
 def load_settings() -> Settings:
+    active = _active_settings.get()
+    if active is not None:
+        return active
+    settings = parse_settings()
+    prepare_directories(settings)
+    return settings
+
+
+def parse_settings() -> Settings:
     """读取应用环境配置。"""
 
     jwt_secret, token_ttl_hours = jwt_settings()
-    data_root = _create_data_root()
+    data_root = _data_root()
     sms = _sms_config()
     return Settings(
-        workspace_root=_create_workspace_root(),
+        workspace_root=_workspace_root(),
         assistant_name=os.getenv("MELONCLAW_NAME", "").strip() or "MelonClaw",
         operator_name=_operator_name(),
         profile=os.getenv("profile", ""),

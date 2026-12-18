@@ -15,6 +15,25 @@ async def model_text_with_activity(
     file_call = False
     redactor = StreamingRedactor()
     content_kind = "text"
+
+    def render(kind, fragment):
+        nonlocal content_kind
+        previous = redactor.pending
+        visible = redactor.feed(fragment)
+        # 换块不能强制 flush，普通文本仍归原块。无法分开的遮盖残片归起始块。
+        if previous and kind != content_kind:
+            if visible.startswith(previous):
+                yield content_kind, previous
+                visible = visible[len(previous):]
+            elif not visible:
+                return
+            else:
+                yield content_kind, visible
+                visible = ""
+        content_kind = kind
+        if visible:
+            yield kind, visible
+
     async for event in message_stream:
         event_name = event.get("event")
         if event_name == "content-block-start":
@@ -33,36 +52,22 @@ async def model_text_with_activity(
         if kind == "text-delta":
             text = delta.get("text", "")
             if text:
-                if content_kind != "text":
-                    tail = redactor.feed("", final=True)
-                    if tail:
-                        yield content_kind, tail
-                    redactor = StreamingRedactor()
-                content_kind = "text"
                 if report_activity and phase != "responding":
                     await output.put({"type": "run_phase", "phase": "responding"})
                 phase = "responding"
-                visible = redactor.feed(text)
-                if visible:
-                    yield "text", visible
+                for frame in render("text", text):
+                    yield frame
             continue
         next_phase = None
         if kind == "reasoning-delta":
             next_phase = "thinking"
             reasoning = delta.get("reasoning", "")
             if reasoning:
-                if content_kind != "reasoning":
-                    tail = redactor.feed("", final=True)
-                    if tail:
-                        yield content_kind, tail
-                    redactor = StreamingRedactor()
-                content_kind = "reasoning"
                 if report_activity and next_phase != phase:
                     await output.put({"type": "run_phase", "phase": next_phase})
                 phase = next_phase
-                visible = redactor.feed(reasoning)
-                if visible:
-                    yield "reasoning", visible
+                for frame in render("reasoning", reasoning):
+                    yield frame
             continue
         if kind == "tool-call-delta":
             next_phase = "preparing_file" if file_call else "preparing_tools"

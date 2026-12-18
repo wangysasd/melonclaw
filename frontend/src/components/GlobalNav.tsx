@@ -1,6 +1,6 @@
 import { AccountSettingsDialog } from "./AccountSettingsDialog";
 import { BindPhoneDialog } from "./BindPhoneDialog";
-import { getAuthConfig, getAuthSession, logout, type AuthUser } from "../api/auth";
+import { logout } from "../api/auth";
 import { readBindDraft } from "../lib/loginDraft";
 import { App as AntdApp } from "antd";
 import { Dropdown, Tooltip } from "antd";
@@ -11,24 +11,22 @@ import { Icon } from "./Icon";
 import { UserPicker } from "./UserPicker";
 import { ToolCatalogDialog } from "./ToolCatalogDialog";
 
-export type WorkspaceView = "knowledge" | "chat" | "tasks" | "resources" | "amp" | "mindera" | "admin" | "reports";
+export type WorkspaceView = "knowledge" | "chat" | "tasks" | "resources" | "admin" | "reports";
 
 function accountMenuContainer(trigger: HTMLElement) {
   return trigger.parentElement ?? document.body;
 }
 
-export function GlobalNav({ view, onHome, onResources, onAmp, onMindera, onAdmin, onTasks, onKnowledge, onFeedback }: {
+export function GlobalNav({ view, onHome, onResources, onAdmin, onTasks, onKnowledge, onFeedback }: {
   view: WorkspaceView;
   onHome: () => void;
   onTasks?: () => void;
   onKnowledge?: () => void;
   onResources: () => void;
-  onAmp: () => void;
-  onMindera: () => void;
   onAdmin?: () => void;
   onFeedback?: () => void;
 }) {
-  const session = useSession();
+  const session = useSession("directory");
   const { message } = AntdApp.useApp();
   const avatarButton = useRef<HTMLButtonElement>(null);
   const skipNextAvatarFocus = useRef(false);
@@ -36,33 +34,17 @@ export function GlobalNav({ view, onHome, onResources, onAmp, onMindera, onAdmin
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const [accountSettingsOpen, setAccountSettingsOpen] = useState(false);
   const [phoneOpen, setPhoneOpen] = useState(false);
-  const [smsLogin, setSmsLogin] = useState(false);
-  const [account, setAccount] = useState<AuthUser>();
-  const currentAccount = account?.user_id === session.userId ? account : undefined;
-  const phoneTail = currentAccount?.phone_tail;
-  const canBindPhone = Boolean(smsLogin && session.userId && session.userId !== "admin" && phoneTail === "");
+  const { account, smsLogin } = session;
+  const { phone_tail: phoneTail, permissions } = account;
+  const canBindPhone = permissions.bind_phone;
   const [statusOpen, setStatusOpen] = useState(false);
   useEffect(() => {
-    if (smsLogin && session.userId && session.userId !== "admin" && readBindDraft()) setPhoneOpen(true);
-  }, [smsLogin, session.userId]);
-  useEffect(() => {
-    let active = true;
-    void getAuthConfig().then((config) => {
-      if (active) setSmsLogin(Boolean(config.sms_login));
-    }).catch(() => { if (active) setSmsLogin(false); });
-    void getAuthSession().then((user) => {
-      if (active) setAccount(user);
-    }).catch(() => { if (active) setAccount(undefined); });
-    return () => { active = false; };
-  }, [session.userId]);
-  const phoneItem = smsLogin && session.userId && session.userId !== "admin"
-    ? phoneTail
-      ? { key: "phone", disabled: true, label: `手机尾号 ${phoneTail}` }
-      : phoneTail === "" ? { key: "phone", label: "绑定手机号" } : null
-    : null;
-  const current = session.users.find((user) => user.user_id === session.userId);
-  const nickname = current?.user_name_zh || current?.username || current?.display_name || "";
-  const fullName = nickname || session.userId || "正在加载用户…";
+    if (canBindPhone && readBindDraft(session.userId)) setPhoneOpen(true);
+  }, [canBindPhone, session.userId]);
+  const phoneItem = smsLogin && phoneTail
+    ? { key: "phone", disabled: true, label: `手机尾号 ${phoneTail}` }
+    : canBindPhone ? { key: "phone", label: "绑定手机号" } : null;
+  const fullName = account.user_name_zh || session.userId;
   const ready = session.status?.status === "ready";
   const statusLabel = !session.status ? "系统状态：加载中" : ready ? "系统状态：就绪" : "系统状态：需要检查配置";
   return (
@@ -84,16 +66,6 @@ export function GlobalNav({ view, onHome, onResources, onAmp, onMindera, onAdmin
           </button>
         </Tooltip>
         <Tooltip title="知识库" placement="right"><button className={`global-nav-button${view === "knowledge" ? " is-active" : ""}`} aria-label="知识库" aria-current={view === "knowledge" ? "page" : undefined} onClick={onKnowledge}><Icon name={view === "knowledge" ? "knowledge-books-filled" : "knowledge-books"} size={20} /></button></Tooltip>
-        {__MELONCLAW_IS_RMS_BRAND__ ? (
-          <>
-            <Tooltip title="AMP" placement="right" trigger={["hover", "focus"]}>
-              <button className={`global-nav-button global-nav-letter${view === "amp" ? " is-active" : ""}`} aria-label="AMP" aria-current={view === "amp" ? "page" : undefined} onClick={onAmp}>A</button>
-            </Tooltip>
-            <Tooltip title="Mindera" placement="right" trigger={["hover", "focus"]}>
-              <button className={`global-nav-button global-nav-letter${view === "mindera" ? " is-active" : ""}`} aria-label="Mindera" aria-current={view === "mindera" ? "page" : undefined} onClick={onMindera}>M</button>
-            </Tooltip>
-          </>
-        ) : null}
         <div className="global-nav-footer" onKeyDownCapture={(event) => {
           if (event.key !== "Escape" || !accountMenuOpen) return;
           if (event.target !== avatarButton.current && !(event.target instanceof Element && event.target.closest(".current-user-menu"))) return;
@@ -101,8 +73,8 @@ export function GlobalNav({ view, onHome, onResources, onAmp, onMindera, onAdmin
           setAccountMenuOpen(false);
           focusAvatar();
         }}>
-          {session.userId === "admin" ? <Tooltip title="系统管理" placement="right"><button className={`global-nav-button${view === "admin" ? " is-active" : ""}`} aria-label="系统管理" onClick={onAdmin}><Icon name="users" size={20} /></button></Tooltip> : null}
-          <UserPicker compact />
+          {permissions.manage_system ? <Tooltip title="系统管理" placement="right"><button className={`global-nav-button${view === "admin" ? " is-active" : ""}`} aria-label="系统管理" onClick={onAdmin}><Icon name="users" size={20} /></button></Tooltip> : null}
+          <UserPicker />
           <Tooltip title={statusLabel} placement="right" trigger={["hover", "focus"]}>
             <button className="global-nav-button" aria-label={statusLabel} aria-haspopup="dialog" aria-expanded={statusOpen} onClick={() => setStatusOpen(true)}>
               <Icon name={ready ? "shield-check" : session.status ? "circle-alert" : "loader-circle"} size={20} />
@@ -129,7 +101,7 @@ export function GlobalNav({ view, onHome, onResources, onAmp, onMindera, onAdmin
                 },
                 items: [
                   { key: "name", className: "current-user-menu-profile", label: <span className="current-user-profile">
-                    <span className="user-avatar" style={avatarStyle(session.userId)}>{current ? userInitials(fullName, session.userId) : "?"}</span>
+                    <span className="user-avatar" style={avatarStyle(session.userId)}>{userInitials(fullName, session.userId)}</span>
                     <span className="current-user-name">{fullName}</span>
                   </span> },
                   { type: "divider" },
@@ -141,7 +113,7 @@ export function GlobalNav({ view, onHome, onResources, onAmp, onMindera, onAdmin
               }}
             >
               <button ref={avatarButton} type="button" className="global-nav-button" aria-label={`当前用户：${fullName}`} aria-haspopup="menu" aria-expanded={accountMenuOpen}>
-                <span className="user-avatar" style={avatarStyle(session.userId)}>{current ? userInitials(fullName, session.userId) : "?"}</span>
+                <span className="user-avatar" style={avatarStyle(session.userId)}>{userInitials(fullName, session.userId)}</span>
               </button>
             </Dropdown>
           </Tooltip>
@@ -150,8 +122,8 @@ export function GlobalNav({ view, onHome, onResources, onAmp, onMindera, onAdmin
       <AccountSettingsDialog
         open={accountSettingsOpen}
         userId={session.userId}
-        tenantName={currentAccount?.tenant_name_zh}
-        accountStatus={current?.tenant_status}
+        tenantName={account.tenant_name_zh}
+        accountStatus={account.tenant_status}
         phoneTail={phoneTail}
         smsLogin={smsLogin}
         canBindPhone={canBindPhone}
@@ -160,7 +132,7 @@ export function GlobalNav({ view, onHome, onResources, onAmp, onMindera, onAdmin
           setAccountSettingsOpen(false);
           setPhoneOpen(true);
         } : undefined}
-        currentName={current?.user_name_zh || current?.username || session.userId || ""}
+        currentName={fullName}
         onClose={() => setAccountSettingsOpen(false)}
         afterClose={() => {
           if (skipNextAvatarFocus.current) {
@@ -171,8 +143,8 @@ export function GlobalNav({ view, onHome, onResources, onAmp, onMindera, onAdmin
         }}
         onSaved={() => session.refreshUsers()}
       />
-      {phoneOpen ? <BindPhoneDialog onClose={() => setPhoneOpen(false)} onBound={(tail) => setAccount((user) => user?.user_id === session.userId ? { ...user, phone_tail: tail } : user)} /> : null}
-      <ToolCatalogDialog open={statusOpen} userId={session.userId} status={session.status} modelOptions={session.modelOptions} onClose={() => setStatusOpen(false)} />
+      {phoneOpen && canBindPhone ? <BindPhoneDialog userId={session.userId} onClose={() => setPhoneOpen(false)} onBound={() => void session.refreshUsers()} /> : null}
+      <ToolCatalogDialog skillsLoading={session.skillsLoading} knownSkills={session.skillsError ? undefined : session.skills} open={statusOpen} userId={session.userId} status={session.status} modelOptions={session.modelOptions} onClose={() => setStatusOpen(false)} />
     </>
   );
 }

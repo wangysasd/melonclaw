@@ -16,11 +16,10 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import create_async_engine
 from test_task_agent import Model, resolved_model, settings_for
 from test_task_postgres import claim, database_fixture
-from test_task_postgres import install_model as install_task_model
 
-from melonclaw.core import agent as agent_module
-from melonclaw.core.agent import AgentContext, build_research_agent
-from melonclaw.core.hitl import build_user_input_resume_command, serialize_pending_user_question
+from melonclaw.agent import chat as agent_module
+from melonclaw.agent.chat import build_research_agent
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.interpreter import INTERPRETER_PTC_TOOLS
 from melonclaw.core.task_configuration import TaskChanges
 from melonclaw.core.user_input import USER_INPUT_CAPABILITY
@@ -28,6 +27,7 @@ from melonclaw.database.schema import chat_conversations, chat_messages, task_op
 from melonclaw.repository import BusinessRepository
 from melonclaw.repository.task_history import capture_history, load_history
 from melonclaw.services.accounts import AccountService
+from melonclaw.services.hitl import build_user_input_resume_command, serialize_pending_user_question
 from melonclaw.services.runtime import ChatRuntime
 from melonclaw.services.task_configuration import TaskConfigurationService
 from melonclaw.services.tasks import TaskService
@@ -39,7 +39,11 @@ CREATION = {"name": "连载小说", "instruction": "写30集小说，每次一�
 
 
 def install_model(monkeypatch):
-    install_task_model(monkeypatch)
+    async def resolve(self, user_id, model_id, **kwargs):
+        if model_id != "offline":
+            raise ValueError("模型不可用")
+        return resolved_model()
+    monkeypatch.setattr(TaskService, "resolve_model", resolve)
 
     async def system_default(*args, **kwargs):
         return resolved_model()
@@ -48,7 +52,7 @@ def install_model(monkeypatch):
 
 def runtime_for(storage, tmp_path):
     async def models(user_id):
-        return {"items": [{"id": "custom:offline", "display_name": "离线模型", "available": True,
+        return {"items": [{"id": "offline", "display_name": "离线模型", "available": True,
                            "scope": "global", "is_default": True}]}
     return SimpleNamespace(require_ready=lambda: storage, settings=settings_for(tmp_path), models=models)
 
@@ -62,13 +66,13 @@ async def turn(storage, cid=None, *, user_id="admin", tenant_id="system", projec
     request_id = str(uuid4())
     pair = await storage.create_message_pair(
         cid, user_id, project_id, request_id, content,
-        attachment_ids=[], model_id="custom:offline", model_provider="offline",
+        attachment_ids=[], model_id="offline", model_provider="offline",
         model_name="offline", model_display_name="离线", model_supports_image=False,
         max_attachment_count=4, max_total_bytes=1000,
     )
     return AgentContext(user_id=user_id, tenant_id=tenant_id, tenant_name="测试",
                         conversation_id=str(cid), user_message_id=pair.user_message["id"],
-                        request_id=request_id, model_id="custom:offline",
+                        request_id=request_id, model_id="offline",
                         project_id=str(project_id) if project_id else "")
 
 
@@ -107,23 +111,23 @@ def test_system_default_ignores_chat_and_personal_default_and_replay_survives_sw
             await default_models(storage)
             await storage.upsert_user_provider_key(provider_key="offline", user_id="admin", api_key="personal-placeholder")
             runtime = database_runtime(storage, tmp_path)
-            assert (await runtime.models("admin"))["default_model_id"] == "custom:personal"
+            assert (await runtime.models("admin"))["default_model_id"] == "personal"
             provider = TaskConfigurationService(runtime)
-            context = replace(await turn(storage), model_id="custom:a-chat")
+            context = replace(await turn(storage), model_id="a-chat")
             inspected = await provider.configure(context, "inspect")
-            assert inspected["default_model_id"] == "custom:z-system"
+            assert inspected["default_model_id"] == "z-system"
             saved = await save(provider, context)
             assert saved["status"] == "saved", saved
-            assert saved["task"]["definition"]["model_id"] == "custom:z-system"
+            assert saved["task"]["definition"]["model_id"] == "z-system"
             await storage.set_default_model("a-chat")
             assert await save(provider, context) == saved
             edited = await save(provider, context, {"name": "改名"}, 1, "rename")
-            assert edited["task"]["definition"]["model_id"] == "custom:z-system"
+            assert edited["task"]["definition"]["model_id"] == "z-system"
             fresh = await turn(storage)
-            assert (await save(provider, fresh))["task"]["definition"]["model_id"] == "custom:a-chat"
+            assert (await save(provider, fresh))["task"]["definition"]["model_id"] == "a-chat"
             explicit = await turn(storage)
-            choice = await save(provider, explicit, {**CREATION, "model_id": "custom:personal"})
-            assert choice["task"]["definition"]["model_id"] == "custom:personal"
+            choice = await save(provider, explicit, {**CREATION, "model_id": "personal"})
+            assert choice["task"]["definition"]["model_id"] == "personal"
     asyncio.run(run())
 
 
@@ -140,7 +144,7 @@ def test_unavailable_system_default_is_explicit_error_without_model_fallback(tmp
             else:
                 await storage.update_provider_row("offline", api_key=None)
             provider = TaskConfigurationService(database_runtime(storage, tmp_path))
-            context = replace(await turn(storage), model_id="custom:a-chat")
+            context = replace(await turn(storage), model_id="a-chat")
             inspected = await provider.configure(context, "inspect")
             assert inspected["default_model_id"] is None
             failed = await save(provider, context)
@@ -148,9 +152,9 @@ def test_unavailable_system_default_is_explicit_error_without_model_fallback(tmp
             assert "系统默认模型" in failed["message"]
             assert (await TaskService(provider.runtime.settings, storage).repository.list_tasks("admin"))["total"] == 0
             if state != "no_credentials":
-                explicit = await save(provider, context, {**CREATION, "model_id": "custom:a-chat"})
+                explicit = await save(provider, context, {**CREATION, "model_id": "a-chat"})
                 assert explicit["status"] == "saved"
-                assert explicit["task"]["definition"]["model_id"] == "custom:a-chat"
+                assert explicit["task"]["definition"]["model_id"] == "a-chat"
     asyncio.run(run())
 
 
@@ -164,12 +168,12 @@ def test_create_binds_current_chat_without_synthetic_messages_and_replays(monkey
             context = await turn(storage)
             inspected = await provider.configure(context, "inspect")
             assert inspected["version"] == 0 and inspected["task"] is None
-            assert inspected["default_model_id"] == "custom:offline"
+            assert inspected["default_model_id"] == "offline"
             assert inspected["now"].endswith("+08:00")
             saved, replay = await asyncio.gather(save(provider, context), save(provider, context))
             assert saved == replay and saved["status"] == "saved"
             assert saved["task"]["conversation_id"] == context.conversation_id
-            assert saved["task"]["definition"]["model_id"] == "custom:offline"
+            assert saved["task"]["definition"]["model_id"] == "offline"
             assert saved["task"]["status"] == "enabled"
             assert saved["next_run_at_beijing"].endswith("T09:00:00+08:00")
             async with storage.engine.connect() as conn:
@@ -202,7 +206,7 @@ def test_partial_edit_pause_and_future_run_use_new_config_without_changing_snaps
             assert changed["status"] == "saved"
             definition = changed["task"]["definition"]
             assert definition["instruction"] == CREATION["instruction"]
-            assert definition["name"] == CREATION["name"] and definition["model_id"] == "custom:offline"
+            assert definition["name"] == CREATION["name"] and definition["model_id"] == "offline"
             assert (await service.get_run("admin", UUID(old["id"])))["config_snapshot"]["definition"]["schedule"]["local_time"] == "09:00"
             assert (await save(provider, context, {"name": "过期配置"}, 1, "stale"))["code"] == "version_conflict"
             assert await storage.task_queue.finish(owned, status="succeeded", result="第一集")
@@ -338,11 +342,11 @@ def test_real_model_and_identity_resolution_with_one_connection(tmp_path):
                 context = await turn(storage)
                 inspected = await asyncio.wait_for(provider.configure(context, "inspect"), 3)
                 assert inspected["status"] == "ready", inspected
-                assert inspected["available_models"] == [{"id": "custom:offline", "name": "离线模型"}]
+                assert inspected["available_models"] == [{"id": "offline", "name": "离线模型"}]
                 saved = await asyncio.wait_for(save(provider, context), 3)
                 assert saved["status"] == "saved"
                 assert "offline-placeholder" not in json.dumps(saved)
-                assert (await save(provider, context, {"model_id": "custom:missing"}, 1, "wrong-model"))["code"] == "model_unavailable"
+                assert (await save(provider, context, {"model_id": "missing"}, 1, "wrong-model"))["code"] == "model_unavailable"
             finally:
                 await engine.dispose()
     asyncio.run(run())
@@ -362,14 +366,14 @@ def test_chat_task_without_system_default_waits_for_model_choice_then_saves(monk
         return []
 
     monkeypatch.setattr(agent_module, "build_agent_tools", no_tools)
-    selected_id = "custom:a-chat"
+    selected_id = "a-chat"
     changes = {"name": "晚安祝福", "instruction": "每天发一段晚安祝福。",
                "schedule": {"kind": "daily", "local_time": "19:25"}, "model_id": selected_id}
     model = ToolModel(responses=[
         AIMessage(content="", tool_calls=[{"name": "configure_task", "args": {"action": "inspect"}, "id": "inspect"}]),
         AIMessage(content="", tool_calls=[{"name": "ask_user", "args": {
             "question": "请选择每天 19:25 执行晚安任务的模型",
-            "options": [{"id": "custom:z-system", "label": "z-system"},
+            "options": [{"id": "z-system", "label": "z-system"},
                         {"id": selected_id, "label": "a-chat"}],
         }, "id": "choose-model"}]),
         AIMessage(content="", tool_calls=[{"name": "configure_task", "args": {
@@ -385,12 +389,13 @@ def test_chat_task_without_system_default_waits_for_model_choice_then_saves(monk
             await storage.update_model_row("z-system", is_default=False)
             runtime = database_runtime(storage, tmp_path)
             context = await turn(storage, content="创建一个任务，每天晚上19点25给我发一段晚安的祝福。")
-            agent = await build_research_agent(
+            built = await build_research_agent(
                 runtime.settings, model=resolved_model(), workspace_dir=tmp_path / "workspace",
                 checkpointer=InMemorySaver(), runtime_backend=StateBackend(),
                 client_capabilities=[USER_INPUT_CAPABILITY],
                 task_configuration_provider=TaskConfigurationService(runtime),
             )
+            agent = built.graph
             config = {"configurable": {"thread_id": context.conversation_id}}
             paused = await agent.ainvoke({"messages": [HumanMessage(
                 id=context.user_message_id, content="每天晚上19点25给我发一段晚安的祝福。",
@@ -437,7 +442,6 @@ def test_actual_chat_agent_calls_tool_and_subagent_cannot_configure(monkeypatch,
         return []
     monkeypatch.setattr(agent_module, "build_agent_tools", no_tools)
     model = ToolModel(responses=[
-        AIMessage(content="", tool_calls=[{"name": "find_tools", "args": {"query": "配置定时任务", "tool_names": ["configure_task"]}, "id": "find"}]),
         AIMessage(content="", tool_calls=[{"name": "configure_task", "args": {"action": "inspect"}, "id": "inspect"}]),
         AIMessage(content="", tool_calls=[{"name": "configure_task", "args": {"action": "save", "changes": CREATION, "expected_version": 0}, "id": "save"}]),
         AIMessage(content="任务已创建，每天北京时间9点继续写一集。"),
@@ -450,15 +454,16 @@ def test_actual_chat_agent_calls_tool_and_subagent_cannot_configure(monkeypatch,
         async with database_fixture() as storage:
             runtime = runtime_for(storage, tmp_path)
             context = await turn(storage)
-            agent = await build_research_agent(runtime.settings, model=resolved_model(),
+            built = await build_research_agent(runtime.settings, model=resolved_model(),
                 workspace_dir=tmp_path / "workspace", checkpointer=InMemorySaver(),
                 runtime_backend=StateBackend(), task_configuration_provider=TaskConfigurationService(runtime))
+            agent = built.graph
             config = {"configurable": {"thread_id": context.conversation_id}}
             result = await agent.ainvoke({"messages": [HumanMessage(id=context.user_message_id, content="每天9点写一集，共30集。") ]}, config, context=context)
             results = [m for m in result["messages"] if isinstance(m, ToolMessage) and m.name == "configure_task"]
             assert len(results) == 2 and all(m.status == "success" for m in results)
             assert json.loads(results[-1].content)["task"]["conversation_id"] == context.conversation_id
-            assert "configure_task" not in model.bindings[0]
+            assert "configure_task" in model.bindings[0] and "find_tools" not in model.bindings[0]
             assert "configure_task" in model.bindings[1]
             # 子 Agent 主动尝试同名工具也无法执行实际写入。
             model.responses = [

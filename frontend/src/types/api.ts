@@ -211,7 +211,7 @@ export interface ManageableProvider {
 /** GET /api/models/manage 返回的可管理自定义模型；连接与凭据归供应商。 */
 export interface ManageableModel {
   id: string;
-  purpose: "chat" | "embedding" | "document_parser";
+  purpose: "chat";
   model_key: string;
   /** 归属的模型供应商。 */
   provider_key: string;
@@ -337,14 +337,38 @@ export interface DisplayEvent {
   [key: string]: unknown;
 }
 
+export interface ExecutionSnapshot {
+  run_id: string;
+  through: number;
+  steps: AssistantStep[];
+  observations: DisplayEvent[];
+  timings: RunTimings;
+}
+
+export interface ExecutionFrame {
+  type: "execution";
+  conversation_id: string;
+  message_id: string;
+  run_id: string;
+  sequence: number;
+  event_id: string;
+  kind: StreamEvent["type"];
+  status: string | null;
+  step_id: string | null;
+  subagent_id: string | null;
+  parent_subagent_id: string | null;
+  call_id: string | null;
+  parent_call_id: string | null;
+  payload: StreamEvent;
+}
+
 export interface Message {
   seq?: number;
   id: string;
   role: string;
   status: MessageStatus;
   content: string;
-  /** 新协议始终返回完整的助手步骤快照；空数组表示本轮没有过程步骤。 */
-  assistant_steps: AssistantStep[];
+  execution_snapshot: Partial<ExecutionSnapshot>;
   ui_specs?: GenUISpec[];
   artifacts: ({ path: string } | { attachment_id: string })[];
   execution_duration_ms?: number | null;
@@ -352,8 +376,6 @@ export interface Message {
   error_code?: string | null;
   model?: MessageModel | null;
   display_metadata?: TaskMessageContext & {
-    timings?: RunTimings;
-    events?: DisplayEvent[];
     skill?: { id: string; display_name: string };
     capabilities?: string[];
   } | null;
@@ -561,7 +583,13 @@ export interface RunTimings {
   activities: RunActivity[];
 }
 
-export type StreamEvent =
+interface SavedExecution {
+  execution_snapshot?: Partial<ExecutionSnapshot>;
+  ui_specs?: GenUISpec[];
+  execution_duration_ms?: number | null;
+}
+
+export type StreamEvent = SavedExecution & (
   | { type: "model_usage"; call_id: string; kind: "main" | "selection" | "summary" | "subagent"; model_id: string; status: "started" | "completed" | "failed"; estimated_input_tokens: number; input_tokens: number | null; output_tokens: number | null; cache_read_tokens: number | null }
   | { type: "context_usage"; scope: "main" | "subagent"; estimated_input_tokens: number; context_window: number; summary_trigger_tokens: number }
   | RunActivity
@@ -683,15 +711,14 @@ export type StreamEvent =
       request_id?: string;
       content: string;
       /** 终态权威快照；前端不再从局部增量推断最终步骤。 */
-      assistant_steps: AssistantStep[];
+      execution_snapshot: ExecutionSnapshot;
       ui_specs?: GenUISpec[];
       artifacts: ({ path: string } | { attachment_id: string })[];
       execution_duration_ms?: number | null;
-      timings?: RunTimings;
       replayed?: boolean;
     }
   | { type: "done"; message_id?: string; terminal_reason?: string; replayed?: boolean }
-  | { type: "error"; message?: string; message_id?: string; error_code?: string };
+  | { type: "error"; message?: string; message_id?: string; error_code?: string });
 
 /**
  * 注意：不要加 { type: string } 兜底成员，会破坏判别联合的窄化；

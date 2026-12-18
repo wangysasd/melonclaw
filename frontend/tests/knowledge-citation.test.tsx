@@ -121,7 +121,7 @@ describe("knowledge source citations", () => {
 });
 
 it("opens only knowledge links that belong to this answer's tool results", async () => {
-  const message = { assistantSteps: [{ id: "s", ordinal: 1, content: "", status: "completed" as const, is_final: true, tool_calls: [{ call_id: "c", name: "search_knowledge", batch_index: 0, status: "completed" as const, result_preview: "展示预览已截断", knowledge_sources: [{ title: "研报", kind: "source_chunk", source_url: href, listed: true }] }] }], events: [] };
+  const message = { steps: [{ id: "s", ordinal: 1, content: "", status: "completed" as const, is_final: true, tool_calls: [{ call_id: "c", name: "search_knowledge", batch_index: 0, status: "completed" as const, result_preview: "展示预览已截断", knowledge_sources: [{ title: "研报", kind: "source_chunk", source_url: href, listed: true }] }] }], observations: [] };
   const sources = messageKnowledgeSources(message, window.location.origin);
   expect(sources.enforce).toBe(true);
   expect(sources.listed.map((item) => item.title)).toEqual(["研报"]);
@@ -136,7 +136,7 @@ it("opens only knowledge links that belong to this answer's tool results", async
 
 it.each([6, 20])("keeps all %i structured citations independently of truncated previews", async (count) => {
   const cards = Array.from({ length: count }, (_, index) => ({ title: `来源${index}`, source_url: href.replace("offset=0", `offset=${index}`) }));
-  const sources = messageKnowledgeSources({ assistantSteps: [{ id: "s", ordinal: 1, content: "", status: "completed", is_final: false,
+  const sources = messageKnowledgeSources({ steps: [{ id: "s", ordinal: 1, content: "", status: "completed", is_final: false,
     tool_calls: [{ call_id: "c", name: "search_knowledge", batch_index: 0, status: "completed", result_preview: "不完整 JSON…", knowledge_sources: cards }] }] }, window.location.origin);
   expect(sources.keys?.size).toBe(count);
   expect(sources.listed).toHaveLength(count);
@@ -149,14 +149,23 @@ it.each([6, 20])("keeps all %i structured citations independently of truncated p
 
 it("keeps subagent evidence links without trusting links embedded in preview text", () => {
   const evidenceUrl = href.replace("offset=0", "offset=123");
-  const sources = messageKnowledgeSources({ assistantSteps: [], events: [{ type: "subagent_tool_result", name: "open_knowledge_document",
+  const sources = messageKnowledgeSources({ steps: [], observations: [{ type: "subagent_tool_result", name: "open_knowledge_document",
     content: JSON.stringify({ knowledge_sources: [{ source_url: href }] }),
     knowledge_sources: [{ title: "原文", source_url: evidenceUrl }, { source_url: href, listed: false }],
   }] }, window.location.origin);
   expect(sources.keys?.size).toBe(2);
   expect(sources.listed.map((item) => item.source_url)).toEqual([evidenceUrl]);
-  const empty = messageKnowledgeSources({ assistantSteps: [], events: [{ type: "subagent_tool_result", name: "search_knowledge", content: JSON.stringify({ knowledge_sources: [{ source_url: href }] }) }] }, window.location.origin);
+  const empty = messageKnowledgeSources({ steps: [], observations: [{ type: "subagent_tool_result", name: "search_knowledge", content: JSON.stringify({ knowledge_sources: [{ source_url: href }] }) }] }, window.location.origin);
   expect(empty.enforce).toBe(true);
   expect(empty.keys?.size).toBe(0);
 });
 
+
+it("opens a citation beside a numeric workspace key without a React key collision", async () => {
+  const errors = vi.spyOn(console, "error");
+  vi.mocked(readKnowledgeDocumentText).mockResolvedValue(page());
+  render(<KnowledgeCitationProvider><Markdown key={1} source={`[查看原文](${href})`} /></KnowledgeCitationProvider>);
+  fireEvent.click(screen.getByRole("link", { name: "查看原文" }));
+  await screen.findByText("历史原文 📚");
+  expect(errors.mock.calls.some(([message]) => String(message).includes("same key"))).toBe(false);
+});

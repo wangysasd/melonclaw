@@ -60,26 +60,27 @@ def test_fixed_factory_matches_demo_and_disables_environment_fallback(monkeypatc
 
 def test_create_binds_internal_reference_and_hides_it_from_api():
     with pytest.raises(ValidationError):
-        CreateBase(name="test", embedding_model_id=str(module.EMBEDDING_MODEL_ID))
+        CreateBase(name="test", embedding_config_id=str(module.embedding_config_id(embedding_settings())))
     repo = SimpleNamespace(
         get_user_context=AsyncMock(return_value=object()),
-        fixed_embedding_model_id=AsyncMock(return_value=module.EMBEDDING_MODEL_ID),
+        fixed_embedding_config_id=AsyncMock(return_value=module.embedding_config_id(embedding_settings())),
         knowledge_create=AsyncMock(return_value={"id": "base"}),
     )
 
     async def run():
         await KnowledgeService(repo, embedding_settings()).create("user", {"name": "test"})
         assert (
-            repo.knowledge_create.call_args.args[1]["embedding_model_id"]
-            == module.EMBEDDING_MODEL_ID
+            repo.knowledge_create.call_args.args[1]["embedding_config_id"]
+            == module.embedding_config_id(embedding_settings())
         )
         with pytest.raises(ValueError):
             await KnowledgeService(repo, embedding_settings()).create(
-                "user", {"name": "test", "embedding_model_id": None}
+                "user", {"name": "test", "embedding_config_id": None}
             )
 
     asyncio.run(run())
-    assert public_result({"items": [{"name": "test", "embedding_model_id": "private"}]}) == {
+    assert public_result({"items": [{"name": "test", "embedding_config_id": "private",
+                                     "base_url": "internal", "new_private_column": "internal"}]}) == {
         "items": [{"name": "test"}]
     }
 
@@ -90,7 +91,7 @@ def test_admin_cannot_configure_internal_embedding_or_its_provider():
         storage.providers[module.EMBEDDING_PROVIDER_KEY] = make_provider_row(
             provider_key=module.EMBEDDING_PROVIDER_KEY
         )
-        storage.rows["embed"] = make_row(purpose="embedding")
+        storage.rows["embed"] = make_row(provider_key=module.EMBEDDING_PROVIDER_KEY)
         service = make_service(storage)
         operations = [
             service.list_models("admin-1", purpose="embedding"),
@@ -126,47 +127,17 @@ def test_admin_cannot_configure_internal_embedding_or_its_provider():
 
 
 def test_internal_reference_is_stable_and_rejects_semantic_conflicts():
-    from melonclaw.repository.knowledge_embedding import KnowledgeEmbeddingRepositoryMixin
-
-    model = make_row(
-        id=module.EMBEDDING_MODEL_ID,
-        purpose="embedding",
-        model_name=embedding_settings().knowledge_embedding_model_name,
-        provider_key=module.EMBEDDING_PROVIDER_KEY,
-        source_type="system",
-        context_window=None,
-    )
-    provider = make_provider_row(
-        provider_key=module.EMBEDDING_PROVIDER_KEY,
-        source_type="system",
-        base_url=embedding_settings().knowledge_embedding_url,
-        api_key=None,
-    )
-    verify = KnowledgeEmbeddingRepositoryMixin._verify_fixed_embedding_reference
-    verify(model, provider, embedding_settings())
-    for bad_model, bad_provider in [
-        ({**model, "model_name": "other"}, provider),
-        (model, {**provider, "base_url": "https://other.example"}),
-        (model, {**provider, "api_key": "forbidden-test-only"}),
-    ]:
-        with pytest.raises(ValueError):
-            verify(bad_model, bad_provider, embedding_settings())
-
-    async def run():
-        repo = KnowledgeEmbeddingRepositoryMixin()
-        repo.get_model_with_provider = AsyncMock(return_value=(model, provider))
-        repo._install_fixed_embedding_reference = AsyncMock(return_value=module.EMBEDDING_MODEL_ID)
-        assert (
-            await repo.fixed_embedding_model_id(embedding_settings()) == module.EMBEDDING_MODEL_ID
-        )
-        repo._install_fixed_embedding_reference.assert_not_awaited()
-        repo.get_model_with_provider.return_value = None
-        assert (
-            await repo.fixed_embedding_model_id(embedding_settings()) == module.EMBEDDING_MODEL_ID
-        )
-        repo._install_fixed_embedding_reference.assert_awaited_once()
-
-    asyncio.run(run())
+    digest = module.embedding_config_id
+    old = digest(embedding_settings())
+    assert len(old) == 64
+    assert old == digest(embedding_settings(knowledge_embedding_api_key="rotated",
+                                        knowledge_embedding_url="https://API.SILICONFLOW.CN:443/v1/"))
+    assert old != digest(embedding_settings(knowledge_embedding_url="https://api.siliconflow.cn/v2"))
+    assert old != digest(embedding_settings(knowledge_embedding_model_name="other"))
+    with pytest.raises(ValueError):
+        digest(embedding_settings(knowledge_embedding_dimensions=512))
+    with pytest.raises(ValueError):
+        digest(embedding_settings(knowledge_embedding_url="https://example.org/v1?key=invalid"))
 
 
 def test_developer_key_is_not_in_settings_repr(tmp_path):

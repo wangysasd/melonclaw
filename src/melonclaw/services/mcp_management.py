@@ -8,10 +8,12 @@ from langchain_mcp_adapters.client import MultiServerMCPClient
 
 from melonclaw.core.mcp_config import redact_mcp_connection_text, select_mcp_tool_names
 from melonclaw.core.mcp_credentials import decode_credentials, encode_credentials
+from melonclaw.repository.accounts import check_current_account
 from melonclaw.repository.mcp import McpConflictError
 from melonclaw.services.mcp import (
     MCP_SLUG_RE,
     McpConfigError,
+    mcp_domain,
     resolved_mcp_config,
     selected_mcp_rows,
     validate_mcp_payload,
@@ -193,11 +195,11 @@ class McpManagementService:
         if callable(schedule):
             schedule(row)
 
-    def _invalidate_tool_cache(self, slug: str) -> None:
+    def invalidate_tool_cache(self, row: dict) -> None:
         cache = getattr(self.runtime, "mcp_tool_cache", None)
         invalidate = getattr(cache, "invalidate_server", None)
         if callable(invalidate):
-            invalidate(slug)
+            invalidate(row["slug"], domain=mcp_domain(row))
 
     async def create(self, user_id, payload):
         row = await self.prepare(user_id, payload)
@@ -222,6 +224,7 @@ class McpManagementService:
             )
         }
         await self.storage.update_mcp_row(identifier, version, **fields)
+        self.invalidate_tool_cache(row)
         self._schedule_warmup(row)
         return {"id": identifier, "version": version + 1}
 
@@ -230,6 +233,7 @@ class McpManagementService:
         if row["scope"] != "global":
             raise McpConfigError("全员状态仅适用于全局配置。")
         await self.storage.update_mcp_row(identifier, version, enabled=enabled)
+        self.invalidate_tool_cache(row)
         if enabled:
             self._schedule_warmup({**row, "enabled": True})
         return {"ok": True}
@@ -247,6 +251,7 @@ class McpManagementService:
     async def delete(self, user_id, identifier, version):
         row = await self.require(user_id, identifier, manage=True, version=version)
         await self.storage.delete_mcp_row(identifier, version)
+        self.invalidate_tool_cache(row)
         visible = (await self.list(user_id))["items"]
         return {"ok": True, "remaining": [item for item in visible if item["slug"] == row["slug"]]}
 
@@ -255,8 +260,9 @@ class McpManagementService:
     ):
         row = await self.require(user_id, identifier, version=version)
         result = await self._discover_tools(row, background=background, refresh=refresh)
+        await self.require(user_id, identifier, version=version)
         if refresh:
-            self._invalidate_tool_cache(row["slug"])
+            self.invalidate_tool_cache(row)
             if result.get("ok") and row.get("enabled"):
                 self._schedule_warmup(row)
         enabled, missing = select_mcp_tool_names(result["tool_names"], row["tool_allowlist"])
@@ -279,18 +285,28 @@ class McpManagementService:
         )
         result = await self._discover_tools(row, refresh=True, cache=False)
         if payload is None:
-            self._invalidate_tool_cache(row["slug"])
+            await self.require(user_id, identifier, manage=True, version=version)
+            self.invalidate_tool_cache(row)
             if result.get("ok") and row.get("enabled"):
                 self._schedule_warmup(row)
         return result
 
     async def _discover_tools(self, row, *, background=False, refresh=False, cache=True):
         key = (str(row["id"]), row["version"]) if cache and row["transport"] != "stdio" else None
+
+        async def probe():
+            if row.get("id") and row.get("version") is not None:
+                current = await self.storage.get_mcp_row(str(row["id"]))
+                if not current or current["version"] != row["version"]:
+                    raise McpConflictError("配置已变化，请刷新后重试。")
+            return await self._probe(row)
+
         return await self.runtime.mcp_discovery.discover(
-            lambda: self._probe(row), key=key, background=background, refresh=refresh
+            probe, key=key, background=background, refresh=refresh
         )
 
     async def _probe(self, row):
+        await check_current_account(self.storage)
         try:
             config = resolved_mcp_config(row)
             async with asyncio.timeout(15):

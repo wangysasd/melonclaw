@@ -10,7 +10,7 @@
 ## 方案概览与关键选择
 
 - `.data/skills/shared/skill-creator/SKILL.md` 指导模型提炼用途、输入、步骤、输出和必要参考；不复制整段聊天，不把示例当成固定条件。沿用 db-init 磁盘索引，新内置项默认启用，保留已有个人偏好与停用状态。自定义数据根需部署此目录。
-- `tool/skill_install.py` 新增 `prepare_skill_creation(files, enable=true)`，身份仍由 `ToolRuntime` 注入。`core/agent.py` 将其与安装工具一起排除出动态筛选目录，使主模型始终可调用；不进入 PTC。
+- `tool/skill_install.py` 新增 `prepare_skill_creation(files, enable=true)`，身份仍由 `ToolRuntime` 注入。`agent/chat.py` 将其与安装工具一起排除出动态筛选目录，使主模型始终可调用；不进入 PTC。
 - `services/skill_creation.py` 只接受顶层 SKILL.md 与 references/ 下安全 .md/.txt 相对路径，最多 32 文件、64000 UTF-8 字节，拒绝绝对路径、穿越、脚本、二进制与无效编码。服务端使用不压缩 ZIP 打包，不读取宿主文件。
 - `services/skill_install.py` 复核用户、租户、会话与 Project，调用既有 `SkillImportService.prepare`，来源为 generated，source_ref 为服务端生成的 chat:<conversation_id>。返回完整 generated_files、正文预览、依赖提示和绑定内容摘要的 installation。
 - 正式发布仍通过 `confirm_skill_install` 与原 HITL、文件锁、操作日志、ready 状态和快照刷新，不增加 HTTP API 或独立业务表。文件正文是事实来源，数据库保存索引及运营状态。
@@ -34,7 +34,7 @@ prepare 不进审批，副作用只限受控暂存，不能发布有效内容或
 
 ## 运行步骤与预期结果
 
-数据库 source_type CHECK 增加 generated；停止服务，备份后清空开发库（不提供兼容迁移），执行 `uv run melonclaw-db-init`、`scripts/restart.sh`。初始化不会自动清空旧库；只重新执行 create_all 不会替换旧约束。自定义数据根先部署 creator 目录，见 [README](../../README.md#从聊天创建-skill)。无需新增依赖。
+发布要求数据库支持 generated 来源。已有库按[切换手册](../database-cutover.md)预检，结构不受支持时停止。模板安装和更新见[持久文件](persistent-user-files.md)。
 
 配置可用模型后输入「把我们刚才讨论的流程生成一个 Skill 并保存」。预期看到完整生成内容和一次安装审批；允许后在相应全局或个人列表出现，来源为聊天生成；启用后下一条消息可用。
 

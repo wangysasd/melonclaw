@@ -115,7 +115,7 @@ export function ModelPicker({
           const current = options.find((item) => item.id === props.value);
           return <span>{current?.display_name ?? props.label}</span>;
         }}
-        dropdownRender={(menu) => (
+        popupRender={(menu) => (
           <>
             {menu}
             <div className="model-picker-footer">

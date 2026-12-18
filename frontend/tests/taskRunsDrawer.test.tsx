@@ -6,12 +6,16 @@ import { TaskRunsDrawer } from "../src/components/tasks/TaskRunsDrawer";
 
 vi.mock("../src/api/tasks", () => ({ taskApi: { get: vi.fn(), history: vi.fn(), run: vi.fn(), cancel: vi.fn(), action: vi.fn(), enable: vi.fn() } }));
 
+function drawerView(revision = 0) {
+  return <App><TaskRunsDrawer id="A" revision={revision} onClose={vi.fn()} onChanged={vi.fn()} /></App>;
+}
+
 function run(id: string, taskId = "A", version = 2): TaskRun {
   return { id, task_id: taskId, status: "succeeded", created_at: `2026-10-${version === 2 ? "15" : version === 1 ? "14" : "13"}T01:00:00Z`,
     started_at: "2026-10-15T01:00:02Z", finished_at: "2026-10-15T01:00:05Z", scheduled_for: "2026-10-15T01:00:00Z",
     result_is_partial: false, result_markdown: `REPORT-${id}`,
     config_snapshot: { task_version: version, model_display_name: `执行模型-${id}`,
-      definition: { name: taskId, instruction: `要求-${id}`, model_id: "custom:test", schedule: { kind: "daily", local_time: "09:00" } } } };
+      definition: { name: taskId, instruction: `要求-${id}`, model_id: "test", schedule: { kind: "daily", local_time: "09:00" } } } };
 }
 
 beforeEach(() => {
@@ -31,7 +35,7 @@ it("shows historical snapshots and errors without report bodies, retains a chose
   const oldest = run("A-oldest", "A", 0);
   vi.mocked(taskApi.history).mockImplementation(async (_id, page) => ({ items: page === 1 ? [latest, older] : [oldest], total: 21 }));
   vi.mocked(taskApi.run).mockImplementation(async id => ({ "A-latest": latest, "A-older": older, "A-oldest": oldest })[id]!);
-  const view = render(<App><TaskRunsDrawer id="A" revision={0} onClose={vi.fn()} onChanged={vi.fn()} /></App>);
+  const view = render(drawerView());
   const drawer = screen.getByRole("dialog", { name: "运行记录" });
   await within(drawer).findByText("执行模型-A-latest");
   fireEvent.click(within(drawer).getByRole("button", { name: "查看 2026/10/14 09:00:00 的运行记录" }));
@@ -42,7 +46,7 @@ it("shows historical snapshots and errors without report bodies, retains a chose
   fireEvent.click(within(drawer).getByRole("button", { name: "本次执行要求" }));
   expect(within(drawer).getByText("要求-A-older")).toBeTruthy();
   expect(screen.queryByText("REPORT-A-older")).toBeNull();
-  view.rerender(<App><TaskRunsDrawer id="A" revision={1} onClose={vi.fn()} onChanged={vi.fn()} /></App>);
+  view.rerender(drawerView(1));
   await waitFor(() => expect(taskApi.history).toHaveBeenCalledTimes(2));
   await within(drawer).findByText("执行模型-A-older");
   fireEvent.click(within(drawer).getByTitle("Next Page"));
@@ -74,7 +78,7 @@ it("cancels only the selected run and waits for the executor to confirm its fina
 it.each(["history", "run"])("rejects a %s response belonging to another task", async layer => {
   if (layer === "history") vi.mocked(taskApi.history).mockResolvedValue({ items: [run("other", "B")], total: 1 });
   else vi.mocked(taskApi.run).mockResolvedValue(run("other", "B"));
-  render(<App><TaskRunsDrawer id="A" revision={0} onClose={vi.fn()} onChanged={vi.fn()} /></App>);
+  render(drawerView());
   await screen.findByText(layer === "history" ? "运行记录不属于当前任务，请刷新后重试。" : "该运行不属于当前任务，请重新选择。");
   expect(screen.queryByText("执行模型-other")).toBeNull();
   expect(screen.queryByText("要求-other")).toBeNull();
@@ -96,4 +100,22 @@ it("ignores a late run response when the drawer switches to another task", async
   await act(async () => { settle(run("A-latest")); });
   expect(screen.queryByText("执行模型-A-latest")).toBeNull();
   expect(screen.getByText("任务-B")).toBeTruthy();
+});
+
+it("shares overlapping drawer reads, stops terminal details and resumes visible history once", async () => {
+  const views = render(<App>{drawerView()}{drawerView()}</App>);
+  try {
+    await waitFor(() => expect(screen.getAllByText("执行模型-A-latest")).toHaveLength(2));
+    expect(taskApi.get).toHaveBeenCalledTimes(1);
+    expect(taskApi.history).toHaveBeenCalledTimes(1);
+    expect(taskApi.run).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+      Object.defineProperty(document, "hidden", { configurable: true, value: false });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => expect(taskApi.history).toHaveBeenCalledTimes(2));
+    expect(taskApi.run).toHaveBeenCalledTimes(1);
+  } finally { views.unmount(); }
 });

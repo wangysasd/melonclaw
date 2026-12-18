@@ -11,19 +11,20 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
+from melonclaw.agent import task as task_agent_module
+from melonclaw.agent.chat import build_research_agent
+from melonclaw.agent.task import TaskAgentOptions
 from melonclaw.backend.task_readonly import TaskReadOnlyBackend
-from melonclaw.core import task_agent as task_agent_module
-from melonclaw.core.agent import AgentContext, build_research_agent
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.config import Settings
 from melonclaw.core.model_catalog import ResolvedModel
-from melonclaw.core.task_agent import TaskAgentOptions
 from melonclaw.core.task_policy import TaskExecutionError, TaskRunControl
 from melonclaw.services.task_execution import execute_task_agent
 
 
 def resolved_model():
     return ResolvedModel(
-        profile_id="custom:offline",
+        profile_id="offline",
         display_name="离线模型",
         source="custom",
         adapter_type="openai",
@@ -51,13 +52,14 @@ async def build(monkeypatch, tmp_path, model, *, settings=None, control=None, **
     control = control or TaskRunControl(
         settings.agent_model_call_limit, settings.agent_tool_call_limit
     )
-    agent = await build_research_agent(
+    built = await build_research_agent(
         settings,
         model=resolved_model(),
         workspace_dir=tmp_path / "unused-workspace",
         checkpointer=InMemorySaver(),
         unattended=TaskAgentOptions(control=control, **options),
     )
+    agent = built.graph
     assert not (tmp_path / "unused-workspace").exists()
     return agent, control, settings
 
@@ -183,9 +185,9 @@ def test_allowed_search_and_child_use_same_restricted_catalog(monkeypatch, tmp_p
         assert result.status == "succeeded", result
         assert result.result_markdown == "报告：已有来源支持的分析。"
         assert searches == ["子任务搜索"]
-        assert bindings[0][1] == {"task", "internet_search", "write_todos", "find_tools", "list_mcp_tools"}
+        assert bindings[0][1] == {"task", "internet_search", "write_todos", "list_mcp_tools"}
         child = [names for user, names in bindings if user == "子任务搜索"]
-        assert child and all(names == {"internet_search", "write_todos", "find_tools", "list_mcp_tools"} for names in child)
+        assert child and all(names == {"internet_search", "write_todos", "list_mcp_tools"} for names in child)
         assert not result.result_is_partial
 
     asyncio.run(run())
@@ -404,13 +406,14 @@ def test_context_limit_does_not_offload_or_summarize(monkeypatch, tmp_path):
         model = replace(resolved_model(), context_window=5000)
         settings = settings_for(tmp_path, agent_output_reserve=500, agent_summary_keep_tokens=500)
         control = TaskRunControl(10, 10)
-        agent = await build_research_agent(
+        built = await build_research_agent(
             settings,
             model=model,
             workspace_dir=tmp_path,
             checkpointer=InMemorySaver(),
             unattended=TaskAgentOptions(control),
         )
+        agent = built.graph
         result = await execute_task_agent(
             agent,
             run_id=uuid4(),

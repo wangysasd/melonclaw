@@ -1,7 +1,6 @@
 """公开运营主体和申请邮箱。不发送邮件。"""
 
 import asyncio
-from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -12,8 +11,6 @@ from melonclaw.api.app import create_app
 from melonclaw.api.audit import RETENTION_DAYS
 from melonclaw.core.config import load_settings
 from melonclaw.repository.sms_auth import SMS_RECORD_CLEANUP_HOURS
-
-ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_operator_name_and_report_email_stay_independent(monkeypatch):
@@ -55,11 +52,7 @@ def test_auth_config_publishes_only_the_public_contact(monkeypatch):
     asyncio.run(run())
 
 
-def test_privacy_page_states_implemented_retention_without_a_fake_mailbox():
-    page = (ROOT / "frontend/src/components/PrivacyPage.tsx").read_text(encoding="utf-8")
-    assert f"{SMS_RECORD_CLEANUP_HOURS} 小时" in page
-    assert f"{RETENTION_DAYS} 天" in page
-    assert "5 分钟" in page and "1 分钟" in page and "30 分钟" in page
-    assert "24 小时" in page and "30 天" in page
-    assert "已提交" not in page and "已受理" not in page
-    assert "@" not in page
+def test_privacy_retention_matches_disclosed_periods():
+    # 对应页面的实际渲染和无邮箱场景见 privacy-notice.test.tsx。
+    assert SMS_RECORD_CLEANUP_HOURS == 48
+    assert RETENTION_DAYS == 184

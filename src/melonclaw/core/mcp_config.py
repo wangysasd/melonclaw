@@ -8,6 +8,8 @@ from collections.abc import Mapping
 from typing import Any
 from urllib.parse import parse_qsl, unquote, urlparse
 
+from melonclaw.core.credentials import redact_secret_text
+
 # 当前接受的连接类型。别名只在聊天配置解析时折成这些值，不能单独放行。
 MCP_TRANSPORTS = frozenset({"http", "sse", "stdio"})
 TRANSPORT_ALIASES = {
@@ -74,7 +76,11 @@ def row_to_client_config(row: Mapping[str, Any]) -> dict[str, Any]:
     return config
 
 
-def redact_mcp_sensitive_text(
+def redact_mcp_sensitive_text(value: str, environ: Mapping[str, str] | None = None) -> str:
+    return redact_secret_text(redact_mcp_literals(value, environ))
+
+
+def redact_mcp_literals(
     value: str,
     environ: Mapping[str, str] | None = None,
 ) -> str:

@@ -84,13 +84,6 @@
   transform: none;
 }
 
-.brand-wordmark.is-rms-brand {
-  width: 140px;
-  flex-basis: 140px;
-  /* 抵消透明图片内部留白，让 R 的可见左边缘与新建对话按钮对齐。 */
-  transform: translateX(-28.8px);
-}
-
 .sidebar-primary-actions {
   display: flex;
   flex-direction: column;
@@ -233,7 +226,6 @@
 .new-project:hover {
   background: var(--hover);
 }
-
 
 .project-list,
 .conversation-list {
@@ -462,40 +454,6 @@
 
 /* 底部：用户选择器与系统状态 */
 
-.user-picker-label {
-  font-size: var(--text-xs);
-  color: var(--muted);
-  margin-bottom: var(--space-1);
-}
-
-.user-trigger {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  width: 100%;
-  padding: var(--space-2) 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  background: var(--panel);
-  cursor: pointer;
-  font-size: var(--text-md);
-  color: var(--ink);
-  transition: border-color var(--duration-fast) var(--ease-apple);
-}
-
-.user-trigger:hover {
-  border-color: var(--brand-primary);
-}
-
-.user-trigger-copy {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  text-align: left;
-}
-
 .user-avatar {
   display: inline-flex;
   align-items: center;
@@ -572,8 +530,6 @@
 .global-nav-footer { position: relative; margin-top: auto; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .global-status-dot { position: absolute; right: 5px; bottom: 5px; width: 6px; height: 6px; border-radius: 50%; background: var(--status-warning); }
 .global-status-dot.is-ready { background: var(--status-success); }
-.user-picker.is-compact .user-trigger { width: 36px; height: 36px; padding: 3px; justify-content: center; border: 0; background: transparent; }
-.user-picker.is-compact .user-trigger-copy, .user-picker.is-compact .user-trigger > span:last-child:not(.user-avatar) { display: none; }
 /* One outer panel encloses both conversation navigation and the reading area. */
 .home-workspace {
   display: flex;
@@ -600,7 +556,6 @@
   .sidebar-reopen { display: inline-flex; }
 }
 
-
 .current-user-menu > .ant-dropdown-menu,
 .user-switch-menu .ant-dropdown-menu {
   width: 228px;
@@ -623,15 +578,6 @@
 .current-user-profile { display: flex; align-items: center; gap: 8px; }
 .current-user-name { min-width: 0; overflow-wrap: anywhere; }
 .current-user-menu .ant-dropdown-menu-item-divider { margin: 4px 8px; }
-
-
-
-.global-nav-letter { font-size: var(--text-lg); font-weight: var(--weight-semibold); line-height: 1; }
-.placeholder-view { display: flex; flex: 1; flex-direction: column; min-width: 0; height: 100dvh; background: var(--canvas); }
-.placeholder-view-content { display: grid; flex: 1; place-items: center; color: var(--muted); font-size: var(--text-md); }
-
-/* Artwork is decorative; buttons retain their existing accessible names and states. */
-.glass-icon { display: block; flex-shrink: 0; width: var(--icon-glass-feature); height: var(--icon-glass-feature); object-fit: contain; }
 
 /* Left/right panel controls share quiet geometry and explicit keyboard focus. */
 .sidebar-panel-toggle,

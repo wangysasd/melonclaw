@@ -8,7 +8,6 @@ from typing import Any
 from uuid import UUID
 
 from melonclaw.repository.errors import AttachmentError
-from melonclaw.services.skill_creation import pack_generated_skill
 from melonclaw.services.skill_import import MAX_ARCHIVE_TOTAL_BYTES, SkillImportError
 from melonclaw.services.skill_operations import SkillOperationError
 
@@ -20,30 +19,20 @@ class ChatSkillInstallService:
         self.chat = chat
 
     async def _identity(self, context):
-        if context is None or not context.conversation_id:
-            raise SkillImportError("安装工具需要有效的聊天上下文。")
-        user = await self.chat.conversations.resolve_user(context.user_id)
-        if user.user_id != context.user_id or str(user.tenant_id) != str(context.tenant_id):
-            raise SkillImportError("用户归属已变化，请重新发送消息。")
-        storage = self.chat.runtime.require_ready()
-        conversation = await storage.get_conversation(UUID(context.conversation_id), user.user_id)
-        if conversation is None:
-            raise SkillImportError("当前会话不存在或无权访问。")
-        project_id = str(conversation["project_id"]) if conversation["project_id"] else ""
-        if project_id != context.project_id:
-            raise SkillImportError("会话所属项目已变化，请重新发送消息。")
-        if project_id and await storage.get_project(UUID(project_id), user.user_id) is None:
-            raise SkillImportError("当前项目不存在或无权访问。")
-        return user.user_id, str(conversation["id"]), project_id
+        from melonclaw.services.resource_context import resource_context
+        user, binding = await resource_context(
+            self.chat.runtime.require_ready(), self.chat.conversations.resolve_user, context, SkillImportError
+        )
+        return user.user_id, binding["conversation_id"], binding["project_id"], binding
 
     async def prepare(
         self, context, *, github_url: str = "", attachment_id: str = "", enable: bool = True,
     ) -> dict:
         try:
-            user_id, conversation_id, project_id = await self._identity(context)
+            user_id, conversation_id, project_id, binding = await self._identity(context)
             if bool(github_url) == bool(attachment_id):
                 raise SkillImportError("请提供一个 GitHub 链接或一个 ZIP 附件 ID。")
-            options = {"conversation_id": conversation_id, "enable_on_install": enable}
+            options = {"binding": binding, "conversation_id": conversation_id, "enable_on_install": enable}
             if github_url:
                 draft = await self.chat.prepare_remote_skill_install(user_id, github_url, **options)
             else:
@@ -85,9 +74,9 @@ class ChatSkillInstallService:
         async def prepare_one(url):
             async with limiter:
                 try:
-                    user_id, conversation_id, _ = await self._identity(context)
+                    user_id, conversation_id, _, binding = await self._identity(context)
                     items = await self.chat.prepare_remote_skill_bundle(
-                        user_id, url, conversation_id=conversation_id, enable_on_install=enable,
+                        user_id, url, binding=binding, conversation_id=conversation_id, enable_on_install=enable,
                     )
                     return [{"source_url": url, **item} for item in items]
                 except (SkillImportError, SkillOperationError) as exc:
@@ -145,12 +134,11 @@ class ChatSkillInstallService:
 
     async def prepare_creation(self, context, *, files: dict[str, str], enable: bool = True) -> dict:
         try:
-            user_id, conversation_id, _ = await self._identity(context)
-            archive = pack_generated_skill(files)
+            user_id, conversation_id, _, binding = await self._identity(context)
             draft = await self.chat.skill_imports.prepare(
-                user_id=user_id, archive_bytes=archive,
+                user_id=user_id, generated_files=files,
                 storage=self.chat.runtime.require_ready(), source_type="generated",
-                source_ref=f"chat:{conversation_id}", conversation_id=conversation_id,
+                source_ref=f"chat:{conversation_id}", binding=binding, conversation_id=conversation_id,
                 enable_on_install=enable,
             )
             return {
@@ -166,11 +154,11 @@ class ChatSkillInstallService:
 
     async def confirm(self, context, installation: dict) -> dict:
         try:
-            user_id, conversation_id, _ = await self._identity(context)
+            user_id, conversation_id, _, binding = await self._identity(context)
             draft = await self.chat.skill_imports.confirm(
                 user_id=user_id, draft_id=installation["draft_id"],
                 storage=self.chat.runtime.require_ready(),
-                conversation_id=conversation_id, confirmation=installation,
+                conversation_id=conversation_id, binding=binding, confirmation=installation,
             )
             return {
                 "status": {"install": "installed", "update": "updated", "unchanged": "unchanged"}[draft.operation],

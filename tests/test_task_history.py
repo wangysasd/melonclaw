@@ -14,8 +14,8 @@ from sqlalchemy import update
 from test_task_agent import Model, settings_for
 from test_task_postgres import claim, database_fixture, enqueue, install_model
 
-from melonclaw.core import task_agent
-from melonclaw.core.agent import AgentContext
+from melonclaw.agent import task as task_agent
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.task_errors import TaskError
 from melonclaw.core.task_history import history_messages, merge_text_messages, source_digest
 from melonclaw.database.schema import users

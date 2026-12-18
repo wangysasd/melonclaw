@@ -1,6 +1,6 @@
 # Linux 服务器部署
 
-生产服务器已绑定域名 `melonclaw.cn` 和 `www.melonclaw.cn`。两个主机名的 HTTP 都 301 到同一主机名的 HTTPS，443 端口提供页面和 `/api/`。Ubuntu 从拉代码到 HTTPS 的完整操作、每步作用和验收记录见 [首次上线流程](first-deployment.md)。
+仓库的生产模板使用域名 `melonclaw.cn` 和 `www.melonclaw.cn`。两个主机名的 HTTP 都 301 到同一主机名的 HTTPS，443 端口提供页面和 `/api/`。Ubuntu 从拉代码到 HTTPS 的完整操作、每步作用和验收记录见 [首次上线流程](first-deployment.md)。
 
 ## 目录与归属
 
@@ -18,7 +18,9 @@
 
 ## 首次部署
 
-使用服务器现有 `ubuntu` 账号，安装 Python、uv、Node.js、PostgreSQL 客户端、Nginx；数据库服务需已配置。`ubuntu` 在 `/opt` 下执行 `git clone <仓库地址> melonclaw`，代码固定放在 `/opt/melonclaw/`，不使用软链接，以 `uv sync --locked --default-index https://pypi.org/simple` 按仓库锁文件安装，`npm --prefix frontend ci` 和 `npm --prefix frontend run build` 构建前端。显式指定与锁文件一致的官方索引，避免服务器级 uv 镜像设置改写或导致锁文件校验失败。公开品牌变量 `brand` 可在构建时显式传入；助手名称 `MELONCLAW_NAME` 由后端运行时下发；不把数据库或模型凭据传入浏览器。
+先完成[数据库准备](postgresql-setup.md)和[目标库扩展验证](../ops/PGVECTOR.md)，再按[首次部署流程](first-deployment.md)安装模板和初始化。
+
+使用服务器现有 `ubuntu` 账号，安装 Python、uv、Node.js、PostgreSQL 客户端、Nginx；数据库服务需已配置。`ubuntu` 在 `/opt` 下执行 `git clone <仓库地址> melonclaw`，代码固定放在 `/opt/melonclaw/`，不使用软链接，以 `uv sync --locked --default-index https://pypi.org/simple` 按仓库锁文件安装，`npm --prefix frontend ci` 和 `npm --prefix frontend run build` 构建前端。显式指定与锁文件一致的官方索引，避免服务器级 uv 镜像设置改写或导致锁文件校验失败。前端统一使用 MelonClaw。助手名称 `MELONCLAW_NAME` 由后端运行时下发；不把数据库或模型凭据传入浏览器。
 
 以 `ubuntu` 登录后准备目录和配置（需要管理员权限的命令使用 sudo，以下命令在代码根目录执行；已有配置保留）：
 
@@ -30,7 +32,7 @@ if ! sudo test -e /etc/melonclaw/melonclaw.env; then
 fi
 ```
 
-通过服务器编辑器填写外部配置；不要把实际凭据写进仓库或输出到日志。填写 `DATABASE_URL`、至少 32 个字符的随机 `MELONCLAW_JWT_SECRET` 和实际站点 Origin，并确认 data/workspace 为外部路径。正式开放自助注册前，再填写真实的 `MELONCLAW_OPERATOR_NAME` 和有人值守的 `MELONCLAW_REPORT_CONTACT_EMAIL`，并按 [README](../README.md#隐私说明与个人信息申请) 完成一次收件与回复演练。若本次部署包含知识库所需的 `vector(1024)` 向量列，须在 `db-init` 之前按 [数据库准备说明](../ops/PGVECTOR.md) 在目标库启用扩展；该脚本不建库，账号与库需先按准备指南创建。在 `/opt/melonclaw/` 完成依赖安装后，以 `ubuntu` 账号安装模板并初始化全新数据库：
+通过服务器编辑器填写外部配置；不要把实际凭据写进仓库或输出到日志。填写 `DATABASE_URL`、至少 32 个字符的随机 `MELONCLAW_JWT_SECRET` 和实际站点 Origin，并确认 data/workspace 为外部路径。正式开放自助注册前，再填写真实的 `MELONCLAW_OPERATOR_NAME` 和有人值守的 `MELONCLAW_REPORT_CONTACT_EMAIL`，并按 [README](design-docs/privacy-notice.md) 完成一次收件与回复演练。若本次部署包含知识库所需的 `vector(1024)` 向量列，须在 `db-init` 之前按 [数据库准备说明](../ops/PGVECTOR.md) 在目标库启用扩展；该脚本不建库，账号与库需先按准备指南创建。在 `/opt/melonclaw/` 完成依赖安装后，以 `ubuntu` 账号安装模板并初始化全新数据库：
 
 ```bash
 env MELONCLAW_ENV_FILE=/etc/melonclaw/melonclaw.env /opt/melonclaw/.venv/bin/melonclaw-resources --service-stopped install-builtins --source /opt/melonclaw/.data/skills/shared
@@ -42,7 +44,7 @@ env MELONCLAW_ENV_FILE=/etc/melonclaw/melonclaw.env /opt/melonclaw/.venv/bin/mel
 ```bash
 sudo install -m 0644 ops/nginx/melonclaw.conf /etc/nginx/sites-available/melonclaw
 sudo ln -sfn /etc/nginx/sites-available/melonclaw /etc/nginx/sites-enabled/melonclaw
-sudo rm -f /etc/nginx/sites-enabled/default   # 移除默认站点，避免 IP/未匹配 Host 命中欢迎页
+# 仅在独占主机且确认默认站点无其他用途时停用默认链接
 sudo nginx -t && sudo systemctl reload nginx
 sudo install -m 0644 ops/systemd/melonclaw.service /etc/systemd/system/melonclaw.service
 sudo install -m 0644 ops/melonclaw.logrotate /etc/logrotate.d/melonclaw
@@ -52,7 +54,7 @@ curl -sI http://melonclaw.cn | head
 curl -fsS https://melonclaw.cn/api/ready
 ```
 
-主域名 HTTP 响应为 301，`Location` 指向 `https://melonclaw.cn/`；`www` 的 `Location` 指向 `https://www.melonclaw.cn/`。两个 HTTPS 地址都能打开首页，就绪接口返回 `{"ready":true}`。安装时同时删除 `sites-enabled/default` 软链接（保留 `sites-available/default` 配置文件）：否则用 IP 或未匹配 Host 访问会命中 Ubuntu 默认站点，显示 “Welcome to nginx!”，而不是 melonclaw 页面。云安全组入站放行 TCP 80 和 443；后端只绑定 `127.0.0.1:8000`，不对公网开放。健康检查为 `/api/ready`。systemd 负责进程，不需要自行写 PID；文件日志采用 copytruncate 轮转，轮转瞬间有小量日志损失窗口，不把它当审计存储。安全审计在数据目录的 `audit/audit-YYYY-MM-DD.jsonl`，由应用至少保留 184 天，按文件日期清理，不走上述 14 天轮转。写入失败只记应用警告；如需通知安全负责人，在环境文件配置接收地址，并用本机测试接收端确认送达后再启用，见[安全审计日志](design-docs/security-audit-log.md)。站点配置会把访问者的源地址和源端口传给应用。更新 `ops/nginx/melonclaw.conf` 后重新安装并 reload；未重载时，审计里的来源是本机回环地址。
+主域名 HTTP 响应为 301，`Location` 指向 `https://melonclaw.cn/`；`www` 的 `Location` 指向 `https://www.melonclaw.cn/`。两个 HTTPS 地址都能打开首页，就绪接口返回 `{"ready":true}`。独占新主机核对无其他用途后可移除 `sites-enabled/default` 软链接（保留 `sites-available/default` 配置文件）：否则用 IP 或未匹配 Host 访问会命中 Ubuntu 默认站点，显示 “Welcome to nginx!”，而不是 melonclaw 页面。云安全组入站放行 TCP 80 和 443；后端只绑定 `127.0.0.1:8000`，不对公网开放。健康检查为 `/api/ready`。systemd 负责进程，不需要自行写 PID；文件日志采用 copytruncate 轮转，轮转瞬间有小量日志损失窗口，不把它当审计存储。安全审计在数据目录的 `audit/audit-YYYY-MM-DD.jsonl`，由应用至少保留 184 天，按文件日期清理，不走上述 14 天轮转。写入失败只记应用警告；如需通知安全负责人，在环境文件配置接收地址，并用本机测试接收端确认送达后再启用，见[安全审计日志](design-docs/security-audit-log.md)。站点配置会把访问者的源地址和源端口传给应用。更新 `ops/nginx/melonclaw.conf` 后重新安装并 reload；未重载时，审计里的来源是本机回环地址。
 
 ## 已有部署迁移
 
@@ -72,7 +74,11 @@ uv run melonclaw-resources --service-stopped migrate --source <旧工作区根> 
 
 ## 升级、回滚与备份
 
-已有库停服并备份后运行 `uv run melonclaw-db-update`，由 `20261207_task_setup_instruction` 去掉历史任务设置气泡自动添加的任务名称和执行计划，保留每条消息原有的任务要求。
+### 执行快照切换
+
+以[数据库切换手册](database-cutover.md)为准。所有 20261213 升级按序整体应用。先排空运行、在途交互和草稿，停服并验证备份恢复，再切换代码、依赖、数据库和前端。迁移后核对原模型、历史、任务摘要和待交互对账，并刷新浏览器、同步仓外消费者后才开放写入。禁止新旧实例重叠。无法确认版本或回退点时保持停写。
+
+### 其他升级前置条件
 
 升级到 JWT 版本前，先在 Web 实际读取的外部环境文件填好随机 `MELONCLAW_JWT_SECRET`。如需自定义 `MELONCLAW_TOKEN_TTL_HOURS`，填不小于 1 的整数。常规发版脚本在停服前校验这两项配置。升级前记录当前 Git 提交并停止 Web 服务，备份一致的数据库、数据根和工作区。在 `/opt/melonclaw/` 执行 `git pull --ff-only`、`uv sync --locked --default-index https://pypi.org/simple`、`npm --prefix frontend ci` 和 `npm --prefix frontend run build`。Nginx 应使用 `ops/nginx/melonclaw.conf` 中对 `/index.html` 设置的 `Cache-Control: no-store`，使浏览器在发版后及时加载新入口与哈希资源；使用自定义配置时应保留该行为。若版本包含数据库升级，标准部署可直接运行 `uv run melonclaw-db-update`：命令会自动读取 `/etc/melonclaw/melonclaw.env`，与 systemd 服务使用相同配置。若配置文件放在其他位置，先设置 `MELONCLAW_ENV_FILE=/实际配置文件路径` 再运行。成功后重启 Web，检查包含任务执行器的 `/api/ready`。模板安装命令只填充缺失的 Skill，不更新已有同名 Skill；更新内置内容走资源管理流程。
 
@@ -98,7 +104,7 @@ uv run melonclaw-resources --service-stopped migrate --source <旧工作区根> 
 
 ## 当前验证边界
 
-本机已执行文件迁移、数据库相对路径及 Skill 正文核对；2026-10-07 远程 Ubuntu 已确认 systemd 后端运行、本机 Nginx API／首页可访问、证书签发部署成功及 HTTPS 登录页可见。仓库中的 Nginx 配置现已同时包含 HTTP 301 和 HTTPS 站点；生产机安装该文件并 reload 后，再用公网 HTTP 301 与 HTTPS `/api/ready` 验收。证书续期测试、日志轮转和完整业务场景仍需验收，详见 [首次上线记录](first-deployment.md#10-使用验收和当前结论)。目录分离不提供多用户 Shell 隔离：当前 LocalShellBackend 不是安全沙箱，共享远程部署仍需解决身份、执行隔离和授权边界后再开放给不可信用户。
+本机已执行文件迁移、数据库相对路径及 Skill 正文核对；2026-10-07 远程 Ubuntu 已确认 systemd 后端运行、本机 Nginx API／首页可访问、证书签发部署成功及 HTTPS 登录页可见。仓库中的 Nginx 配置现已同时包含 HTTP 301 和 HTTPS 站点；生产机安装该文件并 reload 后，再用公网 HTTP 301 与 HTTPS `/api/ready` 验收。证书续期测试、日志轮转和完整业务场景仍需验收，详见 [首次上线记录](first-deployment.md#10-上线验收)。目录分离不提供多用户 Shell 隔离：当前 LocalShellBackend 不是安全沙箱，共享远程部署仍需解决身份、执行隔离和授权边界后再开放给不可信用户。
 
 ## 已按旧账号准备目录时
 
@@ -118,7 +124,7 @@ sudo chmod 0600 /etc/melonclaw/melonclaw.env
 
 任务执行内置于 Web 的 APScheduler，只启动 melonclaw 服务即可。支持单实例 Web；不要增加 Uvicorn/Gunicorn workers 或同时运行新旧应用。数据库会话锁拒绝第二个任务执行器，PostgreSQL 代理必须用会话池模式。后台任务和聊天共享进程资源，Web 停止会中断正在执行的任务。
 
-已有应用首次接入定时任务时，在停写窗口备份数据库、data/workspaces 与配置，停止 Web 后更新依赖和数据库。日常发版不重复初始化：
+已有应用首次接入定时任务时，先排空并停止 Web，备份数据库、data/workspaces 与配置，验证恢复后更新依赖和数据库。日常发版不重复初始化：
 
 ```bash
 sudo systemctl stop melonclaw
@@ -135,7 +141,7 @@ systemctl is-active melonclaw
 curl -f http://127.0.0.1:8000/api/ready
 ```
 
-`20261010_task_center` 一次创建当前完整三表与固定会话约束；重复更新无变化，服务启动不自动建表或升级。未发布的旧任务结构不提供迁移，须在备份、停服后显式重建任务相关表，保留账户、模型和普通聊天；不要用清空记录代替结构重建，db-init 不负责清库。
+`20261010_task_center` 一次创建当前完整三表与固定会话约束；重复更新无变化，服务启动不自动建表或升级。来源结构不受支持时停止并保留现场，禁止局部删表或重新初始化。
 
 `/api/ready` 包含 Web 与任务执行器就绪，登录后 `/api/tasks/status` 返回 executor.ready/running/last_scan_at/error。第二个执行器启动失败或扫描连接失效时就绪探测失败；检查 backend.log 并重启单个 Web。默认每 2 秒扫描，全局并发 2、每用户 1；最长排队 24 小时。检查一直排队的任务时同时查看执行器状态、用户并发和模型配置。
 
@@ -143,10 +149,10 @@ curl -f http://127.0.0.1:8000/api/ready
 
 常规发版用 [ops/deploy.sh](../ops/deploy.sh)，只停止/启动 Web，失败保持服务停止；它不执行 schema 更新，改表按本节手动步骤执行。日志统一在 `/var/log/melonclaw/backend.log`，包含 task_id/run_id 和状态，不记录凭据、原始异常或完整报告。三张任务表、消息引用元数据及升级账本均需备份；Checkpoint 按保留期定向清理，报告和聊天保留；完整操作回执按保留期清空响应，拒重键不删除。
 
-本地验收使用真实 PostgreSQL、FastAPI/Cookie 和 APScheduler，模型为离线替身，覆盖正常停止、强制退出恢复、单实例竞争和连接失效。未部署线上；Linux systemd 安装与日志轮转仍需服务器实机验证。
+本地使用真实 PostgreSQL、JWT 和 APScheduler，模型为离线替身。任务回归覆盖停止、重启、单实例竞争和连接失效。Linux systemd 与日志轮转仍需在目标服务器验证。
 
 
-已有任务中心在本版本需停 Web 后运行 `uv run melonclaw-db-update`，执行 `20261015_task_reliability`，保留任务、结果、聊天和幂等键，仅删除独立通知字段/索引并调整回执响应与清理索引。Linux 标准部署会自动读取 `/etc/melonclaw/melonclaw.env`；非标准路径需设置 `MELONCLAW_ENV_FILE`。不要重建当前任务表；服务启动不自动升级。
+已有任务中心若缺该步骤，在完整停写和备份后运行 `uv run melonclaw-db-update`，执行 `20261015_task_reliability`，保留任务、结果、聊天和幂等键，仅删除独立通知字段/索引并调整回执响应与清理索引。Linux 标准部署会自动读取 `/etc/melonclaw/melonclaw.env`；非标准路径需设置 `MELONCLAW_ENV_FILE`。不要重建当前任务表；服务启动不自动升级。
 
 ## 向量知识库首次上生产
 
@@ -165,7 +171,7 @@ curl -f http://127.0.0.1:8000/api/ready
    curl --fail --show-error http://127.0.0.1:8000/api/ready
    ```
 
-   `20261117_knowledge` 创建当前知识库八张表和检索视图，不改已有业务表。`20261117_model_purpose` 给已有模型补上 `purpose=chat`，放宽上下文窗口的非空限制，并按用途重建默认模型唯一索引。`20261117_parser_model` 给知识库补上可空的 `parser_model_id` 及其外键和索引，与本地库一致；已有该列时不改数据。`20261126_knowledge_moderation` 扩展知识库事件的操作类型，允许记录停用和恢复；不改已有事件，不删除文档或版本。重复执行会跳过。失败时保持 Web 停止。空库仍使用 `melonclaw-db-init`，它会建出同一套结构并登记这些升级。
+   旧的知识库、模型用途、解析引用和处置记录升级保留原登记。当前升级还覆盖模型键、固定嵌入、资源草稿绑定、待交互投影和执行快照。先按[切换手册](database-cutover.md)检查在途任务、历史向量来源和备份，遇到不支持的结构立即停止。
 
 6. 用可公开的测试资料建一个私库，上传 TXT 并等到可检索，分别用向量和关键词查找预期片段。再在普通聊天中选库提问，点击引用确认能打开原文，换未授权账户确认不能访问。需要支持扫描件时，再上传扫描 PDF 或图片验证真实 OCR。就绪探测通过后仍需完成这些验收。
 7. 如需回滚，先停服。旧代码与升级后数据库不兼容时，从同一停写窗口的备份恢复数据库及与其对应的文件，并重新构建旧版前端。恢复该备份会丢失备份之后的生产写入。

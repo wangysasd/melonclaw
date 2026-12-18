@@ -19,11 +19,13 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB, TSVECTOR, UUID
 from sqlalchemy.types import UserDefinedType
 
+from melonclaw.core.knowledge_vector import VECTOR_DIMENSIONS
+
 
 class KnowledgeVector(UserDefinedType):
     """仅声明 PostgreSQL DDL 类型；运行时向量适配在检索实现阶段接入。"""
     cache_ok = True
-    dimensions = 1024
+    dimensions = VECTOR_DIMENSIONS
 
     def get_col_spec(self, **kw):
         return f"VECTOR({self.dimensions})"
@@ -84,8 +86,8 @@ def register_knowledge_tables(metadata):
         col("name", String(255)), col("description", Text, server_default=""),
         col("status", String(16), server_default="active"),
         col("share_scope", String(16), server_default="selected"),
-        ref("embedding_model_id", "model_configs.id"),
-        ref("parser_model_id", "model_configs.id", nullable=True),
+        col("embedding_config_id", String(64)),
+        check("embedding_config_id ~ '^[0-9a-f]{64}$'", "embedding_config"),
         col("knowledge_mode", String(16), server_default="vector"),
         uid("active_pipeline_job_id", nullable=True),
         col("chunk_config", JSONB(none_as_null=True)), col("version", Integer, server_default="1"),
@@ -172,8 +174,7 @@ def register_knowledge_tables(metadata):
         check(event_action_check_sql(), "event_action"),
         check("target_type IN ('base','member','document','revision','job') AND length(target_id) > 0", "event_target"))
     for t, suffix, cols in [
-        (bases,"owner",["owner_user_id","status"]), (bases,"embedding_model",["embedding_model_id"]),
-        (bases,"parser_model",["parser_model_id"]),
+        (bases,"owner",["owner_user_id","status"]), (bases,"embedding_config",["embedding_config_id"]),
         (members,"user",["user_id","kb_id"]),
         (chunks,"revision",["kb_id","revision_id"]), (texts,"revision",["kb_id","revision_id"]),
         (jobs,"queue",["status","created_at","id"]), (jobs,"list",["kb_id","created_at","id"]),
@@ -191,7 +192,7 @@ def register_knowledge_tables(metadata):
 
 SEARCH_VIEW_SQL = """
 CREATE OR REPLACE VIEW knowledge_search_chunks AS
-SELECT c.*, r.document_id, b.embedding_model_id, u.tenant_id
+SELECT c.*, r.document_id, b.embedding_config_id, u.tenant_id
 FROM knowledge_chunks c
 JOIN knowledge_document_revisions r ON r.id=c.revision_id AND r.kb_id=c.kb_id
 JOIN knowledge_documents d ON d.id=r.document_id AND d.kb_id=r.kb_id

@@ -1,5 +1,4 @@
 export const PRIVACY_PATH = "/privacy";
-export const PRIVACY_REQUEST_PATH = "/privacy#requests";
 
 const EMAIL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 

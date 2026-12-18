@@ -21,7 +21,7 @@ class KnowledgeService:
 
     async def create(self, user_id, values):
         clean = self.values(values)
-        if "embedding_model_id" in clean:
+        if {"embedding_config_id", "embedding_model_id", "parser_model_id"} & clean.keys():
             raise KnowledgeError("不支持指定内部服务配置。")
         if await self.storage.get_user_context(user_id) is None:
             raise KnowledgeError("当前用户不可用。")
@@ -29,7 +29,7 @@ class KnowledgeService:
             raise KnowledgeError("知识库类型无效。")
         clean["chunk_config"] = clean.get("chunk_config") or ChunkConfig().model_dump()
         clean.setdefault("share_scope", "tenant")
-        clean["embedding_model_id"] = await self.storage.fixed_embedding_model_id(self.settings)
+        clean["embedding_config_id"] = await self.storage.fixed_embedding_config_id(self.settings)
         return await self.storage.knowledge_create(user_id, clean)
 
     async def update(self, user_id, kb_id, version, values):

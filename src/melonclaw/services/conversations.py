@@ -9,12 +9,7 @@ from uuid import UUID
 
 from sqlalchemy.exc import IntegrityError
 
-from melonclaw.core.hitl import (
-    aget_pending_interaction,
-    approval_batch_id_for,
-    serialize_pending_approval,
-    serialize_pending_user_question,
-)
+from melonclaw.core.config import load_settings
 from melonclaw.core.user_input import USER_INPUT_RECOVERY_REQUIRED
 from melonclaw.repository import (
     BusinessRepository,
@@ -57,6 +52,9 @@ class ConversationService:
         return context
 
     async def users(self) -> dict[str, Any]:
+        """仅供开发切换器使用，系统管理目录走独立的账户接口。"""
+        if load_settings().profile != "dev":
+            raise PermissionError("切换用户未启用。")
         storage = self.runtime.storage
         if storage is None:
             raise RuntimeError(self.runtime.startup_error or "数据库仍在启动，请稍候。")
@@ -109,18 +107,6 @@ class ConversationService:
             name = " ".join(name.split()).strip()
             if not name or len(name) > 120:
                 raise ValueError("项目名称长度须在 1 到 120 个字符之间。")
-        if delete:
-            # 运行中的会话不能在背后失去所属项目。
-            cursor = None
-            while True:
-                conversations, cursor = await storage.list_conversations(
-                    context.user_id, limit=100, cursor=cursor, project_id=project_id,
-                )
-                for item in conversations:
-                    if await storage.get_incomplete_assistant(UUID(item["id"]), context.user_id):
-                        raise ConversationBusyError("项目中有进行中的会话，结束后再删除。")
-                if cursor is None:
-                    break
         return await storage.update_project(
             project_id, context.user_id, name=name, is_pinned=is_pinned, delete=delete,
         )
@@ -305,12 +291,12 @@ class ConversationService:
             limit=limit,
             before_seq=before_seq,
         )
-        attachments_by_message, project, incomplete, unresolved = await asyncio.gather(
+        attachments_by_message, _, pending, unresolved = await asyncio.gather(
             storage.list_attachments_for_messages(
                 [UUID(message["id"]) for message in messages if message["role"] == "user"]
             ),
             self.project_for_conversation(storage, conversation, context),
-            storage.get_incomplete_assistant(conversation_id, context.user_id),
+            storage.pending_for_history(conversation_id, context.user_id),
             storage.get_recovery_required_interaction(conversation_id, context.user_id),
         )
         for message in messages:
@@ -324,110 +310,12 @@ class ConversationService:
         unresolved_assistant_id = (
             str(unresolved["assistant_message_id"]) if unresolved is not None else None
         )
-        recovery_assistant = None
-        if incomplete is None:
-            candidate = await storage.get_latest_assistant(
-                conversation_id,
-                context.user_id,
-            )
-            # 业务账本与 Checkpointer 不共享事务：账本保存失败时 assistant
-            # 会落到 failed，但 LangGraph Checkpoint 仍可能保留待处理 interrupt。只有在确认仍有
-            # pending interaction 后，下面才会把这个候选消息恢复为 interrupted。
-            # 已标记 recovery_required 的那一轮例外：它不能再被复活。
-            if (
-                candidate is not None
-                and candidate["status"] == "failed"
-                and unresolved_assistant_id != str(candidate["id"])
-            ):
-                incomplete = candidate
-                recovery_assistant = candidate
-        pending = None
-        if incomplete is not None:
-            # 恢复待处理交互必须沿用提问那一轮的模型与客户端能力。
-            user_message = await storage.get_request_user_message(
-                conversation_id,
-                context.user_id,
-                incomplete["request_id"],
-            )
-            agent = await self.runtime.agent_for_conversation(
-                conversation,
-                project,
-                await self.runtime.model_for_message(context.user_id, incomplete),
-                self.runtime.capabilities_for_message(user_message),
-            )
-            pending = await aget_pending_interaction(
-                agent,
-                self.runtime.conversation_config(conversation_id),
-            )
-        approvals = [item for item in pending or [] if item.get("kind") == "tool_approval"]
-        questions = [item for item in pending or [] if item.get("kind") == "user_question"]
-        # recovery_required 的那一轮不再给卡片：用户点提交只会换来"这一轮已经
-        # 变了"的报错，卡片本身就是误导。
-        if (
-            questions
-            and incomplete is not None
-            and unresolved_assistant_id == str(incomplete["id"])
-        ):
-            questions = []
-        pending_interaction = None
-        pending_approval = None
-        if approvals:
-            if incomplete is None:
-                raise RuntimeError("审批请求缺少助手消息记录。")
-            approval_batch_id = approval_batch_id_for(
-                approvals,
-                assistant_message_id=str(incomplete["id"]),
-            )
-            pending_approval = serialize_pending_approval(
-                approvals,
-                approval_batch_id=approval_batch_id,
-                assistant_message_id=str(incomplete["id"]),
-            )
-            if recovery_assistant is not None:
-                display_metadata = dict(recovery_assistant["display_metadata"])
-                display_metadata["pending_approval"] = {
-                    "approval_batch_id": approval_batch_id,
-                    "assistant_message_id": str(incomplete["id"]),
-                }
-                await storage.update_assistant(
-                    conversation_id,
-                    UUID(recovery_assistant["id"]),
-                    status="interrupted",
-                    display_metadata=display_metadata,
-                    error_code=None,
-                    expected_status="failed",
-                )
-        if len(questions) == 1 and len(pending or []) == 1:
-            if incomplete is None:
-                raise RuntimeError("用户问题缺少助手消息记录。")
-            settings = self.runtime.settings
-            if settings is None:
-                raise RuntimeError("运行配置尚未加载。")
-            interaction = await storage.create_or_get_user_interaction(
-                conversation_id,
-                UUID(incomplete["id"]),
-                context.user_id,
-                str(questions[0]["id"]),
-                questions[0],
-                settings.user_input_ttl_seconds,
-            )
-            pending_interaction = serialize_pending_user_question(
-                questions[0],
-                interaction_id=interaction["id"],
-                assistant_message_id=interaction["assistant_message_id"],
-                expires_at=interaction["expires_at"],
-            )
-            if recovery_assistant is not None:
-                display_metadata = dict(recovery_assistant["display_metadata"])
-                display_metadata["pending_interaction"] = pending_interaction
-                await storage.update_assistant(
-                    conversation_id,
-                    UUID(recovery_assistant["id"]),
-                    status="interrupted",
-                    display_metadata=display_metadata,
-                    error_code=None,
-                    expected_status="failed",
-                )
+        pending_approval = pending_interaction = None
+        if pending and unresolved_assistant_id != str(pending["assistant_message_id"]):
+            if pending["kind"] == "approval":
+                pending_approval = pending["payload"]
+            else:
+                pending_interaction = pending["payload"]
         if unresolved_assistant_id is not None:
             _mark_recovery_required_failure(messages, unresolved_assistant_id)
         return {

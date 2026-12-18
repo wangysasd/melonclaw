@@ -1,16 +1,18 @@
+import { lazyView } from "./lazyView";
 import { useState } from "react";
 import { App as AntdApp, Button, Tabs } from "antd";
 
 import type { SkillOption } from "../types/api";
-import { EnvironmentManager } from "./EnvironmentManager";
-import { McpManager } from "./McpManager";
 import { useSession } from "../state/session";
 import { Icon } from "./Icon";
 import { SkillManager } from "./SkillManager";
 import { WorkspaceHeader } from "./WorkspaceHeader";
-import { ModelSection } from "./ModelProviders";
 
-const ADMIN_ROLES = new Set(["admin", "owner"]);
+const McpManager = lazyView("连接器", async () => ({ default: (await import("./McpManager")).McpManager }));
+
+const ModelSection = lazyView("模型", async () => ({ default: (await import("./ModelProviders")).ModelSection }));
+
+const EnvironmentManager = lazyView("环境变量", async () => ({ default: (await import("./EnvironmentManager")).EnvironmentManager }));
 
 interface ResourceViewProps {
   onClose: () => void;
@@ -25,14 +27,11 @@ interface ResourceViewProps {
  * 权限提示：后端对每个操作都做强校验，这里只做展示层隐藏。
  */
 export function ResourceView({ onClose, onTrySkill, initialTab = "skills", onTabChange }: ResourceViewProps) {
-  const session = useSession();
+  const session = useSession("identity");
   const { message } = AntdApp.useApp();
   const [activeTab, setActiveTab] = useState(initialTab);
   const userId = session.userId;
-  const isAdmin = ADMIN_ROLES.has(
-    session.users.find((user) => user.user_id === userId)?.tenant_role ?? "",
-  );
-
+  const { permissions } = session.account;
   return (
     <main className="resource-view" data-active-tab={activeTab} aria-label="拓展">
       <WorkspaceHeader title="拓展" icon="blocks" actions={
@@ -57,7 +56,7 @@ export function ResourceView({ onClose, onTrySkill, initialTab = "skills", onTab
               <SkillManager
                 key={userId}
                 userId={userId}
-                isAdmin={isAdmin}
+                isAdmin={permissions.manage_shared_skills}
                 onChanged={() => void session.refreshSkills()}
                 onTrySkill={onTrySkill}
                 notify={message}
@@ -72,7 +71,7 @@ export function ResourceView({ onClose, onTrySkill, initialTab = "skills", onTab
               </span>
             ),
             children: (
-              <McpManager key={userId} userId={userId} isAdmin={isAdmin} notify={message} />
+              <McpManager key={userId} userId={userId} isAdmin={permissions.manage_shared_mcp} notify={message} />
             ),
           },
           {
@@ -84,9 +83,10 @@ export function ResourceView({ onClose, onTrySkill, initialTab = "skills", onTab
             ),
             children: (
               <ModelSection
-                purpose="chat"
+                key={userId}
                 userId={userId}
-                isAdmin={isAdmin}
+                isAdmin={permissions.manage_providers}
+                canManageGlobalModels={permissions.manage_global_models}
                 onChanged={() => void session.refreshModels()}
                 notify={message}
               />
@@ -99,7 +99,7 @@ export function ResourceView({ onClose, onTrySkill, initialTab = "skills", onTab
                 <Icon name="terminal" size={18} /> 环境变量
               </span>
             ),
-            children: <EnvironmentManager key={userId} userId={userId} isAdmin={isAdmin} />,
+            children: <EnvironmentManager key={userId} userId={userId} isAdmin={permissions.manage_global_environment} />,
           },
         ]}
       />

@@ -2375,7 +2375,7 @@
 .assistant-reasoning-title { margin-bottom: var(--space-1); }
 .assistant-reasoning-content p { margin: 0; }
 .assistant-reasoning-content { margin-top: var(--space-1); }
-.assistant-live-label { display: block; margin: 4px 0; color: var(--muted); font-size: 14px; }
+.assistant-live-label { display: block; margin: 4px 0; color: var(--muted); font-size: var(--text-base); }
 
 .agent-activity-timing {
   margin-top: var(--space-2);
@@ -2385,13 +2385,13 @@
 }
 
 /* Capability groups share a compact, readable hierarchy at every viewport. */
-.tool-catalog-content { font-size: 14px; }
+.tool-catalog-content { font-size: var(--text-base); }
 .tool-catalog-section + .tool-catalog-section { border-top: 1px solid var(--line); padding-top: 22px; }
 .tool-catalog-subgroup { margin-top: 14px; }
-.tool-catalog-subgroup h4 { display: flex; gap: 8px; margin: 0 0 8px; font-size: 14px; font-weight: 500; color: var(--muted); }
+.tool-catalog-subgroup h4 { display: flex; gap: 8px; margin: 0 0 8px; font-size: var(--text-base); font-weight: 500; color: var(--muted); }
 .tool-catalog-subgroup h4 span { font-size: 12px; }
 .tool-catalog-item-copy { flex: 1; }
-.tool-catalog-item-copy > strong, .tool-catalog-item-heading strong { font-size: 14px; white-space: normal; }
+.tool-catalog-item-copy > strong, .tool-catalog-item-heading strong { font-size: var(--text-base); white-space: normal; }
 .tool-catalog-item-heading { flex-wrap: wrap; }
 .tool-catalog-item-description { white-space: normal; overflow-wrap: anywhere; }
 .tool-catalog-status-list { margin: 0; }

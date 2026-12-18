@@ -9,16 +9,10 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from cache_fixtures import cache_runtime
 from langchain_core.messages import AIMessage, ToolMessage
 
 from melonclaw.api.errors import error_response
-from melonclaw.core.hitl import (
-    _pending_from_snapshot,
-    approval_batch_id_for,
-    build_user_input_resume_command,
-    serialize_pending_approval,
-    serialize_pending_user_question,
-)
 from melonclaw.core.user_input import (
     USER_INPUT_CAPABILITY,
     USER_INPUT_RECOVERY_REQUIRED,
@@ -28,7 +22,6 @@ from melonclaw.core.user_input import (
 from melonclaw.database.schema import user_interactions as user_interactions_table
 from melonclaw.middleware.user_input_guard import UserInputGuardMiddleware
 from melonclaw.repository import ConversationBusyError, UserInteractionAnswerError
-from melonclaw.repository.resource_versions import ResourceVersions
 from melonclaw.repository.user_interaction_lifecycle import (
     ALL_STATUSES,
     ANSWERED_STATUSES,
@@ -46,6 +39,14 @@ from melonclaw.services import runtime as runtime_module
 from melonclaw.services import user_input_execution
 from melonclaw.services.conversations import _mark_recovery_required_failure
 from melonclaw.services.execution_finalize import mark_interaction_recovery_required
+from melonclaw.services.hitl import (
+    approval_batch_id_for,
+    build_resume_command,
+    build_user_input_resume_command,
+    pending_from_snapshot,
+    serialize_pending_approval,
+    serialize_pending_user_question,
+)
 from melonclaw.services.runtime import ChatRuntime
 from melonclaw.services.user_input_execution import (
     _CANCEL_POLICY,
@@ -84,6 +85,50 @@ def test_approval_batch_id_is_stable_for_same_assistant_and_interrupts():
     )
     assert serialized["approval_batch_id"] == first
     assert serialized["assistant_message_id"] == "assistant-1"
+
+
+def _approval(interrupt_id):
+    return {
+        "id": interrupt_id,
+        "action_requests": [{"name": "install"}],
+        "review_configs": [{"allowed_decisions": ["approve", "reject"]}],
+    }
+
+
+def _group(interrupt_id, decision="approve"):
+    return {"interrupt_id": interrupt_id, "decisions": [{"type": decision}]}
+
+
+def test_single_approval_accepts_flat_decisions():
+    command = build_resume_command([_approval("a")], [{"type": "approve"}])
+    assert command.resume == {"a": {"decisions": [{"type": "approve"}]}}
+
+
+def test_multi_approval_binds_reordered_groups_by_id():
+    command = build_resume_command(
+        [_approval("a"), _approval("b")], [_group("b", "reject"), _group("a")]
+    )
+    assert command.resume == {
+        "a": {"decisions": [{"type": "approve"}]},
+        "b": {"decisions": [{"type": "reject"}]},
+    }
+
+
+@pytest.mark.parametrize(
+    ("groups", "error"),
+    [
+        pytest.param([_group("a")], "覆盖全部", id="missing-group"),
+        pytest.param([{"type": "approve"}, _group("b")], "必须提供", id="missing-id"),
+        pytest.param([_group("a"), _group("a")], "不能重复", id="duplicate"),
+        pytest.param([_group("a"), _group("c")], "未知 ID", id="unknown"),
+        pytest.param([_group("a"), _group("b"), _group("c")], "未知 ID", id="extra"),
+        pytest.param([_group("a"), _group("b", "edit")], "不允许", id="disallowed"),
+        pytest.param([_group("a"), {"interrupt_id": "b", "decisions": []}], "数量", id="empty"),
+    ],
+)
+def test_multi_approval_rejects_invalid_decisions(groups, error):
+    with pytest.raises(ValueError, match=error):
+        build_resume_command([_approval("a"), _approval("b")], groups)
 
 
 def question_payload():
@@ -160,8 +205,8 @@ def test_question_schema_rejects_invalid_options_and_answers():
 
 @pytest.mark.parametrize("multi_select", [False, True])
 def test_model_option_ids_survive_question_serialization_and_resume(multi_select):
-    model_id = "custom:deepseek-flash"
-    longest_model_id = "custom:" + "m" * 64
+    model_id = "deepseek-flash"
+    longest_model_id = "m" * 64
     payload = normalize_user_question_batch([
         {"question": "选择每天 19:25 执行的模型", "multi_select": multi_select,
          "options": [{"id": model_id, "label": "DeepSeek"},
@@ -183,8 +228,8 @@ def test_model_option_ids_survive_question_serialization_and_resume(multi_select
     selected = normalized["answers"]["question-1"]
     assert selected == {**answer, "text": "DeepSeek、另一个模型" if multi_select else "DeepSeek"}
     assert command.resume == {"model-interrupt": normalized}
-    forged = ({"type": "options", "option_ids": ["custom:missing"]}
-              if multi_select else {"type": "option", "option_id": "custom:missing"})
+    forged = ({"type": "options", "option_ids": ["missing"]}
+              if multi_select else {"type": "option", "option_id": "missing"})
     with pytest.raises(ValueError, match="不属于当前问题"):
         answer_for(payload, forged)
 
@@ -350,7 +395,7 @@ def test_pending_question_keeps_real_interrupt_id_and_builds_resume_command():
     snapshot = SimpleNamespace(
         interrupts=[SimpleNamespace(id="interrupt-1", value=pending)]
     )
-    requests = _pending_from_snapshot(snapshot)
+    requests = pending_from_snapshot(snapshot)
     assert requests == [{**pending, "id": "interrupt-1"}]
     command, answer = build_user_input_resume_command(
         requests[0],
@@ -382,7 +427,7 @@ def test_pending_question_keeps_real_interrupt_id_and_builds_resume_command():
     assert answer["answers"]["question-1"]["option_id"] == "local"
 
     with pytest.raises(ValueError, match="缺少真实 ID"):
-        _pending_from_snapshot(
+        pending_from_snapshot(
             SimpleNamespace(interrupts=[SimpleNamespace(value=pending)])
         )
 
@@ -390,7 +435,7 @@ def test_pending_question_keeps_real_interrupt_id_and_builds_resume_command():
         **question_payload(),
         "questions": [{**question_payload()["questions"][0], "multi_select": True}],
     }
-    multi_request = _pending_from_snapshot(
+    multi_request = pending_from_snapshot(
         SimpleNamespace(
             interrupts=[SimpleNamespace(id="interrupt-2", value=multi_pending)]
         )
@@ -516,7 +561,7 @@ class _CancelHarness:
             "id": candidate["assistant_message_id"] if candidate else str(uuid4()),
             "request_id": "request-1",
             "content": "",
-            "assistant_steps": [],
+            "execution_snapshot": {},
             "display_metadata": {},
             "execution_duration_ms": None,
         }
@@ -565,7 +610,7 @@ class _CancelHarness:
         self, conversation, project, model, capabilities=None, **kwargs
     ):
         self.calls.append("agent_for_conversation")
-        return SimpleNamespace(capabilities=capabilities or (), melonclaw_resolved_model=SimpleNamespace())
+        return SimpleNamespace(capabilities=capabilities or (), graph=SimpleNamespace(), resolved_model=SimpleNamespace())
 
     async def _resolve_user(self, user_id):
         return SimpleNamespace(
@@ -628,6 +673,13 @@ class _CancelHarness:
         self.ledgers[ledger["id"]] = ledger
         return ledger
 
+    def interaction_transaction(self):
+        from contextlib import nullcontext
+        return nullcontext()
+
+    async def mark_cancellation_pending(self, conversation_id, assistant_id, request_id):
+        assert self.assistant_updates
+
     async def discard_recovery_required_interaction(self, conversation_id, interaction_id):
         self.calls.append("discard_recovery_required_interaction")
         self.ledgers.pop(str(interaction_id), None)
@@ -651,6 +703,7 @@ class _CancelHarness:
                 "expected_status": tuple(expected_status),
             }
         )
+        return {**self.assistant, "status": status}
 
     async def try_advisory_lock(self, conversation_id):
         self.calls.append("lock")
@@ -715,7 +768,7 @@ def test_new_message_without_cancellation_candidate_does_nothing():
     assert asyncio.run(
         service.cancel_before_new_message(harness.conversation_id, "user-1")
     ) is False
-    assert harness.calls == ["candidate"]
+    assert harness.calls == ["lock", "candidate", "unlock"]
 
 
 def test_expired_question_is_cancelled_in_place_on_new_message(monkeypatch):
@@ -764,11 +817,10 @@ def test_recovery_required_round_is_reopened_on_new_message(monkeypatch):
 
     assert harness.calls.count("candidate") == 1
     assert "recovery_ledger" not in harness.calls
-    # 失败轮次挂在最新那条助手消息上：定位查询必须先取 latest，
-    # 之后 prepare 才会按常规去读 incomplete。
-    assert harness.calls.index("latest_assistant") < harness.calls.index(
-        "incomplete_assistant"
-    )
+    # 使用锁内 latest 与 CAS RETURNING，不跨事务二次构建 Agent。
+    assert harness.calls.index("latest_assistant") < harness.calls.index("update_assistant")
+    assert harness.calls.index("update_assistant") < harness.calls.index("accept")
+    assert harness.calls.count("agent_for_conversation") == 1
     assert harness.calls.count("create_or_get_user_interaction") == 1
     assert harness.calls.count("discard_recovery_required_interaction") == 1
     assert harness.assistant_updates == [
@@ -821,7 +873,7 @@ def test_closed_interaction_ledger_is_archived_and_reopened():
 def test_invalid_answer_is_reported_as_422_with_stable_error_code():
     # 答案填错（不存在的选项、不允许自定义）要和"这一轮已经变了"区分开：
     # 前者改答案重提即可，后者必须刷新。
-    request = _pending_from_snapshot(
+    request = pending_from_snapshot(
         SimpleNamespace(interrupts=[SimpleNamespace(id="interrupt-1", value=question_payload())])
     )[0]
     with pytest.raises(UserInteractionAnswerError) as raised:
@@ -922,7 +974,7 @@ def test_busy_conversation_is_rejected_before_any_write():
     )
 
     async def _agent_for_conversation(conversation, project, model, capabilities=None, **kwargs):
-        return SimpleNamespace(melonclaw_resolved_model=SimpleNamespace())
+        return SimpleNamespace(graph=SimpleNamespace(), resolved_model=SimpleNamespace())
 
     runtime.agent_for_conversation = _agent_for_conversation
 
@@ -1037,7 +1089,7 @@ def test_agent_cache_key_includes_client_capabilities(monkeypatch, tmp_path):
 
     async def fake_build_research_agent(settings, **kwargs):
         built.append(tuple(kwargs.get("client_capabilities") or ()))
-        return SimpleNamespace(capabilities=built[-1], melonclaw_mcp_failed=False)
+        return SimpleNamespace(capabilities=built[-1], mcp_failed=False)
 
     monkeypatch.setattr(runtime_module, "build_research_agent", fake_build_research_agent)
     monkeypatch.setattr(ChatRuntime, "ready", property(lambda self: True))
@@ -1047,37 +1099,9 @@ def test_agent_cache_key_includes_client_capabilities(monkeypatch, tmp_path):
     monkeypatch.setattr(ChatRuntime, "resolve_model", fake_resolve_model)
     monkeypatch.setattr(ChatRuntime, "project_workspace_dir", lambda self, project: tmp_path)
 
-    class FakeStorage:
-        def __init__(self):
-            self.resource_versions = ResourceVersions()
-
-        async def effective_environment(self, user_id):
-            return {}
-
-        async def list_visible_skill_rows(self, user_id, **kwargs):
-            return []
-
-        async def skills_revision(self):
-            return "rev"
-
-        async def mcp_revision(self):
-            return "rev"
-
-        async def get_user_context(self, user_id):
-            return SimpleNamespace(tenant_id="system", user_id=user_id)
-
-        async def models_revision(self):
-            return "rev"
-
-        async def list_visible_mcp_rows(self, user_id):
-            return []
-
-    runtime = ChatRuntime(
-        settings=SimpleNamespace(workspace_root=tmp_path, data_root=tmp_path, agent_cache_entries=4),
-        storage=FakeStorage(),
-        checkpointer=object(),
-        memory_service=object(),
-        workspace_agents={},
+    runtime = cache_runtime(
+        SimpleNamespace(workspace_root=tmp_path, data_root=tmp_path, agent_cache_entries=4),
+        revision="rev",
     )
     conversation = {"id": str(uuid4()), "user_id": "user-1"}
     project = {"id": "project-1", "workdir_path": "p1"}
@@ -1105,7 +1129,7 @@ def test_ordinary_conversation_uses_its_own_workspace(monkeypatch, tmp_path):
 
     async def fake_build_research_agent(settings, **kwargs):
         built_workspaces.append(Path(kwargs["workspace_dir"]))
-        return SimpleNamespace(melonclaw_mcp_failed=False)
+        return SimpleNamespace(mcp_failed=False)
 
     monkeypatch.setattr(runtime_module, "build_research_agent", fake_build_research_agent)
     monkeypatch.setattr(ChatRuntime, "ready", property(lambda self: True))
@@ -1118,37 +1142,9 @@ def test_ordinary_conversation_uses_its_own_workspace(monkeypatch, tmp_path):
         fake_resolve_model,
     )
 
-    class FakeStorage:
-        def __init__(self):
-            self.resource_versions = ResourceVersions()
-
-        async def effective_environment(self, user_id):
-            return {}
-
-        async def list_visible_skill_rows(self, user_id, **kwargs):
-            return []
-
-        async def skills_revision(self):
-            return "rev"
-
-        async def mcp_revision(self):
-            return "rev"
-
-        async def get_user_context(self, user_id):
-            return SimpleNamespace(tenant_id="system", user_id=user_id)
-
-        async def models_revision(self):
-            return "rev"
-
-        async def list_visible_mcp_rows(self, user_id):
-            return []
-
-    runtime = ChatRuntime(
-        settings=SimpleNamespace(workspace_root=tmp_path, agent_cache_entries=4, data_root=tmp_path),
-        storage=FakeStorage(),
-        checkpointer=object(),
-        memory_service=object(),
-        workspace_agents={},
+    runtime = cache_runtime(
+        SimpleNamespace(workspace_root=tmp_path, agent_cache_entries=4, data_root=tmp_path),
+        revision="rev",
     )
     conversation_id = uuid4()
     conversation = {"id": str(conversation_id), "user_id": "user-1"}

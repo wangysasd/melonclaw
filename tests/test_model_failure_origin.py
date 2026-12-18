@@ -63,7 +63,7 @@ def test_model_invalid_request_and_refusal_passthrough_are_sanitized(monkeypatch
     from langchain_core.messages import AIMessageChunk
     from langchain_core.outputs import ChatGenerationChunk
 
-    from melonclaw.core.agent_controls import _format_recoverable_tool_error
+    from melonclaw.agent.controls import _format_recoverable_tool_error
     from melonclaw.core.agent_errors import execution_error_code, retry_transient_model_error
     from melonclaw.core.chat_model import ProviderChatAnthropic
 
@@ -131,7 +131,7 @@ def test_build_chat_model_declares_explicit_modalities_for_unsupported_content()
     from melonclaw.core.model_catalog import ResolvedModel
 
     openai_vision = build_chat_model(ResolvedModel(
-        profile_id="custom:oai-v",
+        profile_id="oai-v",
         display_name="OAI Vision",
         source="system",
         adapter_type="openai_compatible",
@@ -149,7 +149,7 @@ def test_build_chat_model_declares_explicit_modalities_for_unsupported_content()
     assert openai_vision.profile["pdf_tool_message"] is False
 
     anthropic_vision = build_chat_model(ResolvedModel(
-        profile_id="custom:ant-v",
+        profile_id="ant-v",
         display_name="Anthropic Vision",
         source="system",
         adapter_type="anthropic",
@@ -204,7 +204,7 @@ def test_openai_compatible_factory_pins_chat_completions_for_responses_preferred
     for mode in ("openai", "reasoning_content", "reasoning_details", "think_tags"):
         extra = {} if mode == "openai" else {"_melonclaw": {"reasoning_format": mode}}
         chat = build_chat_model(ResolvedModel(
-            profile_id=f"custom:gpt5pro-{mode}",
+            profile_id=f"gpt5pro-{mode}",
             display_name="GPT-5 Pro",
             source="system",
             adapter_type="openai_compatible",

@@ -39,7 +39,7 @@ def main() -> None:
         raise SystemExit(1) from exc
 
     if applied:
-        print(f"数据库更新完成：{', '.join(applied)}。现有数据已保留。")
+        print(f"数据库更新完成：{', '.join(applied)}。请按部署说明核验数据及已退役对象。")
     else:
         print("数据库已是最新状态，无需更新。")
 

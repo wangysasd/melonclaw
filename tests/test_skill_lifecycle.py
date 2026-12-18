@@ -39,11 +39,14 @@ class SkillLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.operations = SkillOperations(self.root)
         self.target = self.root / "skills/users/u1/demo"
 
+    async def confirm(self, draft):
+        return await self.service.confirm(user_id="u1", draft_id=draft.draft_id, storage=self.storage)
+
     async def install(self):
         draft = await self.service.prepare(
             user_id="u1", archive_bytes=package(), storage=self.storage
         )
-        await self.service.confirm(user_id="u1", draft_id=draft.draft_id, storage=self.storage)
+        await self.confirm(draft)
         row = self.storage.created[0]
         row["enabled"] = True
         return row
@@ -78,7 +81,7 @@ class SkillLifecycleTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(draft.preview["changes"]["modified"], ["SKILL.md"])
         self.assertIn("+新版", draft.preview["diff"])
-        await self.service.confirm(user_id="u1", draft_id=draft.draft_id, storage=self.storage)
+        await self.confirm(draft)
         self.assertEqual(len(self.storage.created), 1)
         self.assertEqual(row["id"], identity)
         self.assertTrue(row["enabled"])
@@ -91,20 +94,20 @@ class SkillLifecycleTests(unittest.IsolatedAsyncioTestCase):
         row = await self.install()
         first = await self.update_draft(row, "第一版")
         second = await self.update_draft(row, "第二版")
-        await self.service.confirm(user_id="u1", draft_id=first.draft_id, storage=self.storage)
+        await self.confirm(first)
         with self.assertRaisesRegex(SkillImportError, "内容已变化"):
-            await self.service.confirm(user_id="u1", draft_id=second.draft_id, storage=self.storage)
+            await self.confirm(second)
         third = await self.update_draft(row)
         (self.target / "extra.txt").write_text("手工改动")
         with self.assertRaisesRegex(SkillImportError, "内容已变化"):
-            await self.service.confirm(user_id="u1", draft_id=third.draft_id, storage=self.storage)
+            await self.confirm(third)
 
     async def test_permissions_and_scope_rechecked_on_confirmation(self):
         row = await self.install()
         draft = await self.update_draft(row)
         row["created_by"] = "u2"
         with self.assertRaisesRegex(SkillImportError, "无权更新"):
-            await self.service.confirm(user_id="u1", draft_id=draft.draft_id, storage=self.storage)
+            await self.confirm(draft)
         with self.assertRaisesRegex(SkillImportError, "无权更新"):
             await self.update_draft(row)
         self.storage.get_user_context = AsyncMock(return_value=SimpleNamespace(tenant_role="admin"))
@@ -123,7 +126,7 @@ class SkillLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         self.storage.update_skill_row = crash
         with self.assertRaises(ProcessStopped):
-            await self.service.confirm(user_id="u1", draft_id=draft.draft_id, storage=self.storage)
+            await self.confirm(draft)
         self.assertIn("新版", (self.target / "SKILL.md").read_text())
         self.assertEqual(row["status"], "updating")
         self.storage.update_skill_row = original
@@ -145,7 +148,7 @@ class SkillLifecycleTests(unittest.IsolatedAsyncioTestCase):
 
         self.storage.update_skill_row = crash
         with self.assertRaises(ProcessStopped):
-            await self.service.confirm(user_id="u1", draft_id=draft.draft_id, storage=self.storage)
+            await self.confirm(draft)
         self.storage.update_skill_row = original
         await self.recover()
         self.assertIn("新版", (self.target / "SKILL.md").read_text())
@@ -158,7 +161,7 @@ class SkillLifecycleTests(unittest.IsolatedAsyncioTestCase):
         original = self.storage.update_skill_row
         self.storage.update_skill_row = AsyncMock(side_effect=ProcessStopped())
         with self.assertRaises(ProcessStopped):
-            await self.service.confirm(user_id="u1", draft_id=draft.draft_id, storage=self.storage)
+            await self.confirm(draft)
         self.storage.update_skill_row = original
         await self.recover()
         self.assertFalse(self.target.exists())
@@ -224,7 +227,7 @@ class SkillLifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(references[0]["resource_id"], str(row["id"]))
         snapshot_file = routes[0][1] / "demo/SKILL.md"
         draft = await self.update_draft(row)
-        await self.service.confirm(user_id="u1", draft_id=draft.draft_id, storage=self.storage)
+        await self.confirm(draft)
         second, _, _ = await skill_snapshot(self.storage, "u1", self.root, catalog)
         self.assertNotEqual(first, second)
         self.assertIn("初版", snapshot_file.read_text())

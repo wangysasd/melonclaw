@@ -1,3 +1,4 @@
+import { useWorkspaceControls } from "../state/workspaceControls";
 import { App as AntdApp, Button, Drawer, Dropdown, Input, Modal, type MenuProps } from "antd";
 import { useEffect, useState } from "react";
 
@@ -6,7 +7,7 @@ import { listConversations } from "../api/client";
 import { formatConversationTime } from "../lib/format";
 import { useSession } from "../state/session";
 import { SIDEBAR_STORAGE_KEY, readStorage, writeStorage } from "../state/storage";
-import { tokens } from "../theme/tokens";
+import { deleteConfirmation } from "./deleteConfirmation";
 import type { ConversationSummary } from "../types/api";
 
 type ResourceKind = "project" | "conversation";
@@ -39,7 +40,7 @@ export function SidebarContent({
   onNavigateChat,
   onSelectConversationCloseMobile,
 }: SidebarContentProps) {
-  const session = useSession();
+  const session = useSession("workspace");
   const { modal, message } = AntdApp.useApp();
   const [renaming, setRenaming] = useState<{ kind: ResourceKind; id: string; name: string } | null>(null);
   const [submittingRename, setSubmittingRename] = useState(false);
@@ -161,23 +162,12 @@ export function SidebarContent({
         setRenaming({ kind, id, name });
       } else if (key === "delete") {
         modal.confirm({
-          rootClassName: "sidebar-delete-modal",
-          centered: true,
-          width: 440,
-          icon: null,
-          styles: { container: { padding: tokens["space-6"] }, body: { padding: 0 } },
-          title: kind === "project" ? "删除项目？" : "删除对话？",
-          content: <div className="sidebar-delete-content">
-            <div className="sidebar-delete-resource">
-              <span className="sidebar-delete-icon"><Icon name={kind === "project" ? "folder" : "message-circle"} size={24} /></span>
-              <div><strong>{name}</strong><span>{kind === "project" ? "项目" : "对话"}</span></div>
-            </div>
-            <p>{kind === "project" ? "项目及其中的对话将从列表中移除。" : "该对话将从列表中移除。"}</p>
-          </div>,
-          okText: "确认删除",
-          focusable: { autoFocusButton: "cancel" },
-          okButtonProps: { danger: true },
-          cancelText: "取消",
+          ...deleteConfirmation({
+            title: kind === "project" ? "删除项目？" : "删除对话？",
+            name, metadata: kind === "project" ? "项目" : "对话",
+            icon: <span className="sidebar-delete-icon"><Icon name={kind === "project" ? "folder" : "message-circle"} size={24} /></span>,
+            description: kind === "project" ? "项目及其中的对话将从列表中移除。" : "该对话将从列表中移除。",
+          }),
           onOk: async () => {
             if (kind === "project") await session.deleteProject(id);
             else if (await session.deleteConversation(id)) setProjectListRefresh((value) => value + 1);
@@ -258,8 +248,8 @@ export function SidebarContent({
       <div className="brand-row">
         <div className="brand">
           <img
-            className={`brand-wordmark${__MELONCLAW_IS_RMS_BRAND__ ? " is-rms-brand" : ""}`}
-            src={__MELONCLAW_IS_RMS_BRAND__ ? "/assets/brand/melonclaw-word-rms.png" : "/assets/brand/melonclaw-word-transparent.webp"}
+            className="brand-wordmark"
+            src="/assets/brand/melonclaw-word-transparent.webp"
             alt="MelonClaw"
           />
         </div>
@@ -433,11 +423,14 @@ export function Sidebar({ onNewConversation, onOpenProjectDialog, onNavigateChat
       ? true
       : false,
   );
+  const controls = useWorkspaceControls();
+  const [mobile, setMobile] = useState(() => window.matchMedia("(max-width: 768px)").matches);
   const [mobileOpen, setMobileOpen] = useState(false);
 
   useEffect(() => {
     const media = window.matchMedia("(max-width: 768px)");
     const onChange = () => {
+      setMobile(media.matches);
       if (!media.matches) setMobileOpen(false);
     };
     const onOpenFromHeader = () => {
@@ -445,12 +438,12 @@ export function Sidebar({ onNewConversation, onOpenProjectDialog, onNavigateChat
       else { setCollapsed(false); writeStorage(SIDEBAR_STORAGE_KEY, "false"); }
     };
     media.addEventListener("change", onChange);
-    window.addEventListener("melonclaw:open-sidebar", onOpenFromHeader);
+    controls.openSidebar = onOpenFromHeader;
     return () => {
       media.removeEventListener("change", onChange);
-      window.removeEventListener("melonclaw:open-sidebar", onOpenFromHeader);
+      controls.openSidebar = () => {};
     };
-  }, []);
+  }, [controls]);
 
   const toggleCollapse = () => {
     setCollapsed((previous) => {
@@ -460,8 +453,7 @@ export function Sidebar({ onNewConversation, onOpenProjectDialog, onNavigateChat
   };
 
   return (
-    <>
-      <aside
+    !mobile ? <aside
         className={["sidebar", collapsed ? "is-collapsed" : ""]
           .filter(Boolean)
           .join(" ")}
@@ -474,8 +466,7 @@ export function Sidebar({ onNewConversation, onOpenProjectDialog, onNavigateChat
           onOpenProjectDialog={onOpenProjectDialog}
           onNavigateChat={onNavigateChat}
         />
-      </aside>
-      <Drawer
+      </aside> : <Drawer
         placement="left"
         open={mobileOpen}
         onClose={() => setMobileOpen(false)}
@@ -497,6 +488,5 @@ export function Sidebar({ onNewConversation, onOpenProjectDialog, onNavigateChat
           onSelectConversationCloseMobile={() => setMobileOpen(false)}
         />
       </Drawer>
-    </>
   );
 }

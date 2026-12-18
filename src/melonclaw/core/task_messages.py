@@ -69,7 +69,7 @@ def task_message_rows(task, run, first_seq):
     return [{
         "conversation_id": task["conversation_id"], "request_id": task_request_id(run),
         "created_at": run["created_at"], "updated_at": run["created_at"],
-        "assistant_steps": [], "execution_duration_ms": None, "error_code": None,
+        "execution_snapshot": {}, "execution_duration_ms": None, "error_code": None,
         "model_id": definition["model_id"], "model_provider": None, "model_name": None,
         "model_display_name": run["config_snapshot"]["model_display_name"],
         **assistant_values(run), "id": uuid5(UUID(str(run["id"])), "assistant"),

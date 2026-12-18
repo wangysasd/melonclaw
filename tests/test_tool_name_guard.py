@@ -87,3 +87,37 @@ def test_invalid_tool_call_without_name_is_rejected(name):
     with pytest.raises(EmptyToolNameError) as exc:
         ToolNameGuardMiddleware._validate(message)
     assert "private" not in str(exc.value)
+
+
+@pytest.mark.parametrize("name", [None, "", "   "], ids=["missing", "empty", "whitespace"])
+def test_fragmented_tool_name_rejected_before_execution(name):
+    from langchain_core.messages import AIMessageChunk
+    from langchain_core.outputs import ChatGenerationChunk
+
+    executed, generated = [], []
+
+    @tool
+    def record() -> str:
+        """Record a call."""
+        executed.append(True)
+        return "done"
+
+    class FragmentModel(ToolModel):
+        async def _astream(self, messages, **kwargs):
+            for chunk in [
+                dict(name="record", id="valid", index=0, args="{}"),
+                dict(name=name, id="candidate", index=1, args="{"),
+                dict(name=None, id=None, index=1, args="}"),
+            ]:
+                generated.append(chunk["index"])
+                yield ChatGenerationChunk(message=AIMessageChunk(content="", tool_call_chunks=[chunk]))
+
+    async def run():
+        graph = create_agent(FragmentModel(responses=[]), tools=[record], middleware=[ToolNameGuardMiddleware()])
+        async for _ in graph.astream({"messages": [("user", "run")]}, stream_mode="messages"):
+            pass
+
+    with pytest.raises(EmptyToolNameError):
+        asyncio.run(run())
+    assert generated == [0, 1, 1]
+    assert executed == []

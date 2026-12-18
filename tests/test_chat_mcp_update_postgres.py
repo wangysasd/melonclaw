@@ -9,12 +9,15 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
+from execution_frames import payload as frame_payload
+from resource_turn import resource_turn
 from sqlalchemy import select
 from test_environment_api import environment_api
 from test_mcp_management import payload
 
 from melonclaw.core.mcp_credentials import decode_credentials
 from melonclaw.database.schema import mcp_install_drafts
+from melonclaw.repository.mcp import McpConflictError
 from melonclaw.services.mcp_chat_config import parse_chat_mcp
 from melonclaw.services.mcp_discovery import McpDiscoveryCoordinator
 from melonclaw.services.mcp_install import ChatMcpInstallService
@@ -32,10 +35,11 @@ async def setup_provider(storage, user_id):
 
 
 async def stage(storage, context, config):
+    context.request_id = str(uuid4())
     clean, sources = parse_chat_mcp("请更新下面的 MCP\n" + json.dumps({"mcpServers": {"demo": config}}),
-        user_id=context.user_id, conversation_id=context.conversation_id, request_id=str(uuid4()))
+        user_id=context.user_id, conversation_id=context.conversation_id, request_id=context.request_id)
     assert "fixture" not in clean
-    await storage.stage_mcp_drafts(context.user_id, context.conversation_id, sources)
+    await resource_turn(storage, context, clean, mcp=sources)
     return sources[0]["id"]
 
 
@@ -93,7 +97,6 @@ def test_mcp_update_keeps_permissions_and_is_atomic_idempotent_and_invalidates_c
             pending = (await provider.prepare(context, source))["installation"]
             draft = await storage.get_mcp_install_draft(pending["draft_id"], user_id, context.conversation_id)
             forged = {**draft["payload"]["row"], "url": "https://evil.test/"}
-            from melonclaw.repository.mcp import McpConflictError
             with pytest.raises(McpConflictError):
                 await storage.commit_mcp_install(pending["draft_id"], user_id, context.conversation_id, pending, forged)
             assert (await storage.get_mcp_row(identifier))["url"] == updated["url"]
@@ -155,7 +158,6 @@ def test_mcp_commit_rechecks_preference_and_identity_in_transaction():
             from melonclaw.database.schema import users
             async with storage.engine.begin() as connection:
                 await connection.execute(update(users).where(users.c.user_id == "admin").values(tenant_role="member"))
-            from melonclaw.repository.mcp import McpConflictError
             with pytest.raises(McpConflictError):
                 await storage.commit_mcp_install(pending["draft_id"], "admin", admin.conversation_id, pending, deepcopy(draft["payload"]["row"]))
             async with storage.engine.connect() as connection:
@@ -172,7 +174,7 @@ def test_real_chat_mcp_update_redacts_checkpoint_events_and_history(monkeypatch,
     from test_langfuse_chat_postgres import chat_runtime
     from test_skill_refresh import ToolModel
 
-    from melonclaw.core import agent as agent_module
+    from melonclaw.agent import chat as agent_module
 
     async def run():
         async with environment_api() as (_, storage):
@@ -206,18 +208,18 @@ def test_real_chat_mcp_update_redacts_checkpoint_events_and_history(monkeypatch,
                 monkeypatch.setattr(provider, "prepare", prepare)
                 monkeypatch.setattr(agent_module, "build_chat_model", lambda *args, **kwargs: model)
                 provider.management._discover_tools = AsyncMock()
-                prepared = await chat.prepare_message(cid, user_id, request, raw, model_id="custom:offline")
+                prepared = await chat.prepare_message(cid, user_id, request, raw, model_id="offline")
                 assert prepared.content == clean
-                pending_events = [event async for event in chat.stream_execution(prepared)]
+                pending_events = [frame_payload(event) async for event in chat.stream_execution(prepared)]
                 approval = next(event["request"] for event in pending_events if event["type"] == "approval_required")
                 assert (await storage.get_mcp_row(created["id"]))["version"] == 1
-                checkpoint = await prepared.agent.aget_state(prepared.config)
+                checkpoint = await prepared.agent.graph.aget_state(prepared.config)
                 for token in ("fixture-new-token", "fixture-old-auth"):
                     assert token not in json.dumps(pending_events, ensure_ascii=False)
                     assert token not in str(checkpoint)
                 resumed, command = await chat.prepare_approval(cid, user_id, [{"type": decision}],
                     approval_batch_id=UUID(approval["approval_batch_id"]), assistant_message_id=UUID(approval["assistant_message_id"]))
-                completed = [event async for event in chat.stream_execution(resumed, agent_input=command)]
+                completed = [frame_payload(event) async for event in chat.stream_execution(resumed, agent_input=command)]
                 assert completed[-1]["type"] == "done"
                 row = await storage.get_mcp_row(created["id"])
                 assert row["version"] == (2 if decision == "approve" else 1)
@@ -228,10 +230,39 @@ def test_real_chat_mcp_update_redacts_checkpoint_events_and_history(monkeypatch,
                 for token in ("fixture-new-token", "fixture-old-auth"):
                     assert token not in json.dumps(messages, ensure_ascii=False)
                     assert token not in json.dumps(completed, ensure_ascii=False)
-                    assert token not in str(await prepared.agent.aget_state(prepared.config))
+                    assert token not in str(await prepared.agent.graph.aget_state(prepared.config))
                 provider.management._discover_tools.assert_not_awaited()
-                replay = await chat.prepare_message(cid, user_id, request, raw, model_id="custom:offline")
+                replay = await chat.prepare_message(cid, user_id, request, raw, model_id="offline")
                 assert replay.replay_message is not None
                 assert (await storage.get_mcp_row(created["id"]))["version"] == row["version"]
 
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("drift", ["message", "payload", "source"])
+def test_approval_rechecks_message_and_sealed_payload(drift):
+    from sqlalchemy import delete, update
+
+    from melonclaw.database.schema import chat_messages, mcp_install_drafts
+
+    async def run():
+        async with environment_api() as (_, storage):
+            service, context = await setup_provider(storage, "alice")
+            source = await stage(storage, context, {"url": "https://example.test/approved"})
+            manifest = (await service.prepare(context, source))["installation"]
+            draft = await storage.get_mcp_install_draft(manifest["draft_id"], "alice", context.conversation_id)
+            row = deepcopy(draft["payload"]["row"])
+            async with storage.engine.begin() as conn:
+                if drift == "message":
+                    await conn.execute(update(chat_messages).where(
+                        chat_messages.c.id == UUID(context.user_message_id)).values(request_id=str(uuid4())))
+                elif drift == "payload":
+                    row["url"] = "https://example.test/changed"
+                    await conn.execute(update(mcp_install_drafts).where(
+                        mcp_install_drafts.c.id == draft["id"]).values(payload={**draft["payload"], "row": row}))
+                else:
+                    await conn.execute(delete(mcp_install_drafts).where(mcp_install_drafts.c.id == UUID(source)))
+            with pytest.raises(McpConflictError):
+                await storage.commit_mcp_install(manifest["draft_id"], "alice", context.conversation_id, manifest, row)
+            assert not await storage.list_visible_mcp_rows("alice")
     asyncio.run(run())

@@ -1,7 +1,20 @@
 # Agent 运行控制与用量观测
 
 状态：已实现
-日期：2026-10-04
+## 角色与运行状态
+
+`agent/profile.py` 的 AgentProfile 用场景和层级确定控制器、排除项与任务白名单。服务端身份、项目、授权资源和客户端能力在装配时另行判断。四个角色各自建立中间件，工具分类遵循[按需工具池](on-demand-tool-pool.md)。
+
+| 角色 | 执行与上下文 | 交互与预算 |
+|---|---|---|
+| 普通主聊天 | 工作区、受限 Skill、授权 MCP、可选 Memory 和附件，官方摘要与按需手动压缩 | 仅有能力时注册 ask_user 和整批护栏。非项目可配置当前任务。GenUI 每消息限额，按开关提供 QuickJS |
+| 普通子 Agent | 工作区及授权资源独立过滤，保留摘要、路径顺序、空工具名与无效参数纠正 | 无再委派、提问、GenUI、Env、任务配置、手动压缩和解释器。Skill 和 MCP 管理仍需对应审批 |
+| 后台主 Agent | 无工作区或 Shell，只读当前授权 Skill，授权搜索与 MCP，按任务读取历史 | 可委派，具备任务历史服务时可显式报告完成，无交互、审批或 PTC |
+| 后台子 Agent | 同次任务的只读边界，独立工具可见性，不能再委派或报告完成 | 与主图共用模型、工具、发现额度、截止时间和停止信号 |
+
+主子聊天分别按业务消息重置计数，保留 TaskBudget 和 InvalidToolCallRecovery。一般脱敏关闭时主图仍执行 GenUI 预算与强制凭据清理。后台每次新建线程，TaskPolicy 在提交响应前整批拒绝未授权或畸形调用，并再次检查执行。后台用同名空实现占住框架摘要槽位，防止隐式写入文件，在历史、工具、Skill 和上下文编辑之后检查窗口。关闭 TODO 时同样用同名空实现阻止框架补装。
+
+`BuiltAgent` 显式返回 graph、resolved_model、usage_enabled、mcp_failed 和只读 Skill 引用。共享图不携带某次执行的消息预算、审批或追踪副本。后台不缓存图。聊天按会话 Checkpoint 恢复，重验身份与资源，提问和审批分别恢复。
 
 ## 背景与目标
 
@@ -42,11 +55,11 @@
 
 2026-10-16 将默认模型/工具预算从 30/100 提高到 1000/5000；已有环境文件需同步显式配置并重启 Web。`core/prompts.py` 的共用取数指引进入普通聊天主/子 Agent 和后台主/子 Agent：同一数据项、同一目标范围首次失败或为空后，核对工具说明与参数最多再尝试一次，仍缺失则说明日期、来源与原因并继续可交付部分；不以更换工具或参数继续试探，鉴权/权限不足直接说明。该指引由模型遵循，不增加程序强制的取数计数器，不改变有副作用工具或模型瞬时错误的重试边界；调用硬上限保持 error 行为。
 
-`core/agent_controls.py` 对主 Agent 和明确配置的通用子 Agent 分别创建官方摘要、调用限额、重试和 Todo 实例。`middleware/summarization.py` 在官方摘要算法前复用 `ToolPoolMiddleware.filter_request`，按 Checkpoint 中的工具池过滤目录，并在启用 `ContextEditingMiddleware`（`ClearToolUsesEdit`）时先在请求副本上折叠超过清理阈值的早期工具输出（保留最近若干次以及 `find_tools`/`write_todos`/`ask_user`/`compact_conversation` 等状态工具，不改写 Checkpoint）；清理后仍超 80% 阈值才触发官方整段摘要。该扩展沿用官方名称，原位替换框架默认摘要实例；不叠加第二套，也不靠调整传入列表顺序改变官方插槽位置。普通聊天主 Agent 在 `COMPACT_TOOL_ENABLED=true` 时额外挂载官方 `SummarizationToolMiddleware` 暴露 `compact_conversation` 主动压缩工具（复用同一摘要与 offload 实例）；子 Agent 与无人值守任务不挂载该工具。摘要模型打 `nostream` 标签隐藏正文，执行 callback 仍记录用量。
+`agent/controls.py` 对普通聊天主 Agent 和通用子 Agent 分别创建官方摘要、调用限额、重试和 Todo 实例。`middleware/summarization.py` 在大目录模式下于官方摘要算法前复用 `ToolPoolMiddleware.filter_request`，按 Checkpoint 中的工具池过滤目录，并在启用 `ContextEditingMiddleware`（`ClearToolUsesEdit`）时先在请求副本上折叠超过清理阈值的早期工具输出（保留最近若干次以及 `find_tools`/`write_todos`/`ask_user`/`compact_conversation` 等状态工具，不改写 Checkpoint）；清理后仍超 80% 阈值才触发官方整段摘要。该扩展沿用官方名称，原位替换框架默认摘要实例；不叠加第二套，也不靠调整传入列表顺序改变官方插槽位置。普通聊天主 Agent 在 `COMPACT_TOOL_ENABLED=true` 时额外挂载官方 `SummarizationToolMiddleware` 暴露 `compact_conversation` 主动压缩工具（复用同一摘要与 offload 实例）；子 Agent 与无人值守任务不挂载该工具。摘要模型打 `nostream` 标签隐藏正文，执行 callback 仍记录用量。
 
-Todo 开启时使用官方 TodoListMiddleware；关闭时以 `middleware/todo.py` 的 DisabledTodoMiddleware 按相同名称替换该插槽，避免 Codex 等模型 profile 再次注入 write_todos。关闭实例没有工具或提示词，保留官方清单状态定义并在每次执行开始清空旧清单；同一任务 ID 或审批恢复也不保留停用的清单。主／子 Agent 都通过同一组装入口执行此规则。启用 Todo 时仍由任务预算中间件只在新用户消息清理清单，审批恢复保留进度。
+Todo 开启时使用官方 TodoListMiddleware；关闭时以 `middleware/todo.py` 的 DisabledTodoMiddleware 按相同名称替换该插槽，避免 Codex 等模型 profile 再次注入 write_todos。关闭实例没有工具或提示词，保留官方清单状态定义并在每次执行开始清空旧清单；同一任务 ID 或审批恢复也不保留停用的清单。主／子 Agent 都通过同一组装入口执行此规则。普通聊天启用 Todo 时由任务预算中间件只在新用户消息清理清单，审批恢复保留进度。
 
-`TaskBudgetMiddleware` 在新用户消息进入图时清零官方 thread 计数（含全局 `__all__` 与各单工具键）和旧 Todo；状态是 private，父子不复制。业务上下文 `user_message_id` 是任务边界，审批恢复沿用该 ID，独立图调用使用 HumanMessage ID。全局限额采用 error 行为，超额并行工具批次在工具执行前整体拒绝；执行保存 failed，错误码 `agent_call_limit_exceeded`。在此之下，对高频/易循环工具（`internet_search`、`web_fetch`、`eval` 以及主 Agent 的 `task`）叠加官方 `ToolCallLimitMiddleware(tool_name=..., thread_limit=..., exit_behavior="continue")` 单工具软限额（配置为 `0` 时禁用）：仅拒绝超限工具调用并返回错误 `ToolMessage`，不中断整轮执行，让模型基于已有信息顺滑收尾；被软拒的尝试仍计入全局 5000 硬上限（与 HITL 拒绝口径一致，防止模型反复无视拒绝提示死循环）；`eval` 内部触发的只读 PTC 仍受 `INTERPRETER_MAX_PTC_CALLS` 独立预算约束；无人值守分支移除全局模型/工具硬限流器（改由共享 `TaskRunControl` 控制总预算与错误码），但保留按单工具配置的软限额。不同子 Agent 分别计数，**不是整个任务跨所有 Agent 的全局金额或请求次数上限**。模型限额不把摘要、工具选择和失败重试当成功模型步骤；重试另有有限预算，用量账本记录每次真实模型尝试。
+普通聊天的 `TaskBudgetMiddleware` 在新用户消息进入图时清零官方 thread 计数（含全局 `__all__` 与各单工具键）和旧 Todo；状态是 private，父子不复制。业务上下文 `user_message_id` 是任务边界，审批恢复沿用该 ID，独立图调用使用 HumanMessage ID。全局限额采用 error 行为，超额并行工具批次在工具执行前整体拒绝；执行保存 failed，错误码 `agent_call_limit_exceeded`。在此之下，对高频/易循环工具（`internet_search`、`web_fetch`、`eval` 以及主 Agent 的 `task`）叠加官方 `ToolCallLimitMiddleware(tool_name=..., thread_limit=..., exit_behavior="continue")` 单工具软限额（配置为 `0` 时禁用）：仅拒绝超限工具调用并返回错误 `ToolMessage`，不中断整轮执行，让模型基于已有信息顺滑收尾；被软拒的尝试仍计入全局 5000 硬上限（与 HITL 拒绝口径一致，防止模型反复无视拒绝提示死循环）；`eval` 内部触发的只读 PTC 仍受 `INTERPRETER_MAX_PTC_CALLS` 独立预算约束；无人值守分支移除全局模型/工具硬限流器（改由共享 `TaskRunControl` 控制总预算与错误码），但保留按单工具配置的软限额。不同子 Agent 分别计数，**不是整个任务跨所有 Agent 的全局金额或请求次数上限**。模型限额不把摘要、工具选择和失败重试当成功模型步骤；重试另有有限预算，用量账本记录每次真实模型尝试。
 
 工具结果在返回提交到 Checkpoint 之前及 v3 `tools` 事件流发出前，由 `core/tool_redaction.py` 的 `ToolResultRedactionMiddleware`（复用 `langchain.agents.middleware` 的 `PIIMatch` 与 `apply_strategy(..., "redact")`）统一脱敏（受 `MELONCLAW_AGENT_TOOL_RESULT_PII_REDACTION_ENABLED` 控制，默认开启）。之所以放在 `wrap_tool_call` + 仅作用于 `tools` 通道的 `StreamTransformer` 而非直接挂载官方 `PIIMiddleware`：一方面避免未脱敏工具原文先写入历史 Checkpoint 快照或大结果落盘文件，另一方面规避 `langchain==1.5.2` `PIIMiddleware` 的 `_PIIStreamTransformer` 按固定 lookback 缓冲 AI 正文/推理增量的问题。检测器覆盖常见 API Token 前缀、密钥/Authorization 赋值、含密 URL 凭据段、URL token 参数、PEM 私钥以及当前 `Settings` 中的已知应用密钥；合法 JSON 走结构化递归脱敏，不改写数值/布尔与非凭据元字段（如 `password_min_length`、`secret_count`、`has_password`、`password_expired_at`），并跳过已脱敏预览（`****`、`<redacted>`、`[REDACTED...]`、`${VAR}`）及普通 URL/金融长编号；`output/formatting.py` 的 `sanitize_text` 同步复用其通用检测器，保证 SSE、前端预览与 Checkpoint 口径一致。
 
@@ -58,7 +71,7 @@ Todo 开启时使用官方 TodoListMiddleware；关闭时以 `middleware/todo.py
 
 `output/events.py` 为每次执行创建独立 `core/model_usage.py` callback，继承到 selector、summary 与子图。发出 `model_usage`，包含调用 ID、用途、数据库模型 ID、状态、输入/输出 tokens、供应商报告的缓存读取 tokens；不保存提示词、模型响应、凭据或费用推测。失败尝试单独记录，供应商未报告时为 null；取消时未结束的记录保存为 unknown。
 
-`ExecutionTrace` 按调用 ID 合并开始/结束，按作用域保留最后一个上下文估算。事件进入既有助手消息 `display_metadata.events`，正常完成、失败、取消、审批暂停均走现有持久化收尾；审批恢复在旧账本上追加。Web 只在已结束的回复末尾显示一行已报告输入／输出合计，包含主模型、工具选择、摘要与子 Agent，按调用 ID 去重；完全未报告时不显示，部分上报标明“已报告”，真实零值保留。请求次数、分类明细和上下文估算保留在事件中，不进入聊天界面，也不产生空的执行展开区。历史载入继续复用相同事件。Todo 沿已有任务清单展示，不强制简单问答调用工具。
+`ExecutionTrace` 按调用 ID 合并开始/结束，按作用域保留最后一个上下文估算。事件进入既有助手消息 `execution_snapshot.observations`，正常完成、失败、取消、审批暂停均走现有持久化收尾；审批恢复在旧账本上追加。Web 只在已结束的回复末尾显示一行已报告输入／输出合计，包含主模型、工具选择、摘要与子 Agent，按调用 ID 去重；完全未报告时不显示，部分上报标明“已报告”，真实零值保留。请求次数、分类明细和上下文估算保留在事件中，不进入聊天界面，也不产生空的执行展开区。历史载入继续复用相同事件。Todo 沿已有任务清单展示，不强制简单问答调用工具。
 
 ## 失败与安全边界
 
@@ -68,7 +81,7 @@ Todo 开启时使用官方 TodoListMiddleware；关闭时以 `middleware/todo.py
 
 ## 运行与预期结果
 
-调整 `.env` 后执行 `scripts/restart.sh` 让缓存的 Agent 重建；此次增加 model_configs.context_window 列，旧数据库需清空重建后执行 `uv run melonclaw-db-init`；不维护迁移或旧数据兼容。窗口修改后在下次 Agent 组装时生效，已开始的模型调用不会中途修改参数。复杂任务可产生 write_todos 清单；已结束回复的末尾可看到输入／输出 token，聊天执行区不展示用量明细。普通问答不会因为观测、限额或重试配置额外发起 LLM 请求；实际摘要、Todo 与故障重试会增加耗时。
+调整运行参数后重启 Web 以重建缓存。本次装配变更无需更新数据库。
 
 ## 验证记录
 
@@ -76,8 +89,14 @@ Todo 开启时使用官方 TodoListMiddleware；关闭时以 `middleware/todo.py
 
 `tests/test_middleware_behavior.py` 增加 13 个行为案例：真实 HITL 批准 / 拒绝与任务重置、模型额度耗尽后的审批恢复、业务消息 ID 优先级、429 / 503 恰好三次尝试与 401 一次失败、正文 / 推理 / 工具参数片段后中断不重试，以及应用组装入口的用量观测启停。普通问答在观测开启和关闭时都只有一次模型请求。
 
-核实版本为 LangChain 1.3.14。官方 `after_model` 钩子倒序执行，HITL 暂停时待审批模型步骤尚未进入后续计数器，因此暂停快照可能比物理请求数少一个；恢复后补计，额度已耗尽时拒绝下一模型请求。官方 HITL 拒绝分支保留原 ToolCall 并添加 error ToolMessage，工具预算仍计入该请求，实际副作用为零。审批恢复测试同时核对预算与实际写入次数，避免把“拒绝执行”误判为“撤销调用预算”。
+核实版本为 LangChain 1.5.2。官方 `after_model` 钩子倒序执行，HITL 暂停时待审批模型步骤尚未进入后续计数器，因此暂停快照可能比物理请求数少一个；恢复后补计，额度已耗尽时拒绝下一模型请求。官方 HITL 拒绝分支保留原 ToolCall 并添加 error ToolMessage，工具预算仍计入该请求，实际副作用为零。审批恢复测试同时核对预算与实际写入次数，避免把“拒绝执行”误判为“撤销调用预算”。
 
 2026-10-04 由 `gpt-6-luna / xhigh` subagent 独立执行新 13 个案例和相关 34 个回归，各连续两次全部通过；主 Agent 的 `scripts/check.sh` 全量通过。案例矩阵、命令和审阅结论见 [行为验收记录](../exec-plans/completed/middleware-behavior-validation.md)。
 
 参考：[官方 middleware](https://docs.langchain.com/oss/python/langchain/middleware/built-in)、[Deep Agents 上下文工程](https://docs.langchain.com/oss/python/deepagents/context-engineering)。已安装版本的实际 API 与默认组装作为实现依据。
+
+## 工具名与混合批次
+
+聊天、后台的主图与通用子图均安装 ToolNameGuardMiddleware。只对完整响应中的 tool_calls 与 invalid_tool_calls 检查名称。缺失、非字符串、空串或全空白名称触发 EmptyToolNameError，整个批次不能进入工具节点，已完成的先前操作不会回滚。异常不包含参数或路径。碎片流暂时缺名可以继续拼接。具名非法参数另走纠错或后台策略。
+
+复验 tests/test_tool_name_guard.py 和 tests/test_agent_boundaries.py，检查正常与异常响应、碎片、同步异步及合法写入混批零调用。

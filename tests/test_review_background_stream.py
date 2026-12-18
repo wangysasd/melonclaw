@@ -80,10 +80,6 @@ def test_disconnect_keeps_producer_running_and_closes_source():
     asyncio.run(run())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="the producer done callback discards tasks without retrieving exceptions",
-)
 def test_producer_exception_is_retrieved():
     async def run():
         loop = asyncio.get_running_loop()
@@ -143,10 +139,6 @@ def test_shutdown_cancels_producer_closes_source_and_reaps_task():
     asyncio.run(run())
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="persistent_stream cannot run its cleanup if closed before first iteration",
-)
 def test_close_before_first_iteration_closes_source_iterator():
     async def run():
         class TrackedIterator:
@@ -197,3 +189,26 @@ def test_normal_completion_releases_source_and_background_task():
 async def _wait_for_no_background_tasks():
     while _tasks:
         await asyncio.sleep(0)
+
+
+def test_shutdown_between_subscribe_and_first_producer_step_wakes_reader():
+    async def run():
+        released = asyncio.Event()
+
+        async def events():
+            raise AssertionError("producer should not have started")
+            yield b"never"
+
+        async def cleanup():
+            released.set()
+
+        stream = persistent_stream(events(), on_close=cleanup)
+        reader = asyncio.create_task(anext(stream, None))
+        await asyncio.sleep(0)
+        assert stream.task is not None
+        await close_stream_tasks(drain_timeout=0)
+        assert released.is_set()
+        assert reader.done() and await reader is None
+        assert not _tasks
+
+    asyncio.run(run())

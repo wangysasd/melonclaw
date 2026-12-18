@@ -1,3 +1,4 @@
+import { authEvents } from "../src/api/authLifecycle";
 import { App } from "antd";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
@@ -110,7 +111,7 @@ it("drops the old chat subtree on identity refresh and ignores an older session 
   expect(screen.getByText("助手：Melon")).toBeTruthy();
 
   fireEvent.change(screen.getByLabelText("聊天草稿"), { target: { value: "Alice 的未发送内容" } });
-  act(() => window.dispatchEvent(new Event(AUTH_EVENT)));
+  act(() => authEvents.dispatchEvent(new Event(AUTH_EVENT)));
   await waitFor(() => expect(sessionCalls).toBe(3));
   expect(screen.queryByText("Alice 的未发送内容")).toBeNull();
   expect(screen.queryByLabelText("聊天草稿")).toBeNull();
@@ -129,7 +130,7 @@ it("turns an API 401 into a global auth-expired event and includes the session i
   vi.stubGlobal("fetch", fetchMock);
   setRequestUser("alice");
   const expired = vi.fn();
-  window.addEventListener("melonclaw-auth-expired", expired);
+  authEvents.addEventListener("melonclaw-auth-expired", expired);
   try {
     await expect(apiRequest("/api/protected")).rejects.toMatchObject({ status: 401, message: "请先登录" });
     expect(expired).toHaveBeenCalledOnce();
@@ -138,7 +139,7 @@ it("turns an API 401 into a global auth-expired event and includes the session i
       headers: { "X-Melonclaw-User": "alice" },
     }));
   } finally {
-    window.removeEventListener("melonclaw-auth-expired", expired);
+    authEvents.removeEventListener("melonclaw-auth-expired", expired);
   }
 });
 

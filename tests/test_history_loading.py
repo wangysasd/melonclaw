@@ -6,7 +6,8 @@ import asyncio
 from types import SimpleNamespace
 from uuid import uuid4
 
-from melonclaw.services import conversations as conversation_module
+import pytest
+
 from melonclaw.services.conversations import ConversationService
 
 
@@ -32,6 +33,10 @@ class _Storage:
     async def list_attachments_for_messages(self, message_ids):
         return {}
 
+    async def pending_for_history(self, conversation_id, user_id):
+        self.calls.append("projection")
+        return None
+
     async def get_incomplete_assistant(self, conversation_id, user_id):
         return None
 
@@ -56,7 +61,7 @@ def _service(storage: _Storage):
 
     async def agent_for_conversation(conversation, project, model, capabilities):
         agent_calls.append(capabilities)
-        return object()
+        return SimpleNamespace(graph=object())
 
     runtime = SimpleNamespace(
         require_ready=lambda: storage,
@@ -92,19 +97,12 @@ def test_completed_history_skips_agent_and_request_lookup():
     assert "get_request_user_message" not in storage.calls
 
 
-def test_failed_history_checks_checkpoint_with_original_capabilities(monkeypatch):
-    storage = _Storage("failed")
+@pytest.mark.parametrize("status", ["failed", "interrupted", "pending"])
+def test_failed_history_reads_only_projection(status):
+    storage = _Storage(status)
     service, agent_calls = _service(storage)
-    pending_calls: list[object] = []
-
-    async def pending_interaction(agent, config):
-        pending_calls.append(agent)
-        return []
-
-    monkeypatch.setattr(conversation_module, "aget_pending_interaction", pending_interaction)
-
-    asyncio.run(service.history(storage.conversation_id, "user", limit=50, before_seq=None))
-
-    assert agent_calls == [("ask_user",)]
-    assert len(pending_calls) == 1
-    assert "get_request_user_message" in storage.calls
+    for _ in range(2):
+        asyncio.run(service.history(storage.conversation_id, "user", limit=50, before_seq=None))
+    assert agent_calls == []
+    assert storage.calls.count("projection") == 2
+    assert "get_request_user_message" not in storage.calls

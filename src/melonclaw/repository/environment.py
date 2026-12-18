@@ -4,13 +4,14 @@ from datetime import timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, delete, func, insert, or_, select, update
-from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
 
 from melonclaw.database.schema import environment_operations as operations
 from melonclaw.database.schema import environment_variables as variables
 from melonclaw.database.schema import model_providers
+from melonclaw.repository.accounts import business_write
 from melonclaw.repository.mappers import _now
+from melonclaw.repository.resource_binding import checked_binding, seal_payload, verify_binding
 from melonclaw.repository.resource_versions import resource_change
 
 
@@ -59,10 +60,11 @@ class EnvironmentRepositoryMixin:
             reserved = (await conn.execute(select(model_providers.c.api_key_env))).scalars().all()
         return {key: value for key, value in result.items() if key not in reserved}
 
-    @resource_change(payload="change")
-    async def save_environment(self, change):
+    @resource_change
+    async def save_environment(self, impact, change):
+        impact.row(change)
         try:
-            async with self.engine.begin() as conn:
+            async with business_write(self) as conn:
                 return await self._mutate_environment(conn, change)
         except IntegrityError:
             raise EnvironmentConflict("同一范围内变量名已存在，请刷新后重试。") from None
@@ -152,7 +154,7 @@ class EnvironmentRepositoryMixin:
         }
 
     async def cleanup_environment_operations(self):
-        async with self.engine.begin() as conn:
+        async with business_write(self) as conn:
             await self._expire_environment_operations(conn)
 
     async def _expire_environment_operations(self, conn):
@@ -162,7 +164,7 @@ class EnvironmentRepositoryMixin:
                 operations.c.expires_at <= _now(),
                 operations.c.status.in_(["staged", "prepared"]),
             )
-            .values(payload=None, status="expired")
+            .values(payload=None, binding=None, status="expired")
         )
         await conn.execute(
             update(operations)
@@ -173,37 +175,17 @@ class EnvironmentRepositoryMixin:
             .values(response=None)
         )
 
-    async def stage_environment(self, identifier, user_id, conversation_id, request_id, change):
-        async with self.engine.begin() as conn:
-            await self._expire_environment_operations(conn)
-            await conn.execute(
-                pg_insert(operations)
-                .values(
-                    id=UUID(identifier),
-                    user_id=user_id,
-                    conversation_id=UUID(str(conversation_id)),
-                    request_id=request_id,
-                    payload=change,
-                    status="staged",
-                    created_at=_now(),
-                    expires_at=_now() + timedelta(hours=24),
-                )
-                .on_conflict_do_nothing()
-            )
-            row = (
-                await conn.execute(
-                    select(operations.c.id).where(
-                        operations.c.user_id == user_id,
-                        operations.c.conversation_id == UUID(str(conversation_id)),
-                        operations.c.request_id == request_id,
-                    )
-                )
-            ).scalar_one()
-            if str(row) != identifier:
-                raise EnvironmentConflict("相同请求不能提交不同的环境变量操作。")
+    async def _stage_environment(self, conn, binding, identifier, change):
+        if change["created_by"] != binding["user_id"]:
+            raise EnvironmentConflict("操作用户已变化。")
+        await conn.execute(insert(operations).values(
+            id=UUID(identifier), user_id=binding["user_id"], binding=seal_payload(binding, change),
+            conversation_id=UUID(binding["conversation_id"]), request_id=binding["request_id"],
+            payload=change, status="staged", created_at=_now(), expires_at=_now() + timedelta(hours=24),
+        ))
 
     async def environment_operation(self, identifier, user_id, conversation_id, *, manifest=None):
-        async with self.engine.begin() as conn:
+        async with business_write(self) as conn:
             await self._expire_environment_operations(conn)
             row = (
                 (
@@ -223,6 +205,8 @@ class EnvironmentRepositoryMixin:
             if not row or row["status"] in {"expired", "rejected"}:
                 raise EnvironmentConflict("环境变量操作已失效，请重新输入。")
             row = dict(row)
+            if row["payload"] is not None:
+                row["binding"] = checked_binding(row["binding"], row["payload"], EnvironmentConflict)
             if manifest is not None and row["status"] == "staged":
                 await conn.execute(
                     update(operations)
@@ -232,10 +216,11 @@ class EnvironmentRepositoryMixin:
                 row.update(manifest=manifest, status="prepared")
             return row
 
-    @resource_change(payload="change")
-    async def commit_environment(self, identifier, user_id, conversation_id, manifest, change):
+    @resource_change
+    async def commit_environment(self, impact, identifier, user_id, conversation_id, manifest, change):
+        impact.row(change)
         try:
-            async with self.engine.begin() as conn:
+            async with business_write(self) as conn:
                 row = (
                     (
                         await conn.execute(
@@ -253,6 +238,7 @@ class EnvironmentRepositoryMixin:
                 )
                 if not row or row["manifest"] != manifest:
                     raise EnvironmentConflict("审批清单不匹配。")
+                await verify_binding(conn, row["binding"], manifest["scope"], EnvironmentConflict)
                 if row["status"] == "committed":
                     if row["response"] is None:
                         raise EnvironmentConflict("操作回执已过期，不能再次执行。")
@@ -263,6 +249,11 @@ class EnvironmentRepositoryMixin:
                     or row["payload"] != change
                 ):
                     raise EnvironmentConflict("操作已失效，请重新输入。")
+                for part in change.get("changes", [change]):
+                    if (part["scope"] != manifest["scope"] or part["created_by"] != user_id
+                            or part["owner_user_id"] != (user_id if manifest["scope"] == "user" else None)):
+                        raise EnvironmentConflict("审批范围不匹配。")
+                identity = checked_binding(row["binding"], change, EnvironmentConflict)
                 if "changes" in change:
                     items = []
                     for item in change["changes"]:
@@ -275,14 +266,14 @@ class EnvironmentRepositoryMixin:
                 await conn.execute(
                     update(operations)
                     .where(operations.c.id == row["id"])
-                    .values(payload=None, response=result, status="committed")
+                    .values(payload=None, binding=identity, response=result, status="committed")
                 )
                 return result
         except IntegrityError:
             raise EnvironmentConflict("变量名已存在，请刷新后重试。") from None
 
     async def reject_environment(self, identifier, user_id, conversation_id):
-        async with self.engine.begin() as conn:
+        async with business_write(self) as conn:
             await conn.execute(
                 update(operations)
                 .where(
@@ -291,5 +282,5 @@ class EnvironmentRepositoryMixin:
                     operations.c.conversation_id == UUID(str(conversation_id)),
                     operations.c.status.in_(["staged", "prepared"]),
                 )
-                .values(payload=None, status="rejected")
+                .values(payload=None, binding=None, status="rejected")
             )

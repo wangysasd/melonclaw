@@ -6,7 +6,7 @@ import { useVisibleRefresh } from "../src/hooks/useVisibleRefresh";
 beforeEach(() => { Object.defineProperty(document, "hidden", { configurable: true, value: false }); });
 afterEach(() => { cleanup(); vi.useRealTimers(); vi.clearAllMocks(); });
 function taskMessage(status: "queued" | "running" | "succeeded" = "running"): ChatMessage {
-  return { id: "task-assistant", seq: 4, role: "assistant", content: "任务报告", status: status === "succeeded" ? "completed" : "pending", markdown: true, events: [], assistantSteps: [], artifacts: [], phases: [],
+  return { id: "task-assistant", seq: 4, role: "assistant", content: "任务报告", status: status === "succeeded" ? "completed" : "pending", markdown: true, observations: [], steps: [], artifacts: [], phases: [],
     taskContext: { task_run: { run_id: "run", task_id: "task", name: "日报", status, trigger_type: "schedule", queued_at: "2026-10-15T01:00:00Z", scheduled_for: null, error_message: null, result_is_partial: status !== "succeeded", cancel_requested: false } } };
 }
 it("merges task updates without replacing live chat text or redirecting its stream events", () => {
@@ -22,10 +22,10 @@ it("merges task updates without replacing live chat text or redirecting its stre
   next = reducer(next, { type: "text", text: "新增" });
   next = reducer(next, { type: "displayEvent", event: { type: "model_usage" } });
   expect(next.messages[0].content).toBe("尚未入库的追问回复新增");
-  expect(next.messages[0].events).toHaveLength(1);
+  expect(next.messages[0].observations).toHaveLength(1);
   expect(next.messages[1].content).toBe("任务报告");
-  expect(next.messages[1].events).toHaveLength(0);
-  const unchanged = reducer(next, { type: "taskHistorySynced", conversationId: "chat", messages: [{ ...freshTask, events: [], assistantSteps: [] }] });
+  expect(next.messages[1].observations).toHaveLength(0);
+  const unchanged = reducer(next, { type: "taskHistorySynced", conversationId: "chat", messages: [{ ...freshTask, observations: [], steps: [] }] });
   expect(unchanged.messages[1]).toBe(next.messages[1]);
   expect(reducer(next, { type: "taskHistorySynced", conversationId: "other", messages: [] })).toBe(next);
 });

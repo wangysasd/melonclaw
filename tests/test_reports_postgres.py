@@ -15,17 +15,15 @@ from test_knowledge_ingestion_postgres import records
 
 from melonclaw.api.app import create_app
 from melonclaw.core.config import load_settings
-from melonclaw.core.knowledge_embedding import EMBEDDING_MODEL_ID
+from melonclaw.core.database_url import normalize_async_database_url
+from melonclaw.core.knowledge_embedding import embedding_config_id
 from melonclaw.core.passwords import hash_password
 from melonclaw.core.reports import content_digest
-from melonclaw.database.connection import normalize_async_database_url
 from melonclaw.database.schema import (
     KNOWLEDGE_TABLES,
     chat_conversations,
     chat_messages,
     metadata,
-    model_configs,
-    model_providers,
     projects,
     report_events,
     reports,
@@ -71,7 +69,11 @@ def test_report_postgres_acceptance(monkeypatch, tmp_path):
             alice_conversation, alice_message = uuid4(), uuid4()
             bob_conversation, bob_message = uuid4(), uuid4()
             kb_id, document_id, revision_id = uuid4(), uuid4(), uuid4()
-            provider_id, model_id = uuid4(), EMBEDDING_MODEL_ID
+            monkeypatch.setenv("KNOWLEDGE_EMBEDDING_URL", "https://example.invalid")
+            monkeypatch.setenv("KNOWLEDGE_EMBEDDING_MODEL_NAME", "embed")
+            monkeypatch.setenv("KNOWLEDGE_EMBEDDING_DIMENSIONS", "1024")
+            monkeypatch.setenv("KNOWLEDGE_EMBEDDING_API_KEY", "synthetic-only")
+            model_id = embedding_config_id(load_settings())
             archived_project, archived_conversation, archived_message = uuid4(), uuid4(), uuid4()
             old_text = "OLD-DOC-SECRET"
             new_text = "NEW-DOC-SECRET"
@@ -92,17 +94,6 @@ def test_report_postgres_acceptance(monkeypatch, tmp_path):
                         user_id=user_id, tenant_id=tenant_id, user_name_zh=name, tenant_role=role,
                         password_hash=password, created_at=now, updated_at=now,
                     ))
-                await conn.execute(insert(model_providers).values(
-                    id=provider_id, provider_key="embed-test", scope="global", source_type="system",
-                    display_name="嵌入", base_url="https://example.invalid", created_by="admin",
-                    created_at=now, updated_at=now,
-                ))
-                await conn.execute(insert(model_configs).values(
-                    id=model_id, model_key="embed-test-model", provider_key="embed-test",
-                    scope="global", purpose="embedding", source_type="system",
-                    display_name="嵌入模型", model_name="embed", created_by="admin",
-                    created_at=now, updated_at=now,
-                ))
                 await conn.execute(insert(projects).values(
                     id=archived_project, user_id="alice", status="deleted", name="已删除项目",
                     workdir_path="archived-test-project", created_at=now, updated_at=now,
@@ -122,7 +113,7 @@ def test_report_postgres_acceptance(monkeypatch, tmp_path):
                         created_at=now, updated_at=now,
                     ))
                 await conn.execute(insert(bases).values(
-                    id=kb_id, owner_user_id="alice", name="共享库", embedding_model_id=model_id,
+                    id=kb_id, owner_user_id="alice", name="共享库", embedding_config_id=model_id,
                     chunk_config={}, share_scope="everyone", created_at=now, updated_at=now,
                 ))
                 await conn.execute(insert(documents).values(

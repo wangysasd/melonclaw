@@ -1,10 +1,14 @@
 """聊天执行准备结果；不携带任务报告正文。"""
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from melonclaw.agent.profile import BuiltAgent
 from melonclaw.core.model_catalog import ResolvedModel
 
 
@@ -26,8 +30,8 @@ class PreparedExecution:
     worker_id: str
     config: dict[str, Any]
     assistant_message_id: UUID
-    agent: Any | None
-    model: ResolvedModel
+    agent: BuiltAgent | None
+    model: ResolvedModel | ReplayModel
     lock_connection: AsyncConnection | None = None
     user_message_id: UUID | None = None
     content: str = ""
@@ -37,15 +41,14 @@ class PreparedExecution:
     knowledge_base_ids: tuple[str, ...] = ()
     environment_operation_id: str | None = None
     has_mcp_draft: bool = False
+    approval_batch_id: UUID | None = None
     user_interaction_id: UUID | None = None
     resuming: bool = False
     replay_message: dict[str, Any] | None = None
-    assistant_steps: list[dict[str, Any]] = field(default_factory=list)
+    execution_snapshot: dict[str, Any] = field(default_factory=dict)
     ui_specs: list[dict[str, Any]] = field(default_factory=list)
     execution_duration_ms: int | None = None
     preparation_duration_ms: int = 0
-    timings: dict[str, Any] | None = None
-    display_events: list[dict[str, Any]] = field(default_factory=list)
     attachments: list[dict[str, Any]] = field(default_factory=list)
     task_context: dict[str, Any] = field(default_factory=dict)
     released: bool = False
@@ -62,12 +65,24 @@ def stored_skill_id(user_message: dict[str, Any] | None) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+@dataclass(frozen=True)
+class ReplayModel:
+    """终态请求仅展示原消息快照，不解析凭据。"""
+    snapshot: dict[str, Any]
+
+    @property
+    def profile_id(self):
+        return self.snapshot.get("id", "")
+
+    def public_dict(self):
+        return dict(self.snapshot)
+
+
 def build_replay_execution(
     *,
     conversation_id: UUID,
     context: Any,
     assistant: dict[str, Any],
-    model: ResolvedModel,
     conversation: dict[str, Any],
     project: dict[str, Any] | None,
     workdir_path: str,
@@ -95,13 +110,13 @@ def build_replay_execution(
         config=config,
         assistant_message_id=UUID(assistant["id"]),
         agent=None,
-        model=model,
+        model=ReplayModel(assistant.get("model") or {}),
         user_message_id=UUID(user_message["id"]) if user_message and user_message.get("id") else None,
         content=str(user_message.get("content") or "") if user_message else "",
         is_ui_action=is_ui_action,
         skill_id=skill_id,
         replay_message=assistant,
-        assistant_steps=list(assistant["assistant_steps"]),
+        execution_snapshot=dict(assistant["execution_snapshot"]),
         ui_specs=list(assistant.get("ui_specs") or []),
         attachments=attachments or [],
     )
@@ -113,7 +128,7 @@ def build_pair_execution(
     context: Any,
     pair: Any,
     lock_connection: AsyncConnection,
-    agent: Any,
+    agent: BuiltAgent,
     project: dict[str, Any] | None,
     workdir_path: str,
     model: ResolvedModel,
@@ -153,14 +168,14 @@ def build_pair_execution(
         skill_id=skill_id,
         lock_connection=lock_connection,
         attachments=attachments or [],
-        assistant_steps=list(pair.assistant_message["assistant_steps"]),
+        execution_snapshot=dict(pair.assistant_message["execution_snapshot"]),
         ui_specs=list(pair.assistant_message.get("ui_specs") or []),
     )
 
 
 def resolve_selected_skills(
     skill_id: str | None,
-    skill_references: list[dict[str, Any]],
+    skill_references: Sequence[Mapping[str, Any]],
     *,
     resuming: bool,
 ) -> tuple[str, ...] | None:

@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 import pytest
-from sqlalchemy.dialects import postgresql
+from sqlalchemy import create_engine
 
 from melonclaw.api.app import create_app
 from melonclaw.core.auth_token import issue_token, token_subject
@@ -112,46 +112,38 @@ def test_rejects_tampered_signature_extra_claims_and_wrong_types():
 
 
 def test_active_user_query_requires_active_status_and_ignores_tenant_enabled():
-    captured = {}
+    # 离线也执行真实查询，用返回身份而非 SQL 字符串判断过滤条件。
+    with create_engine("sqlite://").connect() as db:
+        db.exec_driver_sql("CREATE TABLE tenants (tenant_id, tenant_name_zh, enabled)")
+        db.exec_driver_sql("CREATE TABLE users (user_id, user_name_zh, tenant_id, tenant_role, tenant_status)")
+        db.exec_driver_sql("INSERT INTO tenants VALUES ('team', 'Team', 0)")
+        db.exec_driver_sql("INSERT INTO users VALUES ('alice', 'Alice', 'team', 'member', 'active')")
 
-    class Connection:
-        async def execute(self, query):
-            captured["query"] = query
+        class Connection:
+            async def execute(self, query):
+                return db.execute(query)
 
-            class Mapped:
-                def first(self):
-                    return None
+        async def run():
+            probe = UserRepositoryMixin()
+            connection = Connection()
+            identity = await probe.active_user("alice", connection=connection)
+            assert identity.tenant_status == "active" and identity.tenant_enabled is False
+            assert await probe.active_user("other", connection=connection) is None
+            assert await probe.get_user_context("alice", connection=connection) is None
+            db.exec_driver_sql("UPDATE tenants SET enabled=1")
+            assert (await probe.get_user_context("alice", connection=connection)).tenant_enabled
+            db.exec_driver_sql("UPDATE users SET tenant_status='deleted'")
+            assert await probe.active_user("alice", connection=connection) is None
+            assert await probe.get_user_context("alice", connection=connection) is None
 
-            class Result:
-                def mappings(self):
-                    return Mapped()
-
-            return Result()
-
-    class Probe(UserRepositoryMixin):
-        pass
-
-    probe = Probe()
-    asyncio.run(probe.active_user("alice", connection=Connection()))
-    compiled = captured["query"].compile(dialect=postgresql.dialect())
-    sql = str(compiled).lower()
-    assert "tenant_status" in sql
-    assert "tenant_enabled" in sql
-    assert "tenants.enabled is true" not in sql
-    assert "alice" in compiled.params.values()
-    assert "active" in compiled.params.values()
-
-    asyncio.run(probe.get_user_context("alice", connection=Connection()))
-    context_sql = str(captured["query"].compile(dialect=postgresql.dialect())).lower()
-    assert "tenants.enabled is true" in context_sql
+        asyncio.run(run())
 
 
 def test_runtime_does_not_read_or_write_auth_sessions():
     schema = (ROOT / "database" / "schema.py").read_text()
-    assert "auth_sessions = Table(" in schema
+    assert "auth_sessions = Table(" not in schema
     allowed = {
-        "database/schema.py",
-        "database/constants.py",
+        "database/updates/chat_catalog.py",
         "database/updates/account_management.py",
     }
     hits = [

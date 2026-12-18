@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from contextvars import copy_context
 from typing import Any
 
+from anyio import CancelScope
 from fastapi.responses import StreamingResponse
 
 from melonclaw.api.background_stream import persistent_stream
@@ -78,13 +80,39 @@ async def stream_events(
             await asyncio.create_task(close(), context=stream_context)
 
 
+class SubscriptionResponse(StreamingResponse):
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with CancelScope(shield=True):
+                await self.body_iterator.aclose()
+
+
 def stream_response(
-    events: AsyncIterator[dict[str, Any]],
+    events: AsyncIterator[dict[str, Any]], *, on_close=None,
 ) -> StreamingResponse:
     """创建统一配置的 SSE 响应。"""
 
-    return StreamingResponse(
-        persistent_stream(stream_events(events)),
+    started = False
+
+    async def frames():
+        nonlocal started
+        started = True
+        async with aclosing(stream_events(events)) as stream:
+            async for item in stream:
+                yield item
+
+    async def cleanup():
+        try:
+            if not started and hasattr(events, "aclose"):
+                await events.aclose()
+        finally:
+            if on_close:
+                await on_close()
+
+    return SubscriptionResponse(
+        persistent_stream(frames(), on_close=cleanup),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",

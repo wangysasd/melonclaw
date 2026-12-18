@@ -296,7 +296,7 @@ def test_checkpoint_cleanup_scope_retention_and_upgrade(monkeypatch, tmp_path):
         from psycopg.rows import dict_row
         from psycopg_pool import AsyncConnectionPool
 
-        from melonclaw.database.connection import derive_psycopg_database_url
+        from melonclaw.core.database_url import derive_psycopg_database_url
 
         async with database_fixture() as storage:
             service = TaskService(settings_for(tmp_path), storage)

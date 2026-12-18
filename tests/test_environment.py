@@ -17,6 +17,10 @@ from melonclaw.services.environment import (
 from melonclaw.services.environment_chat import parse_environment_chat
 
 
+def parse_assignment(content):
+    return parse_environment_chat(content, user_id="u", conversation_id="c", request_id="r")
+
+
 @pytest.mark.parametrize(
     "name",
     [
@@ -91,7 +95,7 @@ def test_full_chat_assignment_is_redacted_and_retry_stable(content):
     ],
 )
 def test_quoted_examples_and_assignment_without_intent_do_not_write(content):
-    assert parse_environment_chat(content, user_id="u", conversation_id="c", request_id="r") == (
+    assert parse_assignment(content) == (
         content,
         None,
     )
@@ -103,14 +107,14 @@ def test_quoted_examples_and_assignment_without_intent_do_not_write(content):
 )
 def test_invalid_chat_input_has_safe_error(content):
     with pytest.raises(EnvironmentError) as error:
-        parse_environment_chat(content, user_id="u", conversation_id="c", request_id="r")
+        parse_assignment(content)
     assert "fixture" not in str(error.value)
 
 
 def test_unencodable_chat_value_is_rejected_without_echoing():
     content = "设置环境变量 TOKEN=\ud800"
     with pytest.raises(EnvironmentError) as error:
-        parse_environment_chat(content, user_id="u", conversation_id="c", request_id="r")
+        parse_assignment(content)
     assert "\ud800" not in str(error.value)
 
 
@@ -130,7 +134,7 @@ def test_toggle_delete_and_description_do_not_require_old_value():
         ("删除环境变量 DEMO", "delete", {}),
         ("修改环境变量 DEMO 的说明：用途", "update", {"description": "用途"}),
     ]:
-        _, draft = parse_environment_chat(text, user_id="u", conversation_id="c", request_id="r")
+        _, draft = parse_assignment(text)
         assert draft["operation"] == {"name": "DEMO", "action": action, "fields": fields}
 
 
@@ -157,7 +161,7 @@ def test_admin_scope_and_management_response_never_contains_value():
 
 
 def test_chat_values_keep_literal_quotes_backticks_and_dollar_references():
-    _, draft = parse_environment_chat('设置环境变量 KEY="${HOME}```x=y"', user_id="u", conversation_id="c", request_id="r")
+    _, draft = parse_assignment('设置环境变量 KEY="${HOME}```x=y"')
     assert draft["operation"]["fields"]["value"] == '"${HOME}```x=y"'
 
 

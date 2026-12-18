@@ -8,7 +8,7 @@ from typing import Any
 
 from melonclaw.services.skill_content import content_manifest, parse_requirements
 from melonclaw.services.skill_operations import SkillOperations
-from melonclaw.services.skills import SkillCatalog, SkillDefinition, read_skill
+from melonclaw.services.skills import SkillCatalog, SkillDefinition, read_skill_source
 
 
 @dataclass(frozen=True)
@@ -65,10 +65,10 @@ class SkillState:
 def evaluate_skills(
     rows: list[dict[str, Any]], catalog: SkillCatalog, root: Path
 ) -> list[SkillState]:
-    definitions = {(item.scope, item.id): item for item in catalog.list()}
+    roots = {(item.scope, item.directory.resolve()): item for item in catalog.roots}
     states = []
     for row in rows:
-        definition = definitions.get((row["scope"], row["name"]))
+        definition = None
         directory = root / row["storage_path"]
         availability, diagnostic = "ready", ""
         try:
@@ -78,13 +78,14 @@ def evaluate_skills(
                 raise ValueError("技能目录与索引归属不一致。")
             if not directory.exists():
                 availability, diagnostic = "missing", "目录已丢失，可上传更新修复或删除记录。"
-            elif definition is None:
-                read_skill(directory)
-                raise ValueError("技能目录与索引范围不一致。")
             else:
-                _, metadata = read_skill(directory)
+                origin = roots.get((row["scope"], directory.parent.resolve()))
+                if origin is None:
+                    raise ValueError("技能目录与索引范围不一致。")
+                content, metadata, raw = read_skill_source(directory)
+                definition = catalog.definition(origin, directory, content, metadata)
                 parse_requirements(metadata)
-                digest, _ = content_manifest(directory)
+                digest, _ = content_manifest(directory, main_bytes=raw)
                 definition = replace(
                     definition,
                     resource_id=str(row["id"]),

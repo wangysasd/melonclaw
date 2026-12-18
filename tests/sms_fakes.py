@@ -87,7 +87,7 @@ class MemoryPhoneStore:
             return None
         return user
 
-    async def account_password(self, user_id):
+    async def account_password(self, user_id, *, connection=None):
         user = self.users.get(user_id)
         if user is None or user.tenant_status != "active":
             return None

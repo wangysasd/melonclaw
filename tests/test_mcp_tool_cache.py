@@ -37,13 +37,13 @@ def test_single_server_cache_is_permanent_and_invalidates_only_changed_server():
 
     async def run():
         both = {**_server("https://a.test", "tok-a", "srv_a"), **_server("https://b.test", "tok-b", "srv_b")}
-        first = await cache.get_or_discover(both, {"srv_a": ("a",)}, global_version=1)
+        first = await cache.get_or_discover(both, {"srv_a": ("a",)})
         assert sorted(calls) == ["srv_a", "srv_b"]
         assert set(first.catalog) == {"srv_a", "srv_b"}
 
-        # 经过很久（远超 10 分钟）且非 MCP 全局版本推进：未改动服务永不过期、0 次新发现
+        # 经过很久（远超 10 分钟）；非 MCP 全局版本推进由 test_agent_cache 的实际运行时测试覆盖：未改动服务永不过期、0 次新发现
         now[0] += 86400.0
-        second = await cache.get_or_discover(both, {"srv_a": ("a",)}, global_version=99)
+        second = await cache.get_or_discover(both, {"srv_a": ("a",)})
         assert second.catalog == first.catalog
         assert len(calls) == 2
 
@@ -247,4 +247,36 @@ def test_exception_is_not_cached_and_next_call_retries():
         assert result.catalog == {"demo": ("ok",)}
         assert calls == 2
 
+    asyncio.run(run())
+
+
+def test_invalidating_only_inflight_does_not_let_it_replace_newer_result():
+    async def run():
+        entered, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def discover(servers, allowlists):
+            calls.append(1)
+            if len(calls) == 1:
+                entered.set()
+                await release.wait()
+                return McpDiscoveryResult(catalog={"demo": ("old",)})
+            return McpDiscoveryResult(catalog={"demo": ("new",)})
+
+        cache = McpToolCache(discover=discover)
+        old = asyncio.create_task(cache.get_or_discover(_server()))
+        await entered.wait()
+        try:
+            assert cache.invalidate_server("demo")
+            new = await asyncio.wait_for(cache.get_or_discover(_server()), 2)
+            assert new.catalog == {"demo": ("new",)}
+            release.set()
+            with pytest.raises(RuntimeError, match="失效"):
+                await old
+            assert await cache.get_or_discover(_server()) is new
+            assert len(calls) == 2
+        finally:
+            release.set()
+            await asyncio.gather(old, return_exceptions=True)
+            await cache.close()
     asyncio.run(run())

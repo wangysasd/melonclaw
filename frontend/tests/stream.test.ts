@@ -4,7 +4,7 @@ import { streamRequest } from "../src/api/stream";
 describe("SSE transport", () => {
   it("handles UTF-8, heartbeats and CRLF boundaries split across chunks", async () => {
     const encoder = new TextEncoder();
-    const data = encoder.encode(': keep-alive\r\n\r\ndata: {"type":"text","text":"你好"}\r\n\r\ndata: {"type":"done"}\n\n');
+    const data = encoder.encode(': keep-alive\r\n\r\ndata: {"type":"execution","conversation_id":"c1","message_id":"a1","run_id":"r","event_id":"one","sequence":1,"kind":"text","payload":{"type":"text","text":"你好"}}\r\n\r\ndata: {"type":"done"}\n\n');
     const body = new ReadableStream({ start(controller) { for (const byte of data) controller.enqueue(Uint8Array.of(byte)); controller.close(); } });
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(body));
     const onEvent = vi.fn(); await streamRequest("/test", {}, { onEvent });

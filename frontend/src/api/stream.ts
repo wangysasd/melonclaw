@@ -1,3 +1,4 @@
+import { executionReceiver } from "./executionReceiver";
 import { requestHeaders } from "./auth";
 import { API_BASE_URL, ApiError, parseErrorResponse } from "./client";
 import type {
@@ -113,6 +114,11 @@ export async function streamRequest(
     throw new ApiError(0, "服务器没有返回可读取的响应流。");
   }
 
+  let settled = false;
+  const receive = executionReceiver(path, (event, id) => {
+    if (["approval_required", "user_input_required", "error", "message_status", "completed", "done"].includes(event.type)) settled = true;
+    onEvent(event, id);
+  });
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -120,7 +126,7 @@ export async function streamRequest(
     for (;;) {
       const { done, value } = await reader.read().catch((error: unknown) => {
         if (error instanceof DOMException && error.name === "AbortError") throw error;
-        throw new ApiError(0, "网络连接中断，请同步会话确认执行结果。");
+        throw new ApiError(0, "网络连接中断，请同步会话确认执行结果。", "execution_gap");
       });
       if (done) {
         buffer += decoder.decode();
@@ -129,15 +135,16 @@ export async function streamRequest(
       buffer += decoder.decode(value, { stream: true });
       let boundary = /\r?\n\r?\n/.exec(buffer);
       while (boundary) {
-        dispatchFrame(buffer.slice(0, boundary.index), onEvent);
+        dispatchFrame(buffer.slice(0, boundary.index), receive);
         buffer = buffer.slice(boundary.index + boundary[0].length);
         boundary = /\r?\n\r?\n/.exec(buffer);
       }
     }
     // 兼容流末尾缺少空行终止符的最后一段。
     if (buffer.trim()) {
-      dispatchFrame(buffer, onEvent);
+      dispatchFrame(buffer, receive);
     }
+    if (!settled) throw new ApiError(0, "连接意外结束，请重新同步会话。", "execution_gap");
   } finally {
     await reader.cancel().catch(() => undefined);
     reader.releaseLock();
@@ -146,7 +153,7 @@ export async function streamRequest(
 
 function dispatchFrame(
   frame: string,
-  onEvent: (event: StreamEvent, eventId?: number) => void,
+  onEvent: (event: unknown, eventId?: number) => void,
 ): void {
   const dataLines: string[] = [];
   let eventId: number | undefined;
@@ -171,13 +178,7 @@ function dispatchFrame(
   try {
     payload = JSON.parse(dataLines.join("\n"));
   } catch {
-    throw new Error("无法解析助手的响应，请同步会话确认执行结果。");
+    throw new ApiError(0, "无法解析助手的响应，请同步会话确认执行结果。", "execution_gap");
   }
-  if (
-    payload &&
-    typeof payload === "object" &&
-    typeof (payload as { type?: unknown }).type === "string"
-  ) {
-    onEvent(payload as StreamEvent, eventId);
-  }
+  onEvent(payload, eventId);
 }

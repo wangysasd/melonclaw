@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useMemo, useEffect, useRef, useState, type ReactNode } from "react";
 import { useWorkspaceFileListing } from "../hooks/useWorkspaceFileListing";
 import { EMPTY_LISTING, fileRowKey, mergeFileRows, readFileListing, ROOT_SOURCES, SOURCE_LABELS, type FileRow as Row, type FileListing as Listing } from "../lib/workspaceFileListing";
 import { fileRefKey, type FileLocation, type FileRef } from "../lib/workspaceFiles";
@@ -20,9 +20,11 @@ function WorkspaceFileEntry({ row, scope, currentKey, onOpenFile, active, refres
   </button>;
 }
 
-function WorkspaceDirectoryEntry({ row, scope, currentKey, onOpenFile, active, refreshKey, location }: {
+function WorkspaceDirectoryEntry({ row, scope: input, currentKey, onOpenFile, active, refreshKey, location }: {
   row: Row; scope: ResultScope; currentKey: string; onOpenFile: (ref: FileRef) => void; active: boolean; refreshKey: string; location: FileLocation;
 }) {
+  const { userId, conversationId, projectId } = input;
+  const scope = useMemo(() => ({ userId, conversationId, projectId }), [userId, conversationId, projectId]);
   const path = row.path!;
   const reveal = location === path || location.startsWith(`${path}/`);
   const [expanded, setExpanded] = useState(reveal);
@@ -50,7 +52,7 @@ function WorkspaceDirectoryEntry({ row, scope, currentKey, onOpenFile, active, r
     }).finally(() => { if (request.current === controller) request.current = null; });
     return cancel;
   }, [active, expanded, path, retry, scope, refreshKey]);
-  const loadMore = async () => {
+  const loadMore = useCallback(async () => {
     if (listing.next === null || listing.loading) return;
     const controller = new AbortController();
     request.current?.abort();
@@ -63,7 +65,7 @@ function WorkspaceDirectoryEntry({ row, scope, currentKey, onOpenFile, active, r
     } catch (error) {
       if (!controller.signal.aborted) setListing((value) => ({ ...value, loading: false, error: error instanceof Error ? error.message : "文件夹加载失败，请重试。" }));
     } finally { if (request.current === controller) request.current = null; }
-  };
+  }, [scope, path, listing.next, listing.loading]);
   const node = useRef<HTMLDivElement>(null);
   const focused = useRef(false);
   useEffect(() => { focused.current = false; }, [active, currentKey]);
@@ -72,7 +74,7 @@ function WorkspaceDirectoryEntry({ row, scope, currentKey, onOpenFile, active, r
     const target = [...node.current?.querySelectorAll<HTMLButtonElement>("[data-file-key]") ?? []].find((entry) => entry.dataset.fileKey === currentKey);
     if (target && reveal) { target.focus({ preventScroll: true }); target.scrollIntoView?.({ block: "nearest" }); focused.current = true; }
     else if (reveal && listing.next !== null && !listing.error && !listing.rows.some((entry) => entry.ref ? fileRefKey(entry.ref) === currentKey : location === entry.path || location.startsWith(`${entry.path}/`))) void loadMore();
-  });
+  }, [active, expanded, listing, currentKey, location, reveal, loadMore]);
   return <div className="workspace-file-tree-node" ref={node}>
     <button type="button" className="workspace-file-row workspace-directory-row" aria-expanded={expanded} title={path} onClick={() => setExpanded((value) => !value)}>
       <Icon name={expanded ? "folder-open" : "folder"} size={20} /><span className="workspace-file-name">{row.name}</span><FileSource source={row.source} /><Icon name="chevron-right" size={16} />

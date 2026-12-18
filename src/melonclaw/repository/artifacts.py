@@ -18,6 +18,7 @@ from melonclaw.database.schema import (
     conversation_artifacts,
     projects,
 )
+from melonclaw.repository.accounts import business_write
 from melonclaw.repository.mappers import _as_iso
 
 
@@ -76,7 +77,7 @@ class ArtifactRepositoryMixin:
             chat_messages.c.id, chat_messages.c.conversation_id, chat_messages.c.seq,
             chat_messages.c.content, chat_messages.c.created_at,
         ).where(chat_messages.c.role == "assistant", chat_messages.c.status == "completed").order_by(chat_messages.c.seq)
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             # 与完成回复的锁顺序一致：先锁消息，再锁交付投影。
             await connection.execute(text("LOCK TABLE chat_messages IN SHARE MODE"))
             await connection.execute(text("LOCK TABLE conversation_artifacts IN EXCLUSIVE MODE"))

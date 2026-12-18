@@ -22,6 +22,7 @@ def stage(provider, storage, context, config):
     identifier = items[0]["id"]
     template = next(iter(storage.drafts.values()))
     storage.drafts[identifier] = {**deepcopy(template), "payload": items[0]["payload"], "installation": None, "installed_id": None, "user_id": context.user_id, "conversation_id": context.conversation_id}
+    storage.drafts[identifier]["binding"].update(user_id=context.user_id, role=provider.chat.conversations.resolve_user.return_value.tenant_role)
     return identifier
 
 
@@ -154,7 +155,7 @@ def test_member_creates_own_shadow_and_updates_only_own_record_preserving_prefer
     async def run():
         shared_id = await existing(provider, context, enabled=True)
         context_member = replace(context, user_id="alice")
-        provider.chat.conversations.resolve_user.return_value = SimpleNamespace(user_id="alice", tenant_id=context.tenant_id)
+        provider.chat.conversations.resolve_user.return_value = SimpleNamespace(user_id="alice", tenant_id=context.tenant_id, tenant_role="member")
         source = stage(provider, storage, context_member, {"url": "https://example.test/alice?key=fixture-first"})
         prepared = await provider.prepare(context_member, source)
         manifest = prepared["installation"]

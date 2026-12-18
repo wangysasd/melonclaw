@@ -4,15 +4,18 @@ import asyncio
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from langchain.agents import create_agent
+from langchain.agents.middleware.model_call_limit import ModelCallLimitExceededError
+from langchain.agents.middleware.tool_call_limit import ToolCallLimitExceededError
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import interrupt
 from test_task_agent import Model, build, settings_for
 
-from melonclaw.core.agent import AgentContext
-from melonclaw.core.task_policy import TaskRunControl
+from melonclaw.core.agent_context import AgentContext
+from melonclaw.core.task_policy import TaskExecutionError, TaskRunControl
 from melonclaw.services.task_execution import TaskProgress, execute_task_agent
 
 
@@ -26,6 +29,27 @@ def execute(agent, settings, control=None, **kwargs):
         settings=settings,
         **kwargs,
     )
+
+
+@pytest.mark.parametrize(
+    ("limit", "code"),
+    [
+        pytest.param(ModelCallLimitExceededError, "model_limit", id="model"),
+        pytest.param(ToolCallLimitExceededError, "tool_limit", id="tool"),
+    ],
+)
+def test_framework_limit_stops_task_and_keeps_error_code(tmp_path, limit, code):
+    async def stream(*args, **kwargs):
+        yield (), {}
+        raise limit(thread_count=2, run_count=2, thread_limit=None, run_limit=1)
+
+    control = TaskRunControl(20, 20)
+    result = asyncio.run(execute(SimpleNamespace(astream=stream), settings_for(tmp_path), control))
+    assert result.status == "failed" and result.error_code == code
+    assert result.result_is_partial
+    with pytest.raises(TaskExecutionError) as stopped:
+        control.check()
+    assert stopped.value.code == "execution_stopped"
 
 
 def test_public_projection_discards_thinking_and_redacts_secrets(monkeypatch, tmp_path):

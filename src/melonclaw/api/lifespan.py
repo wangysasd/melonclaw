@@ -9,7 +9,9 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
+from melonclaw.api.audit import AuditWriter
 from melonclaw.api.background_stream import close_stream_tasks
+from melonclaw.core.config import parse_settings, prepare_directories, settings_scope
 from melonclaw.repository.task_queue import TaskExecutorUnavailable
 from melonclaw.services.chat import ChatService
 from melonclaw.services.knowledge_executor import KnowledgeExecutor
@@ -22,6 +24,22 @@ logger = logging.getLogger(__name__)
 async def lifespan(application: FastAPI) -> AsyncIterator[None]:
     """启动后台初始化任务，并在应用退出时释放资源。"""
 
+    settings = parse_settings()
+    await asyncio.to_thread(prepare_directories, settings)
+    with settings_scope(settings):
+        application.state.settings = settings
+        writer = application.state.audit_writer = AuditWriter()
+        try:
+            async with _services(application):
+                yield
+        finally:
+            application.state.audit_writer = None
+            application.state.settings = None
+            await writer.close()
+
+
+@asynccontextmanager
+async def _services(application):
     manager = ChatService()
     application.state.chat = manager
     application.state.task_scheduler = None
@@ -64,8 +82,9 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
             if manager.runtime.ready:
                 try:
                     await manager.storage.cleanup_environment_operations()
+                    await manager.storage.cleanup_mcp_drafts()
                 except Exception:
-                    logger.warning("环境变量审批暂存清理未完成，下轮重试。")
+                    logger.warning("资源审批暂存清理未完成，下轮重试。")
 
     cleanup_task = asyncio.create_task(expire_environment())
     startup_task = asyncio.create_task(initialize())

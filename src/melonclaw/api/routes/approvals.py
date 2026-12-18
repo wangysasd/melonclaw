@@ -12,6 +12,7 @@ from melonclaw.api.dependencies import get_chat_service
 from melonclaw.api.errors import error_response
 from melonclaw.api.schemas import ApprovalRequest
 from melonclaw.api.sse import stream_response
+from melonclaw.services.execution_finalize import close_prepared
 
 router = APIRouter()
 
@@ -42,4 +43,4 @@ async def submit_approval(
         execution.preparation_duration_ms = int((perf_counter() - preparation_started) * 1000)
     except Exception as exc:  # noqa: BLE001 - 准备阶段需要真实 HTTP 状态码
         return error_response(exc)
-    return stream_response(manager.stream_execution(execution, agent_input=command))
+    return stream_response(manager.stream_execution(execution, agent_input=command), on_close=lambda: close_prepared(manager.storage, execution))

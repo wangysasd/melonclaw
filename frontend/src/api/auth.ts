@@ -1,13 +1,32 @@
+import { authEvents, sharedIdentityRead } from "./authLifecycle";
+import { clearAuthDrafts } from "../lib/loginDraft";
 import { createRequestId } from "../lib/requestId";
 import { conversationStorageKey, projectStorageKey, writeStorage } from "../state/storage";
-import { apiRequest } from "./client";
+import { apiRequest } from "./http";
+import { clearAccessToken, storeAccessToken } from "./authHeaders";
+
+export interface SessionPermissions {
+  manage_system: boolean;
+  manage_shared_skills: boolean;
+  manage_shared_mcp: boolean;
+  manage_global_models: boolean;
+  manage_providers: boolean;
+  manage_global_environment: boolean;
+  moderate_knowledge: boolean;
+  manage_other_tasks: boolean;
+  switch_user: boolean;
+  bind_phone: boolean;
+}
 
 export interface AuthUser {
+  permissions: SessionPermissions;
+  tenant_status: string;
+  tenant_role: string;
   user_id: string;
   user_name_zh: string;
   tenant_id: string;
   tenant_name_zh: string;
-  phone_tail?: string;
+  phone_tail: string;
 }
 export interface AuthConfig {
   passwordless: boolean;
@@ -24,38 +43,13 @@ export interface SmsChallengeResult {
 }
 export const AUTH_EVENT = "melonclaw-auth-change";
 export const AUTH_STORAGE = "melonclaw.auth-change";
-export const ACCESS_TOKEN_STORAGE = "melonclaw.access-token";
-let currentUser = "";
-export function setRequestUser(userId: string) { currentUser = userId; }
-export function identityHeaders(): Record<string, string> {
-  return currentUser ? { "X-Melonclaw-User": currentUser } : {};
-}
-export function accessToken(): string {
-  try {
-    return localStorage.getItem(ACCESS_TOKEN_STORAGE) ?? "";
-  } catch {
-    return "";
-  }
-}
-export function storeAccessToken(token: string) {
-  localStorage.setItem(ACCESS_TOKEN_STORAGE, token);
-}
-export function clearAccessToken() {
-  localStorage.removeItem(ACCESS_TOKEN_STORAGE);
-}
-export function authHeader(): Record<string, string> {
-  const token = accessToken();
-  return token ? { Authorization: `Bearer ${token}` } : {};
-}
-export function requestHeaders(extra: Record<string, string> = {}): Record<string, string> {
-  return { ...authHeader(), ...identityHeaders(), ...extra };
-}
+export * from "./authHeaders";
 export function notifyAuthChange() {
-  window.dispatchEvent(new Event(AUTH_EVENT));
+  authEvents.dispatchEvent(new Event(AUTH_EVENT));
   writeStorage(AUTH_STORAGE, createRequestId());
 }
-export const getAuthSession = () => apiRequest<AuthUser>("/api/auth/session");
-export const getAuthConfig = () => apiRequest<AuthConfig>("/api/auth/config");
+export const getAuthSession = sharedIdentityRead(() => apiRequest<AuthUser>("/api/auth/session"));
+export const getAuthConfig = sharedIdentityRead(() => apiRequest<AuthConfig>("/api/auth/config"));
 export const sendSmsChallenge = (phone: string, purpose: "register" | "login" | "reset") =>
   apiRequest<SmsChallengeResult>("/api/auth/sms/challenges", { method: "POST", body: { phone, purpose } });
 export const resetPasswordWithSms = (body: {
@@ -97,6 +91,7 @@ export async function switchUser(user_id: string) {
   notifyAuthChange();
 }
 export async function logout() {
+  clearAuthDrafts();
   clearAccessToken();
   notifyAuthChange();
 }

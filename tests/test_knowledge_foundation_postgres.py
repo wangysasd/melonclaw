@@ -22,7 +22,7 @@ def test_single_base_slot_idempotency_cancel_exit_and_recovery():
             assert sum(isinstance(r, KnowledgeConflict) for r in results) == 1
             queued = (await repo.knowledge_queue())[0]
             replay = await repo.knowledge_upload("owner", base["id"], document_id=uuid4(), revision_id=uuid4(), name="test.txt",
-                source_hash="a" * 64, source_byte_size=10, mime_type="text/plain", request_id=queued["request_id"], processing_spec={"extension": ".txt"})
+                source_hash="a" * 64, source_byte_size=10, mime_type="text/plain", request_id=queued["request_id"], embedding_config_id=base["embedding_config_id"], processing_spec={"extension": ".txt"})
             assert replay["id"] == first["id"]
             claimed = await repo.knowledge_claim(queued)
             await repo.knowledge_document_action("owner", base["id"], first["document_id"], "cancel")

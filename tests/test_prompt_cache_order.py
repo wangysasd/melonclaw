@@ -13,17 +13,31 @@ from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from melonclaw.core import agent as agent_module
-from melonclaw.core.agent import AgentContext, build_research_agent
+from melonclaw.agent import chat as agent_module
+from melonclaw.agent.chat import build_research_agent
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.config import Settings
 from melonclaw.core.model_catalog import ResolvedModel
-from melonclaw.core.prompts import MEMORY_GUIDANCE, build_system_prompt
+from melonclaw.core.prompts import MEMORY_GUIDANCE, build_static_system_prompt
 from melonclaw.middleware.tool_selection import ToolPoolMiddleware
 
 
 def test_build_system_prompt_places_static_guidance_before_mcp_and_date():
-    prompt_day1 = build_system_prompt(["srv-a"], current_date=date(2026, 11, 28), memory_enabled=True)
-    prompt_day2 = build_system_prompt(["srv-a"], current_date=date(2026, 11, 29), memory_enabled=True)
+    from langchain_core.messages import SystemMessage
+
+    from melonclaw.middleware.runtime_prompt import RuntimePromptTailMiddleware
+
+    request = ModelRequest(
+        model=FakeMessagesListChatModel(responses=[]), tools=[], messages=[HumanMessage(content="hi")],
+        system_message=SystemMessage(content=build_static_system_prompt(memory_enabled=True)),
+    )
+
+    def prompt(day):
+        middleware = RuntimePromptTailMiddleware(["srv-a"], date_provider=lambda: day)
+        return middleware.wrap_model_call(request, lambda req: req.system_message.text)
+
+    prompt_day1 = prompt(date(2026, 11, 28))
+    prompt_day2 = prompt(date(2026, 11, 29))
 
     assert prompt_day1.index(MEMORY_GUIDANCE) < prompt_day1.index("srv-a")
     assert prompt_day1.index("srv-a") < prompt_day1.index("今天的日期是 2026-11-28")
@@ -90,7 +104,7 @@ def test_tool_pool_appends_dynamic_tools_after_static_tools():
     assert active_names[len(static_names) :] == ["mcp_dynamic_a", "mcp_dynamic_b"]
 
 
-def test_tool_pool_hides_admin_tools_by_default_and_pins_draft_tools():
+def test_authorized_admin_tools_are_fixed_with_or_without_drafts(tmp_path):
     from melonclaw.core.tool_catalog import (
         ENVIRONMENT_TOOL_NAMES,
         MCP_INSTALL_TOOL_NAMES,
@@ -106,7 +120,10 @@ def test_tool_pool_hides_admin_tools_by_default_and_pins_draft_tools():
 
         return _fn
 
-    static = [make_tool("internet_search"), make_tool("find_tools")]
+    from melonclaw.agent.directory import build_directory
+    from melonclaw.agent.profile import CHAT_MAIN
+
+    static = [make_tool("internet_search")]
     admin = [
         make_tool(name)
         for name in sorted(
@@ -116,11 +133,11 @@ def test_tool_pool_hides_admin_tools_by_default_and_pins_draft_tools():
             | TASK_CONFIGURATION_TOOL_NAMES
         )
     ]
-    middleware = ToolPoolMiddleware(
-        model=FakeMessagesListChatModel(responses=[]),
-        catalog_tools=admin,
-    )
-    all_tools = [*static, *admin]
+    directory = build_directory([*static, *admin, make_tool("a"), make_tool("b")], CHAT_MAIN,
+        FakeMessagesListChatModel(responses=[]), Settings(workspace_root=tmp_path, data_root=tmp_path, tool_pool_size=1))
+    assert [t.name for t in directory.candidates] == ["a", "b"]
+    middleware = directory.pool
+    all_tools = list(directory.tools)
 
     def visible_for(context):
         req = ModelRequest(
@@ -133,16 +150,15 @@ def test_tool_pool_hides_admin_tools_by_default_and_pins_draft_tools():
         return {t.name for t in middleware.filter_request(req).tools}
 
     plain = visible_for(SimpleNamespace(knowledge_base_ids=(), has_environment_draft=False, has_mcp_draft=False))
-    assert plain == {"internet_search", "find_tools"}
+    assert plain == {"internet_search", "find_tools", *(t.name for t in admin)}
 
     env_turn = visible_for(SimpleNamespace(knowledge_base_ids=(), has_environment_draft=True, has_mcp_draft=False))
     assert ENVIRONMENT_TOOL_NAMES <= env_turn
-    assert not (MCP_INSTALL_TOOL_NAMES & env_turn)
-    assert not (SKILL_INSTALL_TOOL_NAMES & env_turn)
+    assert env_turn == plain
 
     mcp_turn = visible_for(SimpleNamespace(knowledge_base_ids=(), has_environment_draft=False, has_mcp_draft=True))
     assert MCP_INSTALL_TOOL_NAMES <= mcp_turn
-    assert not (ENVIRONMENT_TOOL_NAMES & mcp_turn)
+    assert mcp_turn == plain
 
 
 def test_memory_prompt_is_appended_after_static_interpreter_prompt(monkeypatch, tmp_path):
@@ -185,7 +201,7 @@ def test_memory_prompt_is_appended_after_static_interpreter_prompt(monkeypatch, 
     monkeypatch.setattr(agent_module, "build_agent_tools", AsyncMock(return_value=[]))
 
     async def run():
-        agent = await build_research_agent(
+        built = await build_research_agent(
             Settings(
                 database_url="postgresql://localhost/test",
                 data_root=tmp_path,
@@ -197,6 +213,7 @@ def test_memory_prompt_is_appended_after_static_interpreter_prompt(monkeypatch, 
             model=resolved,
             memory_service=fake_memory,
         )
+        agent = built.graph
         ctx = AgentContext(
             user_id="alice",
             tenant_id="system",
@@ -270,13 +287,14 @@ def test_interpreter_is_disabled_by_default_and_omits_eval_and_prompt(monkeypatc
     async def run():
         settings = Settings(database_url="postgresql://localhost/test", data_root=tmp_path, workspace_root=tmp_path)
         assert settings.agent_interpreter_enabled is False
-        agent = await build_research_agent(
+        built = await build_research_agent(
             settings,
             checkpointer=InMemorySaver(),
             workspace_dir=tmp_path / "ws",
             model=resolved,
             memory_service=fake_memory,
         )
+        agent = built.graph
         ctx = AgentContext(
             user_id="alice",
             tenant_id="system",
@@ -348,7 +366,7 @@ def test_compact_skills_prompt_precedes_dynamic_mcp_date_and_memory(monkeypatch,
     monkeypatch.setattr(agent_module, "build_agent_tools", AsyncMock(return_value=[]))
 
     async def run():
-        agent = await build_research_agent(
+        built = await build_research_agent(
             Settings(database_url="postgresql://localhost/test", data_root=tmp_path, workspace_root=tmp_path),
             checkpointer=InMemorySaver(),
             workspace_dir=tmp_path / "ws",
@@ -357,6 +375,7 @@ def test_compact_skills_prompt_precedes_dynamic_mcp_date_and_memory(monkeypatch,
             skill_dirs=(("/skills/", skills_root),),
             immutable_skills=True,
         )
+        agent = built.graph
         ctx = AgentContext(
             user_id="alice",
             tenant_id="system",

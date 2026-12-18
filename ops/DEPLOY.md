@@ -47,6 +47,8 @@ bash ops/deploy.sh
 
 ## 2. 选择更新流程
 
+涉及模型键、待交互投影、执行快照或静态资源与后端契约共同变化，先按[切换手册](../docs/database-cutover.md)排空、停写、成套备份并恢复演练。不得使用常规脚本或仅发前端。发布前检查账本、历史和回退点。恢复写入后需要先核对增量。
+
 | 变更内容 | 使用流程 |
 |---|---|
 | 仅修改前端代码或前端依赖 | 第 3 节 |
@@ -73,7 +75,7 @@ bash ops/deploy.sh
 5. 拉取新代码。
 
    ```bash
-   git pull
+   git pull --ff-only
    ```
 
    如果 Git 提示冲突，停止更新。
@@ -132,7 +134,7 @@ Nginx 从 `/opt/melonclaw/frontend/dist/` 读取新文件。
 8. 拉取新代码。
 
    ```bash
-   git pull
+   git pull --ff-only
    ```
 
    如果 Git 提示冲突，停止更新。
@@ -295,16 +297,6 @@ git rev-parse HEAD
 这两条命令不参与实际安装。
 记录提交号可以帮助定位需要恢复的旧版本。
 如果希望在分支分叉时停止拉取，用 `git pull --ff-only` 代替 `git pull`。
-
-## 7.自己的笔记
-cd /opt/melonclaw
-sudo systemctl stop melonclaw
-git pull
-npm --prefix frontend ci
-npm --prefix frontend run build
-sudo systemctl start melonclaw
-sudo systemctl status melonclaw --no-pager
-
 
 ## 定时任务验收补充
 

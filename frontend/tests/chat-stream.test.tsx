@@ -1,3 +1,8 @@
+import fs from "node:fs";
+import path from "node:path";
+import { historyMessage } from "../src/state/chatStream";
+import type { Message } from "../src/types/api";
+import { useUnreadChat } from "../src/hooks/useUnreadChat";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionContextValue } from "../src/state/session";
@@ -16,12 +21,24 @@ const scroll = { isNearBottom: () => true, scrollToBottom: vi.fn() };
 const emptyHistory: ConversationHistory = { conversation: { id: "c1", title: "Test" }, items: [], pending_approval: null };
 function deferred<T>() { let resolve!: (value: T) => void; const promise = new Promise<T>((r) => { resolve = r; }); return { promise, resolve }; }
 
+// Callers decide whether history must settle before sending.
+const mountChat = () => renderHook(() => useChatStream({ scroll }));
+function controlledStream() {
+  const end = deferred<void>();
+  let emit!: (event: StreamEvent, eventId?: number) => void;
+  vi.mocked(sendMessageStream).mockImplementation((_id, _input, handlers) => {
+    emit = handlers.onEvent;
+    return end.promise;
+  });
+  return { get emit() { return emit; }, resolve: end.resolve };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.session = {
     conversationId: "c1", userId: "u", projectId: "p", epoch: 1,
-    selectedModelId: "custom:deepseek-flash",
-    modelOptions: [{ id: "custom:deepseek-flash", display_name: "DeepSeek Flash", source: "system", provider: "deepseek", provider_key: "deepseek", model: "deepseek-v4-flash", available: true, is_default: true }],
+    selectedModelId: "deepseek-flash",
+    modelOptions: [{ id: "deepseek-flash", display_name: "DeepSeek Flash", source: "system", provider: "deepseek", provider_key: "deepseek", model: "deepseek-v4-flash", available: true, is_default: true }],
     contextReady: true, busy: false, conversationCreating: false, projects: [{ id: "p", name: "p" }], status: { status: "ready" },
     runningConversationIds: [],
     recents: [], conversations: [],
@@ -47,9 +64,9 @@ describe("chat run lifecycle", () => {
     const attachment = { attachment_id: "image-1", kind: "image", file_name: "图.png", media_type: "image/png", size_bytes: 5, parse_status: "processed" } as const;
     vi.mocked(sendMessageStream).mockImplementationOnce(async (_id, _input, { onEvent }) => {
       onEvent({ type: "message_started", conversation_id: "c1", request_id: "r1", user_message_id: "u1", message_id: "a1", attachments: [attachment] });
-      onEvent({ type: "completed", message_id: "a1", content: "这是图片", assistant_steps: [] });
+      onEvent({ type: "completed", message_id: "a1", content: "这是图片", execution_snapshot: { steps: [], observations: [] } });
     });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     await act(async () => { await result.current.sendMessage("附件写的啥", null, undefined, ["image-1"]); });
     const user = result.current.state.messages.find((message) => message.id === "u1");
@@ -61,7 +78,7 @@ describe("chat run lifecycle", () => {
   it("retains the draft when an image cannot be prepared for the selected text model", async () => {
     const ocr = deferred<Awaited<ReturnType<typeof retryAttachmentParse>>>();
     vi.mocked(retryAttachmentParse).mockReturnValueOnce(ocr.promise);
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     const submitted = vi.fn();
     const attachmentsPrepared = vi.fn();
@@ -69,7 +86,7 @@ describe("chat run lifecycle", () => {
     act(() => {
       sending = result.current.sendMessage("请读图片", null, undefined, ["image"], [], submitted, ["image"], attachmentsPrepared);
     });
-    expect(retryAttachmentParse).toHaveBeenCalledWith("image", expect.objectContaining({ modelId: "custom:deepseek-flash" }));
+    expect(retryAttachmentParse).toHaveBeenCalledWith("image", expect.objectContaining({ modelId: "deepseek-flash" }));
     expect(result.current.preparingAttachments).toBe(true);
     await act(async () => {
       ocr.resolve({
@@ -97,13 +114,13 @@ describe("chat run lifecycle", () => {
       .mockImplementationOnce(async (_id, _input, { onEvent }) => {
         onEvent({ type: "message_started", conversation_id: "c1", request_id: "r1", user_message_id: "u1", message_id: "a1" });
         await firstReply.promise;
-        onEvent({ type: "completed", message_id: "a1", content: "A", assistant_steps: [] });
+        onEvent({ type: "completed", message_id: "a1", content: "A", execution_snapshot: { steps: [], observations: [] } });
       })
       .mockImplementationOnce(async (_id, _input, { onEvent }) => {
         onEvent({ type: "message_started", conversation_id: "c1", request_id: "r2", user_message_id: "u2", message_id: "a2" });
-        onEvent({ type: "completed", message_id: "a2", content: "B", assistant_steps: [] });
+        onEvent({ type: "completed", message_id: "a2", content: "B", execution_snapshot: { steps: [], observations: [] } });
       });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     let first!: Promise<void>;
     act(() => { first = result.current.sendMessage("A"); });
@@ -125,7 +142,7 @@ describe("chat run lifecycle", () => {
     vi.mocked(sendMessageStream).mockImplementationOnce(() => response.promise.then(() => {
       throw new ApiError(400, "请求被拒绝");
     }));
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     const submitted = vi.fn();
     const accepted = vi.fn();
@@ -143,7 +160,7 @@ describe("chat run lifecycle", () => {
       onEvent({ type: "message_started", conversation_id: "c1", request_id: "r1", user_message_id: "u1", message_id: "a1" });
       onEvent({ type: "error", message_id: "a1", error_code: errorCode, message: "助手回复失败" });
     });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
 
     await act(() => result.current.sendMessage("原草稿"));
@@ -156,15 +173,36 @@ describe("chat run lifecycle", () => {
     expect(sendMessageStream).toHaveBeenCalledTimes(1);
   });
 
+  it("blocks a queued message when its original model disappears", async () => {
+    const first = deferred<void>();
+    vi.mocked(sendMessageStream).mockImplementationOnce(async (conversationId, _, { onEvent }) => {
+      onEvent({ type: "message_started", conversation_id: conversationId, request_id: "A", user_message_id: "u", message_id: "a" });
+      await first.promise;
+      onEvent({ type: "completed", message_id: "a", content: "ok", execution_snapshot: { steps: [], observations: [] } });
+    });
+    const { result, rerender } = mountChat();
+    await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
+    let task!: Promise<void>;
+    act(() => { task = result.current.sendMessage("A"); });
+    await act(async () => { await result.current.sendMessage("B"); });
+    mocks.session = { ...mocks.session, selectedModelId: "other",
+      modelOptions: [{ ...mocks.session.modelOptions[0], id: "other" }] };
+    rerender();
+    await act(async () => { first.resolve(); await task; });
+    expect(sendMessageStream).toHaveBeenCalledTimes(1);
+    expect(result.current.queue?.items[0]?.content).toBe("B");
+    expect(result.current.queue?.blocked?.reason).toMatch(/模型/);
+  });
+
   it("dispatches queued messages once in order, including after switching conversations", async () => {
     const finish: (() => void)[] = [];
     vi.mocked(sendMessageStream).mockImplementation(async (conversationId, input, { onEvent }) => {
       const id = input.content;
       onEvent({ type: "message_started", conversation_id: conversationId, request_id: id, user_message_id: `u-${id}`, message_id: id });
       await new Promise<void>((resolve) => finish.push(resolve));
-      onEvent({ type: "completed", message_id: id, content: id, assistant_steps: [] });
+      onEvent({ type: "completed", message_id: id, content: id, execution_snapshot: { steps: [], observations: [] } });
     });
-    const { result, rerender } = renderHook(() => useChatStream({ scroll }));
+    const { result, rerender } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     let first!: Promise<void>;
     act(() => { first = result.current.sendMessage("A"); });
@@ -183,7 +221,7 @@ describe("chat run lifecycle", () => {
     await act(async () => { finish[0](); await first; });
     await act(async () => { finish[1](); });
     expect(vi.mocked(sendMessageStream).mock.calls[2].slice(0, 2)).toEqual([
-      "c1", expect.objectContaining({ content: "B", modelId: "custom:deepseek-flash", skillId: "skill", attachmentIds: ["file"], knowledgeBaseIds: ["kb"] }),
+      "c1", expect.objectContaining({ content: "B", modelId: "deepseek-flash", skillId: "skill", attachmentIds: ["file"], knowledgeBaseIds: ["kb"] }),
     ]);
     expect(vi.mocked(sendMessageStream).mock.calls.map(([id, input]) => [id, input.content])).toEqual([
       ["c1", "A"], ["c1", "C"], ["c1", "B"],
@@ -200,12 +238,12 @@ describe("chat run lifecycle", () => {
       } });
     }).mockImplementationOnce(async (_id, _input, { onEvent }) => {
       onEvent({ type: "message_started", conversation_id: "c1", request_id: "r2", user_message_id: "u2", message_id: "a2" });
-      onEvent({ type: "completed", message_id: "a2", content: "B", assistant_steps: [] });
+      onEvent({ type: "completed", message_id: "a2", content: "B", execution_snapshot: { steps: [], observations: [] } });
     });
     vi.mocked(sendApprovalStream).mockImplementationOnce(async (_id, _input, { onEvent }) => {
-      onEvent({ type: "completed", message_id: "a1", content: "A", assistant_steps: [] });
+      onEvent({ type: "completed", message_id: "a1", content: "A", execution_snapshot: { steps: [], observations: [] } });
     });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     await act(() => result.current.sendMessage("A"));
     await act(() => result.current.sendMessage("B"));
@@ -219,9 +257,9 @@ describe("chat run lifecycle", () => {
     vi.mocked(sendMessageStream).mockImplementation(async (_id, _input, { onEvent }) => {
       onEvent({ type: "message_started", conversation_id: "c1", request_id: "r", user_message_id: "u1", message_id: "a1" });
       await gate.promise;
-      onEvent({ type: "completed", message_id: "a1", content: "finished", assistant_steps: [] });
+      onEvent({ type: "completed", message_id: "a1", content: "finished", execution_snapshot: { steps: [], observations: [] } });
     });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     let first!: Promise<void>;
     act(() => { first = result.current.sendMessage("A"); });
@@ -231,7 +269,7 @@ describe("chat run lifecycle", () => {
     expect(sendMessageStream).toHaveBeenCalledTimes(1);
     expect(result.current.queue?.blocked?.messageId).toBe("a1");
     expect(result.current.queue?.items[0].content).toBe("B");
-    const assistant = { id: "a1", role: "assistant", content: "finished", assistant_steps: [], artifacts: [] };
+    const assistant = { id: "a1", role: "assistant", content: "finished", execution_snapshot: { steps: [], observations: [] }, artifacts: [] };
     vi.mocked(getConversationHistory).mockResolvedValueOnce({ ...emptyHistory, items: [{ ...assistant, status: "pending" }] });
     await act(() => result.current.sendQueued());
     expect(sendMessageStream).toHaveBeenCalledTimes(1);
@@ -242,14 +280,14 @@ describe("chat run lifecycle", () => {
 
   it("starts syncing a task created during chat without reloading history", async () => {
     Object.defineProperty(document, "hidden", { configurable: true, value: false });
-    const { result, rerender, unmount } = renderHook(() => useChatStream({ scroll }));
+    const { result, rerender, unmount } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     const historyCalls = vi.mocked(getConversationHistory).mock.calls.length;
     mocks.session.recents = [{ id: "c1", title: "新任务", task_id: "task" }];
     rerender();
     await waitFor(() => expect(result.current.state.conversationTaskId).toBe("task"));
     vi.mocked(apiRequest).mockResolvedValueOnce({ conversation_id: "c1", items: [
-      { id: "report", seq: 3, role: "assistant", content: "后台报告", status: "completed", assistant_steps: [], artifacts: [],
+      { id: "report", seq: 3, role: "assistant", content: "后台报告", status: "completed", execution_snapshot: { steps: [], observations: [] }, artifacts: [],
         display_metadata: { task_run: { run_id: "run", task_id: "task", name: "任务", status: "succeeded", trigger_type: "schedule", queued_at: "2026-10-15T01:00:00Z" } } },
     ] });
     act(() => { document.dispatchEvent(new Event("visibilitychange")); });
@@ -261,7 +299,7 @@ describe("chat run lifecycle", () => {
 
   it("loads a delivered reply from older pages while preserving the active stream", async () => {
     const ref = { path: "/outputs/report.html" };
-    const latest = { id: "latest", role: "assistant", content: "最新回复", status: "completed", assistant_steps: [], artifacts: [] };
+    const latest = { id: "latest", role: "assistant", content: "最新回复", status: "completed", execution_snapshot: { steps: [], observations: [] }, artifacts: [] };
     const old = { ...latest, id: "old", content: "[报告](/outputs/report.html)", artifacts: [ref] };
     vi.mocked(getConversationHistory).mockResolvedValue({ ...emptyHistory, items: [latest] });
     let emit!: (event: StreamEvent) => void;
@@ -271,7 +309,7 @@ describe("chat run lifecycle", () => {
       emit({ type: "message_started", conversation_id: "c1", request_id: "r", user_message_id: "live-user", message_id: "live" });
       emit({ type: "text", text: "正在回答" });
     }));
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     let sending!: Promise<void>;
     act(() => { sending = result.current.sendMessage("继续"); });
@@ -287,7 +325,7 @@ describe("chat run lifecycle", () => {
     expect(result.current.state.messages.at(-1)?.content).toBe("正在回答");
     expect(result.current.isRunning).toBe(true);
     await act(async () => {
-      emit({ type: "completed", message_id: "live", content: "完成", assistant_steps: [], artifacts: [ref] });
+      emit({ type: "completed", message_id: "live", content: "完成", execution_snapshot: { steps: [], observations: [] }, artifacts: [ref] });
       emit({ type: "done", terminal_reason: "completed" });
       finish(); await sending;
     });
@@ -297,7 +335,7 @@ describe("chat run lifecycle", () => {
 
   it("ignores an artifact history page after switching conversations", async () => {
     const page = deferred<ConversationHistory>();
-    const { result, rerender } = renderHook(() => useChatStream({ scroll }));
+    const { result, rerender } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     vi.mocked(getConversationHistory).mockReturnValueOnce(page.promise);
     let locating!: Promise<boolean>;
@@ -306,7 +344,7 @@ describe("chat run lifecycle", () => {
     rerender();
     await waitFor(() => expect(result.current.state.conversationId).toBe("c2"));
     await act(async () => {
-      page.resolve({ ...emptyHistory, items: [{ id: "old", role: "assistant", content: "旧内容", status: "completed", assistant_steps: [], artifacts: [] }] });
+      page.resolve({ ...emptyHistory, items: [{ id: "old", role: "assistant", content: "旧内容", status: "completed", execution_snapshot: { steps: [], observations: [] }, artifacts: [] }] });
       expect(await locating).toBe(false);
     });
     expect(result.current.state.messages.some((item) => item.id === "old")).toBe(false);
@@ -315,14 +353,14 @@ describe("chat run lifecycle", () => {
   it("preserves reasoning and JSON when reloading completed history", async () => {
     const content = '<think>历史分析</think>{"tools":[]}正文';
     vi.mocked(getConversationHistory).mockResolvedValue({ ...emptyHistory, items: [
-      { id: "a1", role: "assistant", content, status: "completed", assistant_steps: [
+      { id: "a1", role: "assistant", content, status: "completed", execution_snapshot: { steps: [
         { id: "s1", ordinal: 0, status: "completed", content, is_final: true, tool_calls: [] },
-      ] },
+      ] } },
     ] });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     expect(result.current.state.messages[0].content).toBe(content);
-    expect(result.current.state.messages[0].assistantSteps[0].content).toBe(content);
+    expect(result.current.state.messages[0].steps[0].content).toBe(content);
   });
 
   it("sends MCP JSON once while keeping optimistic messages, sidebar and error drafts redacted", async () => {
@@ -331,7 +369,7 @@ describe("chat run lifecycle", () => {
     mocks.session.draftConversationId = "c2";
     vi.mocked(sendMessageStream).mockRejectedValue(new Error("发送失败"));
     const raw = '安装 MCP\n```json\n{"mcpServers":{"demo":{"url":"https://example.test/mcp","headers":{"Authorization":"Bearer secret-fixture"}}}}\n```';
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await act(async () => { await Promise.resolve(); });
     await act(() => result.current.sendMessage(raw));
     expect(vi.mocked(sendMessageStream).mock.calls[0][1].content).toBe(raw);
@@ -343,7 +381,7 @@ describe("chat run lifecycle", () => {
   it("sends the real environment instruction while keeping optimistic and failed drafts redacted", async () => {
     vi.mocked(sendMessageStream).mockRejectedValue(new Error("提交失败"));
     const raw = "设置环境变量 SERVICE_TOKEN=synthetic-environment-secret";
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     await act(() => result.current.sendMessage(raw));
 
@@ -374,12 +412,12 @@ describe("chat run lifecycle", () => {
     vi.mocked(sendMessageStream).mockImplementation((_id, _input, { onEvent }) => new Promise<void>((resolve) => {
       finishStream = () => {
         onEvent({ type: "message_started", conversation_id: "c2", request_id: "r2", user_message_id: "u2", message_id: "a2" });
-        onEvent({ type: "completed", message_id: "a2", content: "收到", assistant_steps: [] });
+        onEvent({ type: "completed", message_id: "a2", content: "收到", execution_snapshot: { steps: [], observations: [] } });
         onEvent({ type: "done", terminal_reason: "completed" });
         resolve();
       };
     }));
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await act(async () => { await Promise.resolve(); });
     let sending!: Promise<void>;
     act(() => { sending = result.current.sendMessage("第一条消息"); });
@@ -400,7 +438,7 @@ describe("chat run lifecycle", () => {
     mocks.session.projectId = "";
     mocks.session.draftConversationId = "c2";
     vi.mocked(sendMessageStream).mockRejectedValue(new Error("发送失败"));
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await act(async () => { await Promise.resolve(); });
     await act(() => result.current.sendMessage("第一条消息"));
     expect(mocks.session.markConversationSubmitted).toHaveBeenCalledWith("c2", "", "第一条消息");
@@ -412,7 +450,7 @@ describe("chat run lifecycle", () => {
     mocks.session.conversationId = null;
     mocks.session.projectId = "";
     mocks.session.ensureConversation = vi.fn().mockResolvedValue(null);
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await act(async () => { await Promise.resolve(); });
     await act(() => result.current.sendMessage("第一条消息"));
     const localId = vi.mocked(mocks.session.markConversationSubmitted).mock.calls[0]?.[0];
@@ -430,35 +468,35 @@ describe("chat run lifecycle", () => {
         user_message_id: "u1",
         message_id: "a1",
         model: {
-          id: "custom:deepseek-flash",
+          id: "deepseek-flash",
           display_name: "DeepSeek Flash",
           provider: "deepseek",
           model: "deepseek-v4-flash",
         },
       });
-      onEvent({ type: "completed", message_id: "a1", content: "你好", assistant_steps: [] });
+      onEvent({ type: "completed", message_id: "a1", content: "你好", execution_snapshot: { steps: [], observations: [] } });
       onEvent({ type: "done", terminal_reason: "completed" });
     });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     await act(() => result.current.sendMessage("test", "tushare-fetcher"));
     expect(vi.mocked(sendMessageStream).mock.calls[0]?.[1]).toMatchObject({
-      modelId: "custom:deepseek-flash",
+      modelId: "deepseek-flash",
       skillId: "tushare-fetcher",
     });
     expect(result.current.state.messages[1]).toMatchObject({
       content: "你好",
-      model: { id: "custom:deepseek-flash", model: "deepseek-v4-flash" },
+      model: { id: "deepseek-flash", model: "deepseek-v4-flash" },
     });
   });
 
   it("re-syncs history only when the reply is a receipt without further execution", async () => {
     // 正常跑完的流自己会推进 UI，不需要额外拉取历史。
     vi.mocked(sendMessageStream).mockImplementation(async (_id, _input, { onEvent }) => {
-      onEvent({ type: "completed", message_id: "a1", content: "你好", assistant_steps: [] });
+      onEvent({ type: "completed", message_id: "a1", content: "你好", execution_snapshot: { steps: [], observations: [] } });
       onEvent({ type: "done", terminal_reason: "completed" });
     });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     const baseline = vi.mocked(getConversationHistory).mock.calls.length;
     await act(() => result.current.sendMessage("test"));
@@ -489,13 +527,13 @@ describe("chat run lifecycle", () => {
           status: "failed",
           error_code: "user_input_recovery_required",
           content: "",
-          assistant_steps: [],
+          execution_snapshot: { steps: [], observations: [] },
           display_metadata: {},
         },
       ],
       pending_interaction: null,
     });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.messages[0]?.content).toContain("发新消息"));
     expect(result.current.state.userQuestion).toBeNull();
   });
@@ -511,13 +549,13 @@ describe("chat run lifecycle", () => {
           id: "a1",
           status: "pending",
           content: "",
-          assistant_steps: [],
+          execution_snapshot: { steps: [], observations: [] },
           display_metadata: {},
         },
       ],
       pending_interaction: null,
     });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.messages[0]?.content).toContain("发送新消息"));
     expect(result.current.state.error).toBeNull();
     expect(mocks.session.busy).toBe(false);
@@ -554,10 +592,10 @@ describe("chat run lifecycle", () => {
         user_message_id: "u-new",
         message_id: "a-new",
       });
-      onEvent({ type: "completed", message_id: "a-new", content: "新一轮", assistant_steps: [] });
+      onEvent({ type: "completed", message_id: "a-new", content: "新一轮", execution_snapshot: { steps: [], observations: [] } });
       onEvent({ type: "done", terminal_reason: "completed" });
     });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.userQuestion).not.toBeNull());
     await act(() => result.current.sendMessage("开始新一轮"));
     expect(sendMessageStream).toHaveBeenCalledOnce();
@@ -576,7 +614,7 @@ describe("chat run lifecycle", () => {
         interrupts: [{ id: "approval", actions: [] }],
       } });
     });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await act(() => result.current.sendMessage("test"));
     await act(async () => { history.resolve(emptyHistory); });
     expect(result.current.state.messages.map((m) => m.content)).toEqual(["test", "你好"]);
@@ -586,7 +624,7 @@ describe("chat run lifecycle", () => {
   });
   it("ends streaming on premature EOF and retains the partial answer", async () => {
     vi.mocked(sendMessageStream).mockImplementation(async (_id, _input, { onEvent }) => { onEvent({ type: "text", text: "partial" }); });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     // A real server sends message_started before text.
     vi.mocked(sendMessageStream).mockImplementation(async (_id, _input, { onEvent }) => {
@@ -602,32 +640,28 @@ describe("chat run lifecycle", () => {
     vi.mocked(sendMessageStream).mockImplementation(async (_id, _input, { onEvent }) => {
       onEvent({ type: "error", message: "网络中断" }); onEvent({ type: "done", terminal_reason: "transport_error" });
     });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     await act(() => result.current.sendMessage("test"));
     expect(result.current.state.error).toBe("网络中断"); expect(mocks.session.runStatus).toBe("failed");
   });
   it("preserves every content delta and the completed snapshot", async () => {
-    const stream = deferred<void>(); let emit!: (event: StreamEvent) => void;
-    vi.mocked(sendMessageStream).mockImplementation((_id, _input, { onEvent }) => {
-      emit = onEvent;
-      return stream.promise;
-    });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const stream = controlledStream();
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     let task!: Promise<void>;
     act(() => { task = result.current.sendMessage("test"); });
-    await waitFor(() => expect(emit).toBeDefined());
+    await waitFor(() => expect(stream.emit).toBeDefined());
     expect(mocks.session.runStatus).toBe("starting");
-    act(() => emit({ type: "run_phase", phase: "selecting_tools" }));
-    act(() => emit({ type: "text", text: '<think>正在分析' }));
+    act(() => stream.emit({ type: "run_phase", phase: "selecting_tools" }));
+    act(() => stream.emit({ type: "text", text: '<think>正在分析' }));
     expect(result.current.state.messages[1].content).toBe('<think>正在分析');
     expect(mocks.session.runStatus).toBe("responding");
-    act(() => emit({ type: "text", text: '</think>{"tools":[]}' }));
+    act(() => stream.emit({ type: "text", text: '</think>{"tools":[]}' }));
     expect(result.current.state.messages[1].content).toBe('<think>正在分析</think>{"tools":[]}');
     const content = '<think>正在分析</think>{"tools":[]}正文';
-    act(() => emit({ type: "completed", message_id: "a1", content, assistant_steps: [] }));
-    await act(async () => { emit({ type: "done", terminal_reason: "completed" }); stream.resolve(); await task; });
+    act(() => stream.emit({ type: "completed", message_id: "a1", content, execution_snapshot: { steps: [], observations: [] } }));
+    await act(async () => { stream.emit({ type: "done", terminal_reason: "completed" }); stream.resolve(); await task; });
     expect(result.current.state.messages[1].content).toBe(content);
   });
   it("clears approval only after resume is accepted and can show a subsequent interrupt", async () => {
@@ -636,10 +670,10 @@ describe("chat run lifecycle", () => {
       assistant_message_id: "a1",
       interrupts: [{ id: "first", actions: [{ name: "write_file", args: "{}", description: "写文件", allowed_decisions: ["approve", "reject"] }] }],
     };
-    vi.mocked(getConversationHistory).mockResolvedValue({ ...emptyHistory, pending_approval: approval, items: [{ id: "a1", role: "assistant", content: "", status: "interrupted", assistant_steps: [] }] });
+    vi.mocked(getConversationHistory).mockResolvedValue({ ...emptyHistory, pending_approval: approval, items: [{ id: "a1", role: "assistant", content: "", status: "interrupted", execution_snapshot: { steps: [], observations: [] } }] });
     const stream = deferred<void>(); let emit!: (event: StreamEvent) => void;
     vi.mocked(sendApprovalStream).mockImplementation((_id, _input, { onEvent }) => { emit = onEvent; return stream.promise; });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.approval?.interrupts[0]?.id).toBe("first"));
     let task!: Promise<void>; act(() => { task = result.current.submitApproval([{ type: "reject" }]); });
     expect(result.current.state.approval?.interrupts[0]?.id).toBe("first");
@@ -659,68 +693,58 @@ describe("chat run lifecycle", () => {
     });
   });
   it("drops a redelivered SSE frame using the server frame id", async () => {
-    const stream = deferred<void>();
-    let emit!: (event: StreamEvent, eventId?: number) => void;
-    vi.mocked(sendMessageStream).mockImplementation((_id, _input, { onEvent }) => {
-      emit = onEvent;
-      return stream.promise;
-    });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const stream = controlledStream();
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     let task!: Promise<void>;
     act(() => { task = result.current.sendMessage("test"); });
-    await waitFor(() => expect(emit).toBeDefined());
+    await waitFor(() => expect(stream.emit).toBeDefined());
     act(() => {
-      emit({ type: "message_started", conversation_id: "c1", request_id: "r", user_message_id: "u1", message_id: "a1" }, 1);
-      emit({ type: "assistant_step_started", message_id: "a1", step: { id: "run:step:0", ordinal: 0, content: "", status: "streaming", is_final: false, tool_calls: [] } }, 2);
-      emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "你好" }, 3);
+      stream.emit({ type: "message_started", conversation_id: "c1", request_id: "r", user_message_id: "u1", message_id: "a1" }, 1);
+      stream.emit({ type: "assistant_step_started", message_id: "a1", step: { id: "run:step:0", ordinal: 0, content: "", status: "streaming", is_final: false, tool_calls: [] } }, 2);
+      stream.emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "你好" }, 3);
       // 同一帧重复投递：序号没有增长，必须被丢弃。
-      emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "你好" }, 3);
+      stream.emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "你好" }, 3);
     });
-    await waitFor(() => expect(result.current.state.messages[1].assistantSteps?.[0].content).toBe("你好"));
-    expect(result.current.state.messages[1].assistantSteps).toHaveLength(1);
-    act(() => emit({ type: "completed", message_id: "a1", content: "你好", assistant_steps: [] }, 4));
-    act(() => emit({ type: "done", terminal_reason: "completed" }, 5));
+    await waitFor(() => expect(result.current.state.messages[1].steps?.[0].content).toBe("你好"));
+    expect(result.current.state.messages[1].steps).toHaveLength(1);
+    act(() => stream.emit({ type: "completed", message_id: "a1", content: "你好", execution_snapshot: { steps: [], observations: [] } }, 4));
+    act(() => stream.emit({ type: "done", terminal_reason: "completed" }, 5));
     stream.resolve();
     await act(async () => { await task; });
   });
 
   it("flushes batched text before the next non-text event", async () => {
-    const stream = deferred<void>();
-    let emit!: (event: StreamEvent) => void;
-    vi.mocked(sendMessageStream).mockImplementation((_id, _input, { onEvent }) => {
-      emit = onEvent;
-      return stream.promise;
-    });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const stream = controlledStream();
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     let task!: Promise<void>;
     act(() => { task = result.current.sendMessage("test"); });
-    await waitFor(() => expect(emit).toBeDefined());
+    await waitFor(() => expect(stream.emit).toBeDefined());
     act(() => {
-      emit({ type: "message_started", conversation_id: "c1", request_id: "r", user_message_id: "u1", message_id: "a1" });
-      emit({ type: "assistant_step_started", message_id: "a1", step: { id: "run:step:0", ordinal: 0, content: "", status: "streaming", is_final: false, tool_calls: [] } });
-      emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "你" });
-      emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "好" });
-      emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "分析", content_kind: "reasoning" });
-      emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "答复", content_kind: "text" });
-      emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "核对", content_kind: "reasoning" });
-      emit({ type: "run_phase", phase: "processing" });
+      stream.emit({ type: "message_started", conversation_id: "c1", request_id: "r", user_message_id: "u1", message_id: "a1" });
+      stream.emit({ type: "assistant_step_started", message_id: "a1", step: { id: "run:step:0", ordinal: 0, content: "", status: "streaming", is_final: false, tool_calls: [] } });
+      stream.emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "你" });
+      stream.emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "好" });
+      stream.emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "分析", content_kind: "reasoning" });
+      stream.emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "答复", content_kind: "text" });
+      stream.emit({ type: "assistant_text_delta", message_id: "a1", step_id: "run:step:0", delta: "核对", content_kind: "reasoning" });
+      stream.emit({ type: "run_phase", phase: "processing" });
     });
-    expect(result.current.state.messages[1].assistantSteps[0].content_blocks).toEqual([
+    expect(result.current.state.messages[1].steps[0].content_blocks).toEqual([
       { type: "text", text: "你好" }, { type: "reasoning", text: "分析" },
       { type: "text", text: "答复" }, { type: "reasoning", text: "核对" },
     ]);
     await act(async () => {
-      emit({ type: "completed", message_id: "a1", content: "你好", assistant_steps: [] });
-      emit({ type: "done", terminal_reason: "completed" });
+      stream.emit({ type: "completed", message_id: "a1", content: "你好", execution_snapshot: { steps: [], observations: [] } });
+      stream.emit({ type: "done", terminal_reason: "completed" });
       stream.resolve();
       await task;
     });
   });
 
   it("does not mark an old completed answer as failed when a new request fails before starting", () => {
-    const state = { ...INITIAL_CHAT_STATE, messages: [{ id: "old", role: "assistant" as const, content: "done", status: "completed" as const, markdown: true, events: [], assistantSteps: [], phases: [] }] };
+    const state = { ...INITIAL_CHAT_STATE, messages: [{ id: "old", role: "assistant" as const, content: "done", status: "completed" as const, markdown: true, observations: [], steps: [], phases: [] }] };
     expect(reducer(state, { type: "streamFailed", message: "draft", error: "offline" }).messages[0].status).toBe("completed");
   });
   it("tracks the conversation's own project for attachment hydration", () => {
@@ -731,8 +755,8 @@ describe("chat run lifecycle", () => {
     });
     expect(loaded.conversationProjectId).toBe("p1");
     // 乐观发送沿用发送时的作用域；切会话/重载时清零。
-    const optimisticUser = { id: "u", role: "user" as const, content: "hi", status: null, markdown: false, events: [], assistantSteps: [], phases: [] };
-    const optimisticAssistant = { id: "a", role: "assistant" as const, content: "", status: "streaming" as const, markdown: false, events: [], assistantSteps: [], phases: [] };
+    const optimisticUser = { id: "u", role: "user" as const, content: "hi", status: null, markdown: false, observations: [], steps: [], phases: [] };
+    const optimisticAssistant = { id: "a", role: "assistant" as const, content: "", status: "streaming" as const, markdown: false, observations: [], steps: [], phases: [] };
     const optimistic = reducer(loaded, { type: "optimistic", conversationId: "c1", projectId: "p1", user: optimisticUser, assistant: optimisticAssistant });
     expect(optimistic.conversationProjectId).toBe("p1");
     expect(reducer(optimistic, { type: "reset", conversationId: null }).conversationProjectId).toBeNull();
@@ -745,20 +769,20 @@ describe("chat run lifecycle", () => {
       emitFirst = onEvent;
       return first.promise;
     }).mockImplementationOnce(() => second.promise);
-    const { result, rerender } = renderHook(() => useChatStream({ scroll }));
+    const { result, rerender } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     let firstTask!: Promise<void>; act(() => { firstTask = result.current.sendMessage("one"); });
-    mocks.session = { ...mocks.session, conversationId: "c2", epoch: 2, selectedModelId: "custom:deepseek-pro" };
+    mocks.session = { ...mocks.session, conversationId: "c2", epoch: 2, selectedModelId: "deepseek-pro" };
     rerender(); await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     // busy 跟随当前视图：旧会话在后台跑不影响新会话的发送态。
     expect(mocks.session.busy).toBe(false);
     expect(result.current.runningConversationIds).toEqual(["c1"]);
     // 多会话并发：切走后新会话仍可发送，不被旧会话阻塞。
     let secondTask!: Promise<void>; act(() => { secondTask = result.current.sendMessage("two"); });
-    expect(vi.mocked(sendMessageStream).mock.calls[0]?.[1].modelId).toBe("custom:deepseek-flash");
-    expect(vi.mocked(sendMessageStream).mock.calls[1]?.[1].modelId).toBe("custom:deepseek-pro");
+    expect(vi.mocked(sendMessageStream).mock.calls[0]?.[1].modelId).toBe("deepseek-flash");
+    expect(vi.mocked(sendMessageStream).mock.calls[1]?.[1].modelId).toBe("deepseek-pro");
     // 旧会话的终态事件只写旧会话缓存，不影响当前视图与新会话的流。
-    act(() => emitFirst({ type: "completed", message_id: "old", content: "old answer", assistant_steps: [] }));
+    act(() => emitFirst({ type: "completed", message_id: "old", content: "old answer", execution_snapshot: { steps: [], observations: [] } }));
     expect(mocks.session.busy).toBe(true);
     expect(result.current.state.messages.map((item) => item.content)).toEqual(["two", ""]);
     expect([...mocks.session.runningConversationIds]).toEqual(["c2"]);
@@ -771,7 +795,7 @@ describe("chat run lifecycle", () => {
   it("forces history sync after returning to a conversation with a stale stream ref", async () => {
     const stream = deferred<void>();
     vi.mocked(sendMessageStream).mockImplementation(() => stream.promise);
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     let task!: Promise<void>;
     act(() => { task = result.current.sendMessage("test"); });
@@ -794,7 +818,7 @@ describe("chat run lifecycle", () => {
         signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
       });
     });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     let task!: Promise<void>;
     act(() => { task = result.current.sendMessage("test"); });
@@ -815,7 +839,7 @@ describe("chat run lifecycle", () => {
     expect(stopped).toBe(true);
     expect(streamSignal.aborted).toBe(true);
     // 显式取消立即本地收尾，不等后端对账。
-    expect(result.current.state.messages.at(-1)).toMatchObject({ status: "cancelled", assistantSteps: [{ content: "停止前收到的过程", tool_calls: [{ call_id: "w", status: "completed", result_preview: "written" }, { call_id: "e", status: "running" }] }] });
+    expect(result.current.state.messages.at(-1)).toMatchObject({ status: "cancelled", steps: [{ content: "停止前收到的过程", tool_calls: [{ call_id: "w", status: "completed", result_preview: "written" }, { call_id: "e", status: "running" }] }] });
     expect(result.current.isRunning).toBe(false);
     expect(mocks.session.busy).toBe(false);
     await act(async () => {
@@ -831,7 +855,7 @@ describe("chat run lifecycle", () => {
     vi.mocked(getConversationHistory).mockImplementation(async () => {
       historyCalls += 1;
       return historyCalls >= 3
-        ? { ...emptyHistory, items: [{ id: "a1", role: "assistant", content: "", status: "pending", assistant_steps: [] }] }
+        ? { ...emptyHistory, items: [{ id: "a1", role: "assistant", content: "", status: "pending", execution_snapshot: { steps: [], observations: [] } }] }
         : emptyHistory;
     });
     vi.mocked(sendMessageStream).mockImplementation((_id, _input, { onEvent, signal }) => {
@@ -839,7 +863,7 @@ describe("chat run lifecycle", () => {
       streamSignal = signal!;
       return stream.promise;
     });
-    const { result, rerender } = renderHook(() => useChatStream({ scroll }));
+    const { result, rerender } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     let task!: Promise<void>;
     act(() => { task = result.current.sendMessage("test"); });
@@ -866,7 +890,7 @@ describe("chat run lifecycle", () => {
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     act(() => emit({ type: "text", text: "继续输出" }));
     expect(result.current.state.messages.at(-1)?.content).toBe("继续输出");
-    act(() => emit({ type: "completed", message_id: "a1", content: "继续输出", assistant_steps: [] }));
+    act(() => emit({ type: "completed", message_id: "a1", content: "继续输出", execution_snapshot: { steps: [], observations: [] } }));
     act(() => emit({ type: "done", terminal_reason: "completed" }));
     stream.resolve();
     await act(async () => { await task; });
@@ -881,10 +905,10 @@ it("refreshes the current user's skills after the install tool returns", async (
       call_id: "install", name: "confirm_skill_install", batch_index: 0, status: "completed",
       result_preview: '{"status":"installed"}',
     } });
-    onEvent({ type: "completed", message_id: "a1", content: "安装成功", assistant_steps: [] });
+    onEvent({ type: "completed", message_id: "a1", content: "安装成功", execution_snapshot: { steps: [], observations: [] } });
     onEvent({ type: "done", terminal_reason: "completed" });
   });
-  const { result } = renderHook(() => useChatStream({ scroll }));
+  const { result } = mountChat();
   await act(async () => { await Promise.resolve(); });
   await act(() => result.current.sendMessage("安装 Skill"));
   expect(mocks.session.refreshSkills).toHaveBeenCalledTimes(1);
@@ -895,10 +919,10 @@ it("keeps the selected knowledge bases on the send context and streams them with
   vi.mocked(sendMessageStream).mockImplementation(async (_id, input, { onEvent }) => {
     received = input;
     onEvent({ type: "message_started", conversation_id: "c1", request_id: "r1", user_message_id: "u1", message_id: "a1" });
-    onEvent({ type: "completed", message_id: "a1", content: "有来源", assistant_steps: [] });
+    onEvent({ type: "completed", message_id: "a1", content: "有来源", execution_snapshot: { steps: [], observations: [] } });
     onEvent({ type: "done", terminal_reason: "completed" });
   });
-  const { result } = renderHook(() => useChatStream({ scroll }));
+  const { result } = mountChat();
   await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
   await act(async () => { await result.current.sendMessage("查询资料", null, undefined, [], ["kb-a", "kb-b"]); });
   expect(received?.knowledgeBaseIds).toEqual(["kb-a", "kb-b"]);
@@ -908,7 +932,7 @@ it("keeps the selected knowledge bases on the send context and streams them with
 describe("safe error recovery", () => {
   it("keeps an unacknowledged network request and only reads history on sync", async () => {
     vi.mocked(sendMessageStream).mockRejectedValue(new ApiError(0, "断线"));
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     await act(() => result.current.sendMessage("写文件"));
     expect(result.current.state.messages).toHaveLength(2);
@@ -925,14 +949,14 @@ describe("recovery synchronization regressions", () => {
   it("fetches first-message history after a lost acknowledgement and exits draft state", async () => {
     mocks.session.draftConversationId = "c1";
     vi.mocked(sendMessageStream).mockRejectedValue(new ApiError(0, "断线"));
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     await act(() => result.current.sendMessage("写文件"));
     expect(result.current.state.messages).toHaveLength(2);
     expect(getConversationHistory).not.toHaveBeenCalled();
     vi.mocked(getConversationHistory).mockResolvedValue({ ...emptyHistory, items: [
-      { id: "u1", role: "user", content: "写文件", status: "completed", assistant_steps: [] },
-      { id: "a1", role: "assistant", content: "已完成", status: "completed", assistant_steps: [] },
+      { id: "u1", role: "user", content: "写文件", status: "completed", execution_snapshot: { steps: [], observations: [] } },
+      { id: "a1", role: "assistant", content: "已完成", status: "completed", execution_snapshot: { steps: [], observations: [] } },
     ] });
     await act(async () => { result.current.reloadHistory(); });
     expect(getConversationHistory).toHaveBeenCalledTimes(1);
@@ -944,7 +968,7 @@ describe("recovery synchronization regressions", () => {
   it("keeps unconfirmed first-message content when history fails, then reconciles empty history", async () => {
     mocks.session.draftConversationId = "c1";
     vi.mocked(sendMessageStream).mockRejectedValue(new ApiError(0, "断线"));
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     await act(() => result.current.sendMessage("写文件"));
     const messages = result.current.state.messages;
@@ -960,34 +984,29 @@ describe("recovery synchronization regressions", () => {
   });
 
   it("merges manual sync with live messages and continues accepting deltas", async () => {
-    const stream = deferred<void>();
-    let emit!: (event: StreamEvent) => void;
-    vi.mocked(sendMessageStream).mockImplementation((_id, _input, { onEvent }) => {
-      emit = onEvent;
-      return stream.promise;
-    });
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const stream = controlledStream();
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
     let task!: Promise<void>;
     act(() => { task = result.current.sendMessage("继续任务"); });
     act(() => {
-      emit({ type: "message_started", conversation_id: "c1", request_id: "r", user_message_id: "u1", message_id: "a1" });
-      emit({ type: "assistant_step_started", message_id: "a1", step: { id: "s1", ordinal: 0, content: "已收到的过程", tool_calls: [], status: "streaming", is_final: false } });
+      stream.emit({ type: "message_started", conversation_id: "c1", request_id: "r", user_message_id: "u1", message_id: "a1" });
+      stream.emit({ type: "assistant_step_started", message_id: "a1", step: { id: "s1", ordinal: 0, content: "已收到的过程", tool_calls: [], status: "streaming", is_final: false } });
     });
     vi.mocked(getConversationHistory).mockClear();
-    vi.mocked(getConversationHistory).mockResolvedValue({ ...emptyHistory, items: [{ id: "a1", role: "assistant", content: "", status: "pending", assistant_steps: [] }] });
+    vi.mocked(getConversationHistory).mockResolvedValue({ ...emptyHistory, items: [{ id: "a1", role: "assistant", content: "", status: "pending", execution_snapshot: { steps: [], observations: [] } }] });
     await act(async () => { result.current.reloadHistory(); });
     await waitFor(() => expect(getConversationHistory).toHaveBeenCalledTimes(1));
     expect(getConversationHistory).toHaveBeenCalledTimes(1);
-    expect(result.current.state.messages.at(-1)?.assistantSteps).toHaveLength(1);
+    expect(result.current.state.messages.at(-1)?.steps).toHaveLength(1);
     act(() => {
-      emit({ type: "assistant_text_delta", message_id: "a1", step_id: "s1", delta: "，继续接收" });
-      emit({ type: "run_phase", phase: "thinking" });
+      stream.emit({ type: "assistant_text_delta", message_id: "a1", step_id: "s1", delta: "，继续接收" });
+      stream.emit({ type: "run_phase", phase: "thinking" });
     });
-    expect(result.current.state.messages.at(-1)?.assistantSteps[0].content).toBe("已收到的过程，继续接收");
+    expect(result.current.state.messages.at(-1)?.steps[0].content).toBe("已收到的过程，继续接收");
     await act(async () => {
-      emit({ type: "completed", message_id: "a1", content: "完成", assistant_steps: [] });
-      emit({ type: "done", terminal_reason: "completed" });
+      stream.emit({ type: "completed", message_id: "a1", content: "完成", execution_snapshot: { steps: [], observations: [] } });
+      stream.emit({ type: "done", terminal_reason: "completed" });
       stream.resolve();
       await task;
     });
@@ -1005,8 +1024,8 @@ describe("recovery synchronization regressions", () => {
     vi.mocked(getConversationHistory).mockResolvedValue({
       ...emptyHistory,
       items: [
-        { id: "u0", role: "user", content: "hi", status: "completed", assistant_steps: [] },
-        { id: "a0", role: "assistant", content: "done", status: "completed", assistant_steps: [], ui_specs: [uiCard] },
+        { id: "u0", role: "user", content: "hi", status: "completed", execution_snapshot: { steps: [], observations: [] } },
+        { id: "a0", role: "assistant", content: "done", status: "completed", execution_snapshot: { steps: [], observations: [] }, ui_specs: [uiCard] },
       ],
     });
     let rejectUi!: (reason?: unknown) => void;
@@ -1016,12 +1035,12 @@ describe("recovery synchronization regressions", () => {
       .mockImplementationOnce(() => uiPromiseRaw)
       .mockImplementationOnce(async (_id, _input, { onEvent }) => {
         onEvent({ type: "message_started", conversation_id: "c1", request_id: "r2", user_message_id: "u2", message_id: "a2" });
-        onEvent({ type: "completed", message_id: "a2", content: "正常回答", assistant_steps: [] });
+        onEvent({ type: "completed", message_id: "a2", content: "正常回答", execution_snapshot: { steps: [], observations: [] } });
         onEvent({ type: "done", terminal_reason: "completed" });
         queuedStream.resolve();
       });
 
-    const { result } = renderHook(() => useChatStream({ scroll }));
+    const { result } = mountChat();
     await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
 
     let uiPromise!: Promise<boolean>;
@@ -1047,3 +1066,81 @@ describe("recovery synchronization regressions", () => {
     expect(sendMessageStream).toHaveBeenCalledTimes(2);
   });
 });
+
+
+const source = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "../tests/fixtures/phase4-execution.json"), "utf8")) as {
+  live: StreamEvent[];
+  history: Message;
+  disconnect_after: number;
+  terminals: Record<string, StreamEvent>;
+  resume: StreamEvent;
+};
+
+const expected = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), "../tests/fixtures/phase5-execution.json"), "utf8"));
+const shared = { ...source, history: expected.history, live: source.live.map(event => event.type === "completed"
+  ? { ...expected.history, message_id: "a1", type: "completed" } : event) };
+
+it("matches shared live and saved projection, including unread and disconnect reload", async () => {
+  vi.mocked(sendMessageStream).mockImplementationOnce(async (_id, _input, { onEvent }) => {
+    shared.live.forEach(event => onEvent(event));
+  });
+  const { result } = mountChat();
+  await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
+  await act(async () => { await result.current.sendMessage("整理材料", null); });
+  const saved = historyMessage(shared.history, false);
+  const live = result.current.state.messages.find(item => item.id === saved.id);
+  expect(live).toMatchObject({ content: saved.content, steps: saved.steps, uiSpecs: saved.uiSpecs,
+    artifacts: saved.artifacts, status: saved.status, observations: saved.observations });
+  const previous = { ...saved, status: "pending" as const, steps: [], content: "", observations: [] };
+  const unread = renderHook(({ messages, loading }) => useUnreadChat(messages, "u:c1", true, loading),
+    { initialProps: { messages: [previous] as typeof saved[], loading: false } });
+  unread.rerender({ messages: [saved], loading: false });
+  expect(unread.result.current.hasUnread).toBe(true);
+  unread.rerender({ messages: [], loading: true });
+  unread.rerender({ messages: [saved], loading: false });
+  expect(unread.result.current.hasUnread).toBe(false);
+});
+
+it.each(Object.entries(shared.terminals))("handles shared %s frames", async (status, terminal) => {
+  vi.mocked(sendMessageStream).mockImplementationOnce(async (_id, _input, { onEvent }) => {
+    shared.live.slice(0, shared.disconnect_after).forEach(event => onEvent(event));
+    onEvent(terminal);
+  });
+  const { result } = mountChat();
+  await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
+  await act(async () => { await result.current.sendMessage("整理材料", null); });
+  expect(result.current.state.messages.find(item => item.id === shared.history.id)?.status).toBe(status);
+  if (status === "interrupted") {
+    vi.mocked(sendApprovalStream).mockImplementationOnce(async (_id, _input, { onEvent }) => {
+      onEvent(shared.resume);
+      shared.live.slice(-2).forEach(event => onEvent(event));
+    });
+    await act(() => result.current.submitApproval([{ type: "approve" }]));
+    expect(result.current.state.messages.find(item => item.id === shared.history.id)?.content).toBe(shared.history.content);
+    expect(result.current.state.messages.find(item => item.id === shared.history.id)).toMatchObject(sharedProjection());
+  }
+});
+
+it("catches up a truncated execution after the first history read still sees pending", async () => {
+  const { result } = mountChat();
+  await waitFor(() => expect(result.current.state.historyLoading).toBe(false));
+  const reads = vi.mocked(getConversationHistory);
+  const initial = reads.mock.calls.length;
+  reads.mockResolvedValueOnce({ ...emptyHistory, items: [{ ...shared.history, status: "pending", execution_snapshot: {} }] })
+    .mockResolvedValueOnce({ ...emptyHistory, items: [shared.history] });
+  vi.mocked(sendMessageStream).mockImplementationOnce(async (_id, _input, { onEvent }) => {
+    shared.live.slice(0, shared.disconnect_after).forEach(event => onEvent(event));
+    throw new ApiError(0, "连接意外结束", "execution_gap");
+  });
+  await act(async () => { await result.current.sendMessage("整理材料", null); });
+  await waitFor(() => expect(result.current.state.messages.find(item => item.id === "a1"))
+    .toMatchObject({ ...sharedProjection(), status: "completed" }));
+  expect(reads).toHaveBeenCalledTimes(initial + 2);
+  expect(sendMessageStream).toHaveBeenCalledOnce();
+});
+
+function sharedProjection() {
+  const { id, content, artifacts, ui_specs, execution_snapshot } = shared.history;
+  const { steps, observations, through, timings, run_id } = execution_snapshot;
+  return { id, content, artifacts, uiSpecs: ui_specs, steps, observations, through, timings, run_id };
+}

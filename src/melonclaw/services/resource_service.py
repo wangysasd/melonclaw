@@ -28,22 +28,21 @@ from melonclaw.core.knowledge_embedding import EMBEDDING_PROVIDER_KEY
 from melonclaw.core.model_catalog import (
     DEFAULT_CONTEXT_WINDOW,
     MAX_CONTEXT_WINDOW,
+    MODEL_KEY_RE,
     ModelConfigError,
-    validate_model_provider,
     validate_provider_protocol,
 )
+from melonclaw.repository.accounts import check_current_account
 from melonclaw.services.provider_config import validate_provider_advanced
 from melonclaw.services.skill_content import check_requirements, preview_content
 from melonclaw.services.skill_import import MAX_ARCHIVE_ENTRIES, MAX_ARCHIVE_TOTAL_BYTES
 from melonclaw.services.skill_index import reindex_skills_from_disk
 from melonclaw.services.skill_operations import SkillOperations
-from melonclaw.services.skill_remote import PublicDownloadTransport, validate_download_url
 from melonclaw.services.skill_state import evaluate_skills
 from melonclaw.services.skills import SAFE_DIRECTORY_RE
 
 ADMIN_ROLES = frozenset({"admin", "owner"})
 
-MODEL_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 
 
@@ -165,14 +164,9 @@ def validate_model_payload(payload: ModelConfigPayload) -> None:
         raise ModelConfigError("模型显示名称不能为空。")
     if payload.purpose == "embedding":
         raise ModelConfigError("内部服务不提供用户配置。")
-    if payload.purpose not in {"chat", "document_parser"}:
-        raise ModelConfigError("模型用途无效。")
-    if payload.supports_image_input is not None and payload.purpose != "chat":
-        raise ModelConfigError("仅聊天模型可配置图片输入能力。")
-    if payload.purpose == "chat":
-        validate_context_window(payload.context_window)
-    elif payload.scope != "global" or payload.context_window is not None:
-        raise ModelConfigError("知识库模型仅支持全局配置，且不设置聊天上下文窗口。")
+    if payload.purpose != "chat":
+        raise ModelConfigError("仅支持聊天模型。")
+    validate_context_window(payload.context_window)
     if not payload.model_name.strip():
         raise ModelConfigError("模型名称不能为空。")
 
@@ -197,7 +191,7 @@ def model_public_dict(row: dict[str, Any], provider_row: dict[str, Any]) -> dict
         "is_default": bool(row["is_default"]),
         "input_modalities": [str(item) for item in row["input_modalities"]],
         "context_window": row["context_window"],
-        "purpose": row["purpose"],
+        "purpose": "chat",
         "id": str(row["id"]),
         "created_by": row["created_by"],
     }
@@ -425,33 +419,11 @@ class ResourceService:
 
     async def list_providers(self, user_id: str) -> dict[str, Any]:
         await self._role(user_id)
-        rows = await self.storage.list_provider_rows(include_disabled=True)
-        my_keys = await self.storage.list_user_provider_keys(user_id)
-        items = []
-        for row in rows:
-            if row["provider_key"] == EMBEDDING_PROVIDER_KEY:
-                continue
-            models = await self.storage.list_models_of_provider(
-                str(row["provider_key"])
-            )
-            # 计数只含请求者可见模型（全局 + 自己的），与前端卡片口径一致。
-            enabled_count = sum(
-                1
-                for item in models
-                if item.get("enabled")
-                and item["purpose"] != "embedding"
-                and (
-                    item.get("scope") == "global"
-                    or item.get("created_by") == user_id
-                )
-            )
-            items.append(
-                provider_public_dict(
-                    row,
-                    enabled_models_count=enabled_count,
-                    has_my_key=str(row["provider_key"]) in my_keys,
-                )
-            )
+        items = [
+            provider_public_dict(row, enabled_models_count=row["enabled_count"], has_my_key=row["has_my_key"])
+            for row in await self.storage.provider_summaries(user_id)
+            if row["provider_key"] != EMBEDDING_PROVIDER_KEY
+        ]
         # 已启用优先，其次凭证缺失沉底。
         items.sort(
             key=lambda item: (
@@ -620,7 +592,7 @@ class ResourceService:
         不受供应商全局启停影响。写操作仍在模型管理接口。
         """
 
-        if purpose == "embedding":
+        if purpose != "chat":
             raise ResourcePermissionError("内部服务不提供用户配置。")
         if provider_key == EMBEDDING_PROVIDER_KEY:
             raise ResourcePermissionError("内部服务不提供用户配置。")
@@ -632,15 +604,7 @@ class ResourceService:
         if not provider["models_endpoint"] and provider_type != "anthropic":
             raise ModelConfigError("该供应商未配置模型列表端点。")
         endpoint = self._models_endpoint(provider_type, provider["base_url"], provider["models_endpoint"])
-        if purpose != "chat":
-            self._require_admin(role)
-            if purpose not in {"document_parser"}:
-                raise ModelConfigError("模型用途无效。")
-            validate_model_provider(purpose, provider_type)
-            api_key = provider["api_key"]
-            if not provider["enabled"] or not api_key:
-                raise ModelConfigError("请先启用供应商并配置数据库共享 Key。")
-        elif role in {"admin", "owner"}:
+        if role in {"admin", "owner"}:
             api_key = await self.storage.effective_provider_api_key(provider, user_id)
         else:
             personal = await self.storage.get_user_provider_key(provider_key, user_id)
@@ -648,7 +612,8 @@ class ResourceService:
                 raise ModelConfigError("请先配置个人 API Key，再获取远程模型。")
             api_key = personal["api_key"]
         headers = self._model_list_headers(provider_type, provider["request_headers"], api_key)
-        return await self._request_remote_models(endpoint, headers, knowledge=True) if purpose != "chat" else await self._request_remote_models(endpoint, headers)
+        await check_current_account(self.storage)
+        return await self._request_remote_models(endpoint, headers)
 
     async def test_provider_connection(
         self,
@@ -698,20 +663,14 @@ class ResourceService:
         if not effective_api_key:
             effective_api_key = provider_env_key(api_key_env) or ""
         headers = self._model_list_headers(provider_type, headers, effective_api_key)
+        await check_current_account(self.storage)
         result = await self._request_remote_models(endpoint, headers)
         return {"model_count": len(result["items"])}
 
     async def _request_remote_models(
-        self, endpoint: str, headers: dict[str, str], *, knowledge: bool = False
+        self, endpoint: str, headers: dict[str, str]
     ) -> dict[str, Any]:
         options = {"timeout": 30.0}
-        if knowledge:
-            try:
-                validate_download_url(endpoint)
-            except ValueError:
-                raise ModelConfigError("知识库模型列表需要无凭据的公网 HTTPS 443 端点。") from None
-            options.update(trust_env=False, follow_redirects=False,
-                transport=PublicDownloadTransport(limits=httpx.Limits(max_keepalive_connections=0)))
         try:
             async with httpx.AsyncClient(**options) as client:
                 response = await client.get(endpoint, headers=headers)
@@ -750,17 +709,10 @@ class ResourceService:
 
     async def list_models(self, user_id: str, purpose: str = "chat") -> dict[str, Any]:
         await self._role(user_id)
-        if purpose == "embedding":
+        if purpose != "chat":
             raise ResourcePermissionError("内部服务不提供用户配置。")
-        rows = await self.storage.list_visible_model_rows(
-            user_id, include_disabled=True, purpose=purpose
-        )
-        items = []
-        for row in rows:
-            provider_row = await self.storage.get_provider_row(row["provider_key"])
-            if provider_row is None:
-                continue
-            items.append(model_public_dict(row, provider_row))
+        pairs = await self.storage.visible_model_pairs(user_id, include_disabled=True)
+        items = [model_public_dict(row, provider) for row, provider in pairs]
         return {"items": items}
 
     async def create_model(self, user_id: str, payload: ModelConfigPayload) -> None:
@@ -790,7 +742,7 @@ class ResourceService:
         if await self.storage.get_model_row(model_key) is not None:
             raise ModelConfigError(f"模型 {model_key!r} 已存在。")
         input_modalities = ["text"]
-        if payload.purpose == "document_parser" or payload.supports_image_input:
+        if payload.supports_image_input:
             input_modalities.append("image")
         await self.storage.create_model_row(
             model_key=model_key,
@@ -800,7 +752,6 @@ class ResourceService:
             display_name=payload.display_name,
             model_name=payload.model_name,
             context_window=payload.context_window,
-            purpose=payload.purpose,
             input_modalities=input_modalities,
             created_by=user_id,
             enabled=payload.enabled,
@@ -812,7 +763,7 @@ class ResourceService:
         row = await self.storage.get_model_row(model_key)
         if row is None:
             raise ResourceNotFoundError(f"模型 {model_key!r} 不存在。")
-        if row["purpose"] == "embedding" or row["provider_key"] == EMBEDDING_PROVIDER_KEY:
+        if row["provider_key"] == EMBEDDING_PROVIDER_KEY:
             raise ResourcePermissionError("内部服务不提供用户配置。")
         if row["scope"] == "global":
             self._require_admin(role)
@@ -839,8 +790,6 @@ class ResourceService:
 
         role = await self._role(user_id)
         row = await self._require_model_row(user_id, model_key, role)
-        if row["purpose"] not in {"chat"} and context_window is not None:
-            raise ModelConfigError("知识库模型不设置聊天上下文窗口。")
         if context_window is not None:
             validate_context_window(context_window)
         if is_default is not None:
@@ -860,8 +809,6 @@ class ResourceService:
         if context_window is not None:
             fields["context_window"] = context_window
         if supports_image_input is not None:
-            if row["purpose"] != "chat":
-                raise ModelConfigError("仅聊天模型可配置图片输入能力。")
             modalities = [item for item in row["input_modalities"] if item != "image"]
             if supports_image_input:
                 modalities.append("image")

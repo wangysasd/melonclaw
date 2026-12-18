@@ -1,0 +1,170 @@
+{
+  "history": {
+    "id": "a1",
+    "status": "completed",
+    "role": "assistant",
+    "content": "已完成",
+    "ui_specs": [
+      {
+        "version": 1,
+        "mode": "display",
+        "ui_id": "card",
+        "title": "概览",
+        "spec": {
+          "root": "body",
+          "elements": {
+            "body": {
+              "type": "Text",
+              "props": {
+                "text": "已整理"
+              },
+              "children": []
+            }
+          }
+        }
+      }
+    ],
+    "artifacts": [
+      {
+        "path": "/result.md"
+      }
+    ],
+    "execution_duration_ms": 120,
+    "execution_snapshot": {
+      "run_id": "run",
+      "through": 14,
+      "steps": [
+        {
+          "id": "run:step:0",
+          "ordinal": 0,
+          "content": "",
+          "status": "completed",
+          "is_final": false,
+          "tool_calls": [
+            {
+              "call_id": "lookup",
+              "name": "search_knowledge",
+              "batch_index": 0,
+              "status": "completed",
+              "started_at": 100,
+              "result_preview": "已整理",
+              "knowledge_sources": [
+                {
+                  "title": "公开材料",
+                  "source_url": "/api/knowledge-bases/00000000-0000-4000-8000-000000000001/documents/00000000-0000-4000-8000-000000000002/text?revision_id=00000000-0000-4000-8000-000000000003&offset=0&limit=30"
+                }
+              ],
+              "completed_at": 120,
+              "duration_ms": 20
+            },
+            {
+              "call_id": "render",
+              "name": "render_ui",
+              "batch_index": 1,
+              "status": "completed",
+              "started_at": 100,
+              "result_preview": "已整理",
+              "ui_title": "概览",
+              "ui_id": "card",
+              "completed_at": 120,
+              "duration_ms": 20
+            }
+          ]
+        },
+        {
+          "id": "run:step:1",
+          "ordinal": 1,
+          "content": "已完成",
+          "status": "completed",
+          "is_final": true,
+          "tool_calls": []
+        }
+      ],
+      "observations": [
+        {
+          "type": "subagent_started",
+          "subagent_id": "child",
+          "parent_call_id": "lookup"
+        },
+        {
+          "type": "subagent_text",
+          "subagent_id": "child",
+          "text": "已查阅"
+        },
+        {
+          "type": "subagent_completed",
+          "subagent_id": "child"
+        },
+        {
+          "type": "model_usage",
+          "kind": "main",
+          "call_id": "usage",
+          "model_id": "offline",
+          "status": "completed",
+          "estimated_input_tokens": 10,
+          "input_tokens": 11,
+          "output_tokens": 3,
+          "cache_read_tokens": 0
+        }
+      ],
+      "timings": {
+        "preparation_ms": 0,
+        "activities": []
+      }
+    }
+  },
+  "event_ids": [
+    "491cead4-3ea8-50c5-9d5a-4dc859cf1f8e",
+    "685481ea-6442-561f-bf69-95cf3de09ec1",
+    "72945a9f-5655-526b-b863-e5b25384cf87",
+    "c0803bce-5c6d-5f72-bfb7-74dea57b7481",
+    "a3891ebf-33a8-589a-95cd-0404b9dd6a13",
+    "a8dae008-4a02-5992-bb44-00431521b365",
+    "39a4e123-519c-5822-bfaf-b0e27f1a6ab5",
+    "a7f9f584-a791-5d1e-858f-f42cbcf4d85b",
+    "ed069c74-64b2-5f8e-9a67-ed7b2e4cd9be",
+    "ffba9cbc-8086-582b-9389-d114503996be",
+    "204dd576-2f60-5fcf-88ba-01e237eb7e18",
+    "dd96034f-5615-5e20-aa28-6c20fa72a0a3",
+    "18756d05-7db4-585c-a8f8-1236fa11eced",
+    "e33122bb-4cf7-577c-b1da-1a07bf9aa514",
+    "426582d7-dc11-559c-ab1e-f0b6221a2d2c"
+  ],
+  "parents": [
+    [
+      "run:step:0",
+      "lookup",
+      "child"
+    ],
+    [
+      "run:step:0",
+      "render",
+      null
+    ]
+  ],
+  "question": {
+    "type": "user_input_required",
+    "request": {
+      "assistant_message_id": "a1",
+      "interaction_id": "q",
+      "interrupt_id": "iq",
+      "expires_at": "2099-01-01T00:00:00Z",
+      "questions": [
+        {
+          "id": "question",
+          "question": "继续？",
+          "options": [
+            {
+              "id": "ok",
+              "label": "继续"
+            },
+            {
+              "id": "stop",
+              "label": "停止"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

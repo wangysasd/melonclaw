@@ -8,17 +8,20 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, func, insert, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert_pending
 
 from melonclaw.database.errors import DatabaseSchemaError
 from melonclaw.database.schema import (
     chat_attachments,
     chat_conversations,
     chat_messages,
+    conversation_pending_interactions,
     projects,
     task_runs,
     tasks,
     user_interactions,
 )
+from melonclaw.repository.accounts import business_write
 from melonclaw.repository.artifacts import artifact_rows, upsert_artifacts
 from melonclaw.repository.errors import (
     AssistantStateConflictError,
@@ -36,6 +39,8 @@ from melonclaw.repository.mappers import (
     encode_conversation_cursor,
 )
 from melonclaw.repository.models import RequestRecord
+from melonclaw.repository.pending import clear_projection, interaction_write
+from melonclaw.repository.projects import lock_active_project
 from melonclaw.repository.tasks import scope as task_scope
 from melonclaw.repository.tasks import task_lock
 
@@ -89,7 +94,9 @@ class ConversationRepositoryMixin:
             "is_pinned": False,
             "status": "active",
         }
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
+            if project_id is not None:
+                await lock_active_project(connection, project_id, user_id)
             await connection.execute(insert(chat_conversations).values(**values))
         conversation = await self.get_conversation(conversation_id, user_id)
         if conversation is None:
@@ -110,11 +117,14 @@ class ConversationRepositoryMixin:
         self,
         conversation_id: UUID,
         user_id: str,
-        message_id: UUID,
+        message_id: UUID, *, connection=None,
     ) -> dict[str, Any] | None:
         """读取当前用户可见会话中的一条消息。不可见会话与缺少消息分开。"""
 
-        if await self.get_conversation(conversation_id, user_id) is None:
+        if connection is None:
+            async with self.engine.connect() as conn:
+                return await self.get_visible_message(conversation_id, user_id, message_id, connection=conn)
+        if not (await connection.execute(visible_conversation_query(conversation_id, user_id))).first():
             raise ConversationNotFoundError
         query = select(chat_messages).where(
             and_(
@@ -122,8 +132,7 @@ class ConversationRepositoryMixin:
                 chat_messages.c.conversation_id == conversation_id,
             )
         )
-        async with self.engine.connect() as connection:
-            row = (await connection.execute(query)).mappings().first()
+        row = (await connection.execute(query)).mappings().first()
         return _message_dict(row) if row else None
 
     async def list_conversations(
@@ -219,7 +228,7 @@ class ConversationRepositoryMixin:
             values["is_pinned"] = is_pinned
         if delete:
             values["status"] = "deleted"
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             if delete:
                 await task_lock(connection)
                 task = (await connection.execute(select(tasks).where(
@@ -268,7 +277,7 @@ class ConversationRepositoryMixin:
     ) -> dict[str, Any]:
         """在一个事务中切换会话和附件归属，拒绝复制期间发生的变化。"""
 
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             if await connection.scalar(select(tasks.c.id).where(tasks.c.conversation_id == conversation_id)):
                 raise ConversationMoveError("任务会话保持独立，不能移入项目。", "task_conversation_move")
             conversation = (
@@ -515,7 +524,7 @@ class ConversationRepositoryMixin:
         会误杀另一个 worker 正在执行的轮次。
         """
 
-        async with self.engine.begin() as connection:
+        async with business_write(self) as connection:
             result = await connection.execute(
                 update(chat_messages)
                 .where(
@@ -526,8 +535,14 @@ class ConversationRepositoryMixin:
                     )
                 )
                 .values(status="failed", error_code="stale_pending", updated_at=_now())
+                .returning(chat_messages.c.conversation_id, chat_messages.c.id, chat_messages.c.request_id)
             )
-        return int(result.rowcount or 0)
+            rows = [dict(conversation_id=cid, assistant_message_id=aid, request_id=rid, phase="reconcile")
+                    for cid, aid, rid in result]
+            if rows:
+                await connection.execute(pg_insert_pending(conversation_pending_interactions)
+                    .on_conflict_do_nothing(), rows)
+        return len(rows)
 
     async def get_incomplete_assistant(
         self,
@@ -592,11 +607,12 @@ class ConversationRepositoryMixin:
         *,
         content: str | None = None,
         status: str,
-        assistant_steps: list[dict[str, Any]] | None = None,
+        execution_snapshot: dict[str, Any] | None = None,
         ui_specs: list[dict[str, Any]] | None = None,
         execution_duration_ms: int | None = None,
         display_metadata: dict[str, Any] | None = None,
         artifact_refs: list[dict[str, str]] | None = None,
+        reconcile: bool = False,
         error_code: str | None = None,
         expected_status: str | Collection[str] | None = None,
     ) -> dict[str, Any]:
@@ -609,8 +625,8 @@ class ConversationRepositoryMixin:
         values: dict[str, Any] = {"status": status, "updated_at": _now()}
         if content is not None:
             values["content"] = content
-        if assistant_steps is not None:
-            values["assistant_steps"] = assistant_steps
+        if execution_snapshot is not None:
+            values["execution_snapshot"] = execution_snapshot
         if ui_specs is not None:
             values["ui_specs"] = ui_specs
         if execution_duration_ms is not None:
@@ -618,7 +634,7 @@ class ConversationRepositoryMixin:
         if display_metadata is not None:
             values["display_metadata"] = display_metadata
         values["error_code"] = error_code
-        async with self.engine.begin() as connection:
+        async with interaction_write(self) as connection:
             conditions = [
                 chat_messages.c.id == assistant_message_id,
                 chat_messages.c.conversation_id == conversation_id,
@@ -658,6 +674,13 @@ class ConversationRepositoryMixin:
                         "助手消息状态已变化，旧执行不能覆盖当前状态。"
                     )
                 raise ConversationNotFoundError
+            if status != "interrupted":
+                await clear_projection(connection, assistant_message_id)
+                if reconcile:
+                    await connection.execute(pg_insert_pending(conversation_pending_interactions).values(
+                        conversation_id=conversation_id, assistant_message_id=assistant_message_id,
+                        request_id=row["request_id"], phase="reconcile",
+                    ).on_conflict_do_nothing())
             if status == "completed":
                 await upsert_artifacts(connection, artifact_rows(row, artifact_refs))
             await connection.execute(

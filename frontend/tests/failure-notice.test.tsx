@@ -38,7 +38,7 @@ function genuiStep(
 
 function messageWithSteps(
   status: ChatMessage["status"],
-  assistantSteps: AssistantStep[],
+  steps: AssistantStep[],
   errorCode?: string,
   uiSpecs?: GenUISpec[],
 ): ChatMessage {
@@ -50,8 +50,8 @@ function messageWithSteps(
     content: "",
     markdown: false,
     phases: [],
-    events: [],
-    assistantSteps,
+    observations: [],
+    steps,
     uiSpecs,
   };
 }
@@ -65,8 +65,8 @@ function failedMessage(errorCode: string): ChatMessage {
     content: "",
     markdown: false,
     phases: [],
-    events: [],
-    assistantSteps: [],
+    observations: [],
+    steps: [],
   };
 }
 

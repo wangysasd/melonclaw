@@ -13,8 +13,8 @@ from sqlalchemy import insert, text, update
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from melonclaw.api.app import create_app
+from melonclaw.core.database_url import normalize_async_database_url
 from melonclaw.core.passwords import hash_password
-from melonclaw.database.connection import normalize_async_database_url
 from melonclaw.database.schema import metadata, tenants, users
 from melonclaw.repository import BusinessRepository
 from melonclaw.repository.mappers import _now

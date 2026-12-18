@@ -14,7 +14,7 @@ from langchain_core.exceptions import ContextOverflowError, ModelRefusalError
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.errors import GraphDrained
 
-from melonclaw.core.agent import AgentContext
+from melonclaw.core.agent_context import AgentContext
 from melonclaw.core.agent_errors import execution_error_message
 from melonclaw.core.chat_model import ModelInvocationError
 from melonclaw.core.config import Settings

@@ -44,7 +44,8 @@ async def produce(mode, output_path):
     from langchain_core.messages import AIMessage, HumanMessage
     from langgraph.checkpoint.memory import InMemorySaver
 
-    from melonclaw.core.agent import AgentContext, build_research_agent
+    from melonclaw.agent.chat import build_research_agent
+    from melonclaw.core.agent_context import AgentContext
     from melonclaw.core.config import load_settings
     from melonclaw.core.tracing import Tracing, trace_config
     from melonclaw.database import Database
@@ -78,10 +79,11 @@ async def produce(mode, output_path):
                 resolver = Resolver()
                 resolver.settings, resolver.storage = settings, BusinessRepository(db)
                 model = await resolver.resolve_model("admin", None)
-                agent = await build_research_agent(
+                built = await build_research_agent(
                     settings, workspace_dir=output_path.parent / "workspace", model=model,
                     checkpointer=InMemorySaver(),
                 )
+                agent = built.graph
                 result = await asyncio.wait_for(agent.ainvoke(
                     {"messages": [HumanMessage(content="监控验收：不要调用工具，不要读取文件，只回复：验证成功。") ]},
                     trace_config({"configurable": {"thread_id": run_id}}),

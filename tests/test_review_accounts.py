@@ -15,8 +15,8 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
 from melonclaw.api.app import create_app
+from melonclaw.core.database_url import normalize_async_database_url
 from melonclaw.core.passwords import hash_password, verify_password
-from melonclaw.database.connection import normalize_async_database_url
 from melonclaw.database.update_runner import apply_schema_updates
 from melonclaw.database.updates import SchemaUpdate
 from melonclaw.repository import BusinessRepository
@@ -41,10 +41,10 @@ class _MemoryAccounts:
     async def get_user_context(self, user_id):
         return self.users.get(user_id)
 
-    async def active_user(self, user_id):
+    async def active_user(self, user_id, *, connection=None):
         return self.users.get(user_id)
 
-    async def account_password(self, user_id):
+    async def account_password(self, user_id, *, connection=None):
         return self.encoded if user_id in self.users else None
 
 
@@ -276,6 +276,7 @@ def test_login_origin_boundary_and_cors_preflight(monkeypatch, origin, site, sta
             })
             assert preflight.status_code == 200
             assert preflight.headers["access-control-allow-origin"] == "http://api.test:8001"
+            assert preflight.headers["access-control-allow-credentials"] == "true"
             allowed = preflight.headers["access-control-allow-headers"].lower()
             assert "authorization" in allowed
             assert "content-type" in allowed

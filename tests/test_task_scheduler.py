@@ -17,7 +17,7 @@ from sqlalchemy import text, update
 from test_task_agent import Model, settings_for
 from test_task_postgres import claim, database_fixture, definition, enqueue, install_model
 
-from melonclaw.core import task_agent
+from melonclaw.agent import task as task_agent
 from melonclaw.database.schema import tasks
 from melonclaw.repository.task_queue import TaskExecutorUnavailable
 from melonclaw.services.task_scheduler import TaskScheduler

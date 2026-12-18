@@ -31,7 +31,7 @@ from melonclaw.services.tracing import trace_chat_execution
 def execution(**overrides):
     values = dict(replay_message=None, user_id="u", tenant_id="t", conversation_id=uuid4(),
                   run_id=str(uuid4()), content="question", resuming=False, project_id=None,
-                  model=SimpleNamespace(profile_id="custom:test"), request_id="r", assistant_message_id=uuid4())
+                  model=SimpleNamespace(profile_id="test"), request_id="r", assistant_message_id=uuid4())
     return SimpleNamespace(**(values | overrides))
 
 
@@ -186,7 +186,7 @@ pg = pytest.mark.skipif(not os.getenv("MELONCLAW_TEST_DATABASE_URL"), reason="éœ
 def test_scheduler_trace_terminal_matches_committed_task(telemetry, monkeypatch, tmp_path, scenario):
     tracing, _ = telemetry
     install_model(monkeypatch)
-    monkeypatch.setattr("melonclaw.core.task_agent.build_chat_model", lambda *a, **k: Model(responses=[AIMessage(content="task answer")]))
+    monkeypatch.setattr("melonclaw.agent.task.build_chat_model", lambda *a, **k: Model(responses=[AIMessage(content="task answer")]))
     original_build = __import__("melonclaw.services.task_scheduler", fromlist=["build_research_agent"]).build_research_agent
     entered = asyncio.Event()
 
@@ -203,7 +203,7 @@ def test_scheduler_trace_terminal_matches_committed_task(telemetry, monkeypatch,
             entered.set()
             await asyncio.Future()
         if scenario == "execute_timeout":
-            return HangingAgent()
+            return SimpleNamespace(graph=HangingAgent())
         return await original_build(*args, **kwargs)
 
     monkeypatch.setattr("melonclaw.services.task_scheduler.build_research_agent", build)
@@ -261,7 +261,7 @@ def test_user_cancel_while_running_is_cancelled_in_database_and_trace(telemetry,
                 stopped.set()
 
     async def build(*args, **kwargs):
-        return HangingAgent()
+        return SimpleNamespace(graph=HangingAgent())
 
     monkeypatch.setattr("melonclaw.services.task_scheduler.build_research_agent", build)
 
@@ -298,7 +298,7 @@ def test_scheduler_history_summary_and_agent_are_inside_one_trace(telemetry, mon
     monkeypatch.setattr("melonclaw.services.tasks.TaskService.resolve_model", resolve)
     summary = FakeMessagesListChatModel(responses=[AIMessage(content="summary of prior work")])
     monkeypatch.setattr("melonclaw.services.task_history.build_chat_model", lambda *a, **k: summary)
-    monkeypatch.setattr("melonclaw.core.task_agent.build_chat_model", lambda *a, **k: Model(responses=[AIMessage(content="continued result")]))
+    monkeypatch.setattr("melonclaw.agent.task.build_chat_model", lambda *a, **k: Model(responses=[AIMessage(content="continued result")]))
 
     async def execute():
         async with database_fixture() as storage:
@@ -332,7 +332,7 @@ def test_actual_apscheduler_trigger_uses_shared_tracing_client(telemetry, monkey
 
     tracing, _ = telemetry
     install_model(monkeypatch)
-    monkeypatch.setattr("melonclaw.core.task_agent.build_chat_model", lambda *a, **k: Model(responses=[AIMessage(content="scheduled answer")]))
+    monkeypatch.setattr("melonclaw.agent.task.build_chat_model", lambda *a, **k: Model(responses=[AIMessage(content="scheduled answer")]))
 
     async def execute():
         async with database_fixture() as storage:

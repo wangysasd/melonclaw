@@ -48,14 +48,28 @@ async def parse_in_process(settings, source, extension, output):
     )
     try:
         async with asyncio.timeout(settings.knowledge_parse_timeout_seconds):
-            output_bytes, _ = await process.communicate(json.dumps(spec).encode())
-        if process.returncode or len(output_bytes) > settings.knowledge_max_chars * 6 + 100000:
+            process.stdin.write(json.dumps(spec).encode())
+            await process.stdin.drain()
+            process.stdin.close()
+            limit = settings.knowledge_max_chars * 6 + 100000
+            try:
+                await process.stdout.readexactly(limit + 1)
+            except asyncio.IncompleteReadError as exc:
+                output_bytes = exc.partial
+            else:
+                raise KnowledgeProcessingError("parse_failed", "解析输出超过上限。")
+            await process.wait()
+        if process.returncode:
             raise _parse_failure(output_bytes, settings.knowledge_max_pdf_pages)
         return json.loads(output_bytes)["pages"]
     finally:
         if process.returncode is None:
-            process.kill()
-            # 取消后必须等进程实际退出，再释放执行槽。
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            # kill 后清空已在管道中的剩余字节，避免 wait 等待暂停读取的传输层。
+            await process.stdout.read()
             await process.wait()
 
 
@@ -159,11 +173,13 @@ class KnowledgeProcessor:
         if spec.get("parser_version") != PARSER_VERSION:
             raise KnowledgeProcessingError("parser_version_changed", "文档解析规则已更新，请重新上传。")
         try:
-            await repo.fixed_embedding_model_id(settings)
+            config_id = await repo.fixed_embedding_config_id(settings)
         except ValueError:
             raise KnowledgeProcessingError(
                 "embedding_configuration", "嵌入配置无效或与知识库不匹配。请联系维护人员检查后重试。"
             ) from None
+        if config_id != job["embedding_config_id"]:
+            raise KnowledgeProcessingError("embedding_mismatch", "嵌入配置已改变，请先重建向量。")
         source = self.files.source(job["kb_id"], job["document_id"], job["revision_id"])
         size, digest = await asyncio.to_thread(source_sha256, source)
         if size != job["revision"]["source_byte_size"] or digest != job["revision"]["source_hash"]:

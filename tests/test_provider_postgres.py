@@ -9,8 +9,8 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
+from melonclaw.core.database_url import normalize_async_database_url
 from melonclaw.core.model_catalog import ModelConfigError
-from melonclaw.database.connection import normalize_async_database_url
 from melonclaw.database.schema import metadata
 from melonclaw.repository import BusinessRepository
 from melonclaw.repository.bootstrap import seed_demo_data
@@ -38,18 +38,10 @@ def test_provider_protocol_changes_are_atomic():
                 base_url="https://example.invalid", api_key=None, models_endpoint=None, created_by="admin",
             )
 
-            def create_parser():
-                return second.create_model_row(
-                    provider_key="protocol-test", model_key="parser", scope="global", source_type="manual",
-                    display_name="Parser", model_name="test-parser", purpose="document_parser",
-                    context_window=None, created_by="admin",
-                )
-
             def switch():
                 return first.update_provider_row("protocol-test", provider_type="anthropic")
 
             for conflicting_write in (
-                create_parser,
                 lambda: second.update_provider_row("protocol-test", extra_config={"enable_thinking": True}),
                 lambda: second.update_provider_row("protocol-test", request_headers={"X-Api-KEY": "placeholder"}),
             ):
@@ -66,8 +58,6 @@ def test_provider_protocol_changes_are_atomic():
                     assert row["request_headers"] == {}
                 else:
                     assert row["provider_type"] == "openai_compatible"
-                if await first.get_model_row("parser"):
-                    await first.delete_model_row("parser")
                 await first.update_provider_row(
                     "protocol-test", provider_type="openai_compatible", extra_config={}, request_headers={},
                 )

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
 from time import monotonic
@@ -58,8 +60,20 @@ def _tiff_pdf(source: Path, max_bytes: int) -> bytes:
     return output.getvalue()
 
 
+@dataclass
+class UploadAttempt:
+    disconnected: Callable[[], Awaitable[bool]] | None
+    worker: str | None = None
+    sent: bool = False
+
+    async def check(self) -> None:
+        if self.disconnected and await self.disconnected():
+            raise asyncio.CancelledError
+
+
 async def parse_attachment_ocr(
     settings: Settings, source: Path, output: Path, attachment: ValidatedAttachment,
+    attempt: UploadAttempt | None = None,
 ) -> None:
     extension = Path(attachment.name).suffix.lower()
     max_bytes = ocr_file_limit(settings)
@@ -82,6 +96,9 @@ async def parse_attachment_ocr(
 
     started = monotonic()
     with tracing_context(enabled=False):
+        if attempt:
+            await attempt.check()
+            attempt.sent = True
         pages = await recognize_file(
             content, extension, api_key=settings.deepseek_api_key,
             max_pages=max_pages,

@@ -18,11 +18,12 @@ from melonclaw.core.prompts import (
     KNOWLEDGE_GUIDANCE,
     KNOWLEDGE_UNSELECTED_GUIDANCE,
     RESULT_OUTPUT_GUIDANCE,
-    build_system_prompt,
+    build_static_system_prompt,
 )
-from melonclaw.output.assistant_steps import AssistantStepAccumulator, events_from_snapshot
+from melonclaw.output.assistant_steps import AssistantStepAccumulator
 from melonclaw.output.events import _consume_tool_call
-from melonclaw.services.execution_trace import ExecutionTrace
+from melonclaw.output.execution_projection import ExecutionTrace
+from melonclaw.services.execution_finalize import replay_event
 from melonclaw.services.knowledge_search import (
     KnowledgeSearchService,
     citation_markdown,
@@ -46,8 +47,8 @@ def search_fixture():
                  end_offset=1256, title="以太坊智能合约标准 [v2]",
                  source_locator={"page": 7}, score=0.9)]
     repo = SimpleNamespace(
-        knowledge_detail=AsyncMock(return_value={"knowledge_mode": "vector", "embedding_model_id": uuid4()}),
-        fixed_embedding_model_id=AsyncMock(return_value=uuid4()),
+        knowledge_detail=AsyncMock(return_value={"knowledge_mode": "vector", "embedding_config_id": "fixed"}),
+        fixed_embedding_config_id=AsyncMock(return_value="fixed"),
         knowledge_search=AsyncMock(return_value=rows),
         knowledge_query_validate=AsyncMock(side_effect=lambda _user, _kb, raw: raw),
     )
@@ -105,10 +106,10 @@ def test_system_prompt_forces_inline_citations_and_rejects_anchor_only_answers()
     from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
     from langchain_core.messages import HumanMessage
 
-    from melonclaw.core.agent import AgentContext
+    from melonclaw.core.agent_context import AgentContext
     from melonclaw.middleware.turn_note import KnowledgeTurnNoteMiddleware
 
-    prompt = build_system_prompt([])
+    prompt = build_static_system_prompt()
     assert KNOWLEDGE_UNSELECTED_GUIDANCE in prompt and RESULT_OUTPUT_GUIDANCE in prompt
     assert KNOWLEDGE_GUIDANCE not in prompt
     assert "citation" in KNOWLEDGE_GUIDANCE and "source_url" in KNOWLEDGE_GUIDANCE
@@ -243,8 +244,12 @@ def test_full_sources_survive_tool_preview_sse_and_snapshot_replay(count, child)
                 consumer.apply_event(item)
             snapshot = consumer.terminal_snapshot(status='completed')
             reloaded = AssistantStepAccumulator(message_id='message', run_id='run', steps=snapshot)
-            replay = next(e for e in events_from_snapshot('message', reloaded.steps) if e['type'] == 'assistant_tool_result')
-            assert replay['result']['knowledge_sources'] == projected['knowledge_sources']
+            replay = replay_event({
+                "role": "assistant", "id": "message", "status": "completed", "content": "",
+                "execution_snapshot": {"steps": reloaded.steps}, "ui_specs": [],
+            }, "request")
+            call = replay["execution_snapshot"]["steps"][0]["tool_calls"][0]
+            assert call["knowledge_sources"] == projected["knowledge_sources"]
 
     asyncio.run(run())
 

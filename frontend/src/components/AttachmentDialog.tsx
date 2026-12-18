@@ -167,7 +167,10 @@ export function AttachmentDialog({
       })
       .catch((error: unknown) => {
         if (error instanceof DOMException && error.name === "AbortError") return;
-        const text = error instanceof Error ? error.message : "上传失败，请重试。";
+        const exceeded = error && typeof error === "object" && "errorCode" in error
+          && error.errorCode === "pdf_pages_exceeded";
+        const text = exceeded ? `${file.name} 超过 PDF 页数上限 ${capabilities.pdf_max_pages} 页。`
+          : error instanceof Error ? error.message : "上传失败，请重试。";
         setItems((current) =>
           current.map((item) =>
             item.attachment_id === temporaryId

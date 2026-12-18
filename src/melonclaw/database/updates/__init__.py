@@ -8,16 +8,20 @@ from typing import Awaitable, Callable
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from melonclaw.database.updates.account_management import upgrade as account_management
+from melonclaw.database.updates.chat_catalog import upgrade as chat_catalog
 from melonclaw.database.updates.chat_message_ui_specs import (
     upgrade as chat_message_ui_specs,
 )
 from melonclaw.database.updates.default_tenant import upgrade as default_tenant
 from melonclaw.database.updates.deleted_phone_tail import upgrade as deleted_phone_tail
 from melonclaw.database.updates.environment import upgrade as environment
+from melonclaw.database.updates.execution_projection import upgrade as execution_projection
 from melonclaw.database.updates.knowledge import upgrade as knowledge
 from melonclaw.database.updates.knowledge_moderation import upgrade as knowledge_moderation
+from melonclaw.database.updates.model_keys import upgrade as model_keys
 from melonclaw.database.updates.model_purpose import upgrade as model_purpose
 from melonclaw.database.updates.parser_model import upgrade as parser_model
+from melonclaw.database.updates.pending_interactions import upgrade as pending_interactions
 from melonclaw.database.updates.phone_binding_verification_id import (
     upgrade as phone_binding_verification_id,
 )
@@ -25,6 +29,7 @@ from melonclaw.database.updates.registration_verification import (
     upgrade as registration_verification,
 )
 from melonclaw.database.updates.reports import upgrade as reports
+from melonclaw.database.updates.resource_bindings import upgrade as resource_bindings
 from melonclaw.database.updates.sms_auth import upgrade as sms_auth
 from melonclaw.database.updates.sms_reset_password import upgrade as sms_reset_password
 from melonclaw.database.updates.task_center import upgrade as task_center
@@ -81,4 +86,9 @@ UPDATES = (
         "聊天消息独立保存 GenUI 卡片配置",
         chat_message_ui_specs,
     ),
+    SchemaUpdate("20261213_01_model_keys", "统一聊天及任务模型键", model_keys),
+    SchemaUpdate("20261213_02_chat_catalog", "固定嵌入空间和聊天目录，移除历史会话表", chat_catalog),
+    SchemaUpdate("20261213_03_resource_bindings", "聊天资源绑定真实请求消息", resource_bindings),
+    SchemaUpdate("20261213_04_pending_interactions", "待交互只读投影", pending_interactions),
+    SchemaUpdate("20261213_05_execution_projection", "聊天执行快照及任务历史摘要", execution_projection),
 )

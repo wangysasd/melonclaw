@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from uuid import UUID, uuid4
 
 import pytest
+from execution_frames import payload
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.store.postgres.aio import AsyncPostgresStore
@@ -17,7 +18,7 @@ from test_langfuse_tracing import telemetry as telemetry  # noqa: F401
 from test_task_agent import Model, resolved_model, settings_for
 from test_task_postgres import database_fixture
 
-from melonclaw.core import agent as agent_module
+from melonclaw.agent import chat as agent_module
 from melonclaw.memory import MemoryService
 from melonclaw.services.chat import ChatService
 from melonclaw.services.runtime import ChatRuntime
@@ -30,7 +31,7 @@ pytestmark = pytest.mark.skipif(
 @asynccontextmanager
 async def chat_runtime(storage, tmp_path, tracing):
     """Build a real Deep Agent with PostgreSQL checkpoint and Memory stores."""
-    from melonclaw.database.connection import derive_psycopg_database_url
+    from melonclaw.core.database_url import derive_psycopg_database_url
 
     async with storage.engine.connect() as conn:
         schema = await conn.scalar(text("select current_schema()"))
@@ -82,9 +83,9 @@ async def send(chat, conversation_id, content, request_id=None):
         "admin",
         request_id or str(uuid4()),
         content,
-        model_id="custom:offline",
+        model_id="offline",
     )
-    return [event async for event in chat.stream_execution(prepared)]
+    return [payload(event) async for event in chat.stream_execution(prepared)]
 
 
 def test_chat_turns_share_session_but_have_distinct_traces_and_replay_is_idempotent(

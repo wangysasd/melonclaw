@@ -140,12 +140,6 @@ def _recorded_reason(action: str, details: dict) -> str:
     return _UNRECORDED
 
 
-def is_system_admin(user_id, tenant_id) -> bool:
-    """当前身份必须是 system 租户中的 admin，不沿用租户角色或原登录身份。"""
-
-    return user_id == "admin" and tenant_id == "system"
-
-
 SUSPEND_REASONS = {
     "report_review": "接到举报，暂停核查",
     "risk_hold": "发现风险，暂停共享",

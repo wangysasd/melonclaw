@@ -8,6 +8,10 @@ import { confirmModal } from "../deleteConfirmation";
 import { StatusTag, time } from "./presentation";
 import { useTaskPolling } from "./useTaskPolling";
 
+import { sharedRead } from "../../api/sharedRead";
+
+const finished = ({ run }: { run: TaskRun }) => !["queued", "running"].includes(run.status);
+
 function RunRecord({ id, taskId, onChanged }: { id: string; taskId: string; onChanged: () => void }) {
   const { message, modal } = App.useApp();
   const [busy, setBusy] = useState(false);
@@ -28,11 +32,11 @@ function RunRecord({ id, taskId, onChanged }: { id: string; taskId: string; onCh
     } finally { setBusy(false); }
   };
   const load = useCallback(async (signal: AbortSignal) => {
-    const run = await taskApi.run(id, signal);
+    const run = await sharedRead(["run", taskId, id, revision], signal, s => taskApi.run(id, s));
     if (run.task_id !== taskId) throw new Error("该运行不属于当前任务，请重新选择。");
     return { run, revision };
   }, [id, taskId, revision]);
-  const { data, error } = useTaskPolling(load, 3000);
+  const { data, error } = useTaskPolling(load, 3000, finished);
   const run = data?.run;
   return <section className="task-run-record" aria-label="本次运行">
     {error && <Alert type="error" showIcon title={error} />}
@@ -59,16 +63,20 @@ export function TaskRunsDrawer({ id, revision, onClose, onChanged }: {
 }) {
   const [page, setPage] = useState(1);
   const [runId, setRunId] = useState<string>();
+  const detail = useCallback((signal: AbortSignal) =>
+    sharedRead(["task", id, revision], signal, s => taskApi.get(id, s)), [id, revision]);
+  const task = useTaskPolling(detail, 0);
   const load = useCallback(async (signal: AbortSignal) => {
-    const [task, history] = await Promise.all([taskApi.get(id, signal), taskApi.history(id, page, signal)]);
+    const history = await sharedRead(["history", id, page, revision], signal, s => taskApi.history(id, page, s));
     if (history.items.some(run => run.task_id !== id)) throw new Error("运行记录不属于当前任务，请刷新后重试。");
-    return { task, history, revision };
+    return { history, revision };
   }, [id, page, revision]);
   const { data, error } = useTaskPolling(load, 3000);
   const selected = runId ?? data?.history.items[0]?.id;
   return <Drawer open title="运行记录" size={720} onClose={onClose}>
     {error && <Alert type="error" showIcon title={error} />}
-    {data && <p className="task-history-name">{data.task.name}</p>}
+    {task.error && <Alert type="error" showIcon title={task.error} />}
+    {task.data && <p className="task-history-name">{task.data.name}</p>}
     <section className="task-run-history" aria-label="运行历史">
       <h3>运行历史</h3>
       <Table<TaskRun> size="small" rowKey="id" dataSource={data?.history.items ?? []} loading={!data && !error} scroll={{ x: 360, y: 260 }} locale={{ emptyText: "尚无运行记录" }}

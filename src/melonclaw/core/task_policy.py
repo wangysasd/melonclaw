@@ -95,7 +95,7 @@ def task_allowed_tools(
 ) -> frozenset[str]:
     """只接受服务端解析的授权；不把浏览器/模型传来的工具名当成许可。"""
 
-    names = {"task", "list_mcp_tools", "find_tools"}
+    names = {"task", "list_mcp_tools"}
     if search_authorized:
         names.add(TASK_SEARCH_TOOL)
     if todo_enabled:

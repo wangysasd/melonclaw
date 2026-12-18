@@ -1,3 +1,4 @@
+import { authEvents } from "../src/api/authLifecycle";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { setRequestUser } from "../src/api/auth";
@@ -101,7 +102,7 @@ describe("speech HTTP client", () => {
   it.each(sendSpeech)("%s distinguishes app session expiry from an upstream credential failure", async (_name, send) => {
     let expired = 0;
     const onExpired = () => { expired += 1; };
-    window.addEventListener("melonclaw-auth-expired", onExpired);
+    authEvents.addEventListener("melonclaw-auth-expired", onExpired);
     try {
       const { signal } = new AbortController();
       fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ error: "语音鉴权失败" }), { status: 503 }));
@@ -111,7 +112,7 @@ describe("speech HTTP client", () => {
       await expect(send(signal)).rejects.toMatchObject({ status: 401 });
       expect(expired).toBe(1);
     } finally {
-      window.removeEventListener("melonclaw-auth-expired", onExpired);
+      authEvents.removeEventListener("melonclaw-auth-expired", onExpired);
     }
   });
 });

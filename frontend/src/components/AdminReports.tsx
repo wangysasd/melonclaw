@@ -104,7 +104,7 @@ export function AdminReports() {
         { title: "操作", render: (_, row) => <Button type="link" onClick={() => void open(row.id)}>处理</Button> },
       ]}
     />
-    <Drawer title={detail ? detail.public_code : "投诉详情"} open={detail !== null} onClose={() => { if (!busy) setDetail(null); }} width="min(100vw, 560px)" destroyOnHidden>
+    <Drawer title={detail ? detail.public_code : "投诉详情"} open={detail !== null} onClose={() => { if (!busy) setDetail(null); }} size="min(100vw, 560px)" destroyOnHidden>
       {detail && target ? <div className="report-detail report-admin-detail">
         {error ? <Alert type="error" title={error} showIcon /> : null}
         <p>状态：{reportStatusNames[detail.status]} · 更新于 {new Date(detail.updated_at).toLocaleString()}</p>

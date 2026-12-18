@@ -10,15 +10,19 @@ from langchain_core.messages.utils import count_tokens_approximately
 from melonclaw.core.task_policy import TaskExecutionError, TaskRunControl
 
 
-class TaskContextLimitMiddleware(AgentMiddleware):
+class DisabledTaskSummaryMiddleware(AgentMiddleware):
     """替换默认摘要插槽；无文件能力时不能隐式落盘、再用不存在的文件引用。"""
-
-    def __init__(self, limit: int):
-        self.limit = limit
 
     @property
     def name(self):
         return "SummarizationMiddleware"
+
+
+class TaskContextLimitMiddleware(AgentMiddleware):
+    """在目录裁剪、Skill 披露、历史注入和内存清理后检查实际请求。"""
+
+    def __init__(self, limit: int):
+        self.limit = limit
 
     def _check(self, request):
         messages = list(request.messages)

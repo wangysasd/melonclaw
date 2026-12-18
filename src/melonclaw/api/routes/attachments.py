@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi import APIRouter, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from melonclaw.api.dependencies import get_chat_service
 from melonclaw.api.errors import error_response
 from melonclaw.api.identity import resolve_request_user_id
+from melonclaw.core.model_catalog import MODEL_KEY_RE
 
 router = APIRouter()
 
@@ -41,7 +42,7 @@ async def upload_attachment(
     file: UploadFile = File(...),
     user_id: str | None = Form(None),
     client_request_id: str | None = Form(None),
-    model_id: str | None = Form(None),
+    model_id: str | None = Form(None, pattern=MODEL_KEY_RE.pattern),
 ) -> JSONResponse:
     manager = get_chat_service(request)
     if not manager.ready:
@@ -53,6 +54,7 @@ async def upload_attachment(
             resolved_user,
             file,
             client_request_id=client_request_id,
+            disconnected=request.is_disconnected,
             model_id=model_id,
         )
         return JSONResponse(result, status_code=201)
@@ -67,7 +69,7 @@ async def upload_conversation_attachment(
     file: UploadFile = File(...),
     user_id: str | None = Form(None),
     client_request_id: str | None = Form(None),
-    model_id: str | None = Form(None),
+    model_id: str | None = Form(None, pattern=MODEL_KEY_RE.pattern),
 ) -> JSONResponse:
     """上传到普通会话的独立工作区；项目会话使用项目上传入口。"""
 
@@ -81,6 +83,7 @@ async def upload_conversation_attachment(
             resolved_user,
             file,
             client_request_id=client_request_id,
+            disconnected=request.is_disconnected,
             conversation_id=conversation_id,
             model_id=model_id,
         )
@@ -158,7 +161,7 @@ async def retry_attachment_parse(
     user_id: str | None = None,
     project_id: UUID | None = None,
     conversation_id: UUID | None = None,
-    model_id: str | None = None,
+    model_id: str | None = Query(None, pattern=MODEL_KEY_RE.pattern),
 ) -> JSONResponse:
     """同步识别 OCR 附件，或重新排队本地文档。"""
 

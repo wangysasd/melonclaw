@@ -6,6 +6,8 @@ import asyncio
 import sys
 
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from melonclaw.core.config import load_settings
 from melonclaw.database import (
@@ -22,7 +24,6 @@ from melonclaw.repository import (
     seed_demo_data,
     seed_provider_data,
 )
-from melonclaw.repository.errors import SeedDataConflictError
 from melonclaw.services.result_index import extract_result_refs
 from melonclaw.services.skill_index import reindex_skills_from_disk
 
@@ -30,8 +31,6 @@ from melonclaw.services.skill_index import reindex_skills_from_disk
 async def initialize_database() -> None:
     settings = load_settings()
     database = Database(settings.database_url)
-    checkpoint_pool = None
-    memory_store_context = None
     try:
         await database.open()
         await database.create_schema()
@@ -45,23 +44,38 @@ async def initialize_database() -> None:
         )
         if report.changed:
             print(report.summary())
-        memory_store_context, memory_store = await open_memory_store(
-            settings.database_url
-        )
-        await memory_store.setup()
-        checkpoint_pool = await open_checkpoint_pool(settings.database_url)
-        checkpointer = AsyncPostgresSaver(checkpoint_pool)
-        await checkpointer.setup()
-        await database.verify_schema(
-            require_checkpointer=True,
-            require_store=True,
-        )
+        await setup_framework(database)
+    except IntegrityError:
+        raise DatabaseSchemaError("初始化数据违反完整性约束，请检查系统账户与租户冲突。") from None
     finally:
-        if checkpoint_pool is not None:
-            await checkpoint_pool.close()
-        if memory_store_context is not None:
-            await close_memory_store(memory_store_context)
         await database.close()
+
+
+async def setup_framework(database):
+    """框架包含并发索引，必须在业务事务提交后使用独立 autocommit 池。"""
+    schema = database.schema
+    context, store = await open_memory_store(database.database_url, schema=schema)
+    try:
+        await _verify_pool(store.conn, database)
+        await store.setup()
+    finally:
+        await close_memory_store(context)
+    pool = await open_checkpoint_pool(database.database_url, schema=schema)
+    try:
+        await _verify_pool(pool, database)
+        await AsyncPostgresSaver(pool).setup()
+    finally:
+        await pool.close()
+    await database.verify_schema(require_checkpointer=True, require_store=True)
+
+
+async def _verify_pool(pool, database):
+    async with database.engine.connect() as conn:
+        expected = (await conn.execute(text("SELECT current_database(), current_schema()"))).one()
+    async with pool.connection() as conn:
+        row = await (await conn.execute("SELECT current_database() AS db, current_schema() AS ns")).fetchone()
+        if (row["db"], row["ns"]) != tuple(expected) or not conn.autocommit:
+            raise DatabaseSchemaError("框架连接池与业务库目标不一致。")
 
 
 def main() -> None:
@@ -71,7 +85,6 @@ def main() -> None:
         DatabaseConfigurationError,
         DatabaseSchemaError,
         DatabaseUnavailableError,
-        SeedDataConflictError,
     ) as exc:
         print(f"数据库初始化失败：{exc}", file=sys.stderr)
         raise SystemExit(1) from exc

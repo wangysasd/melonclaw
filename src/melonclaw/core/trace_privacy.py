@@ -9,9 +9,10 @@ from typing import Any
 
 from langchain_core.messages import AIMessage, BaseMessage
 
+from melonclaw.core.credentials import is_secret_field_name, redact_secret_text
 from melonclaw.core.genui_budget import GENUI_TOOL_NAMES
 from melonclaw.core.genui_text import GENUI_ACTION_INPUT_HEADER, GENUI_ACTION_SUMMARY_PREFIX
-from melonclaw.core.mcp_config import redact_mcp_sensitive_text
+from melonclaw.core.mcp_config import redact_mcp_literals
 
 _SECRET_FIELD = re.compile(
     r"(?i)(api[_-]?key|token|secret|password|authorization|cookie|headers|"
@@ -60,12 +61,12 @@ def redact_text(text: str, secrets: tuple[str, ...] = ()) -> str:
     for secret in secrets:
         if secret:
             text = text.replace(secret, "[REDACTED]")
-    text = redact_mcp_sensitive_text(text)
+    text = redact_mcp_literals(text)
     text = _AUTH_TOKEN.sub("[REDACTED]", text)
     text = _SECRET_TEXT.sub(r"\1[REDACTED]", text)
     for pattern in (_TOKEN, _CREDENTIAL_URL, _EMAIL, _PHONE, _MEDIA):
         text = pattern.sub("[REDACTED]", text)
-    return text
+    return redact_secret_text(text).replace("[REDACTED_SECRET]", "[REDACTED]")
 
 
 def _genui_trace_payload(data: dict) -> dict | str | None:
@@ -105,7 +106,7 @@ def redact_data(data: Any, secrets: tuple[str, ...] = (), depth: int = 0) -> Any
                 continue
             name = str(key)
             result[redact_text(name, secrets)] = (
-                "[REDACTED]" if _SECRET_FIELD.search(name)
+                "[REDACTED]" if (is_secret_field_name(name) or _SECRET_FIELD.search(name))
                 or name in {"image_url", "file_data", "base64", "audio", "ui_spec", "ui_title", "ui_action"}
                 or name == "data" and type(data.get("type")) is str
                 and data["type"] in {"base64", "image", "audio", "file", "input_image", "input_audio"}

@@ -11,9 +11,24 @@
 - 复用 users 和 tenants，一个用户通过非空 users.tenant_id 属于一个租户；不创建关系表。名称上限 64 字符，ID 为 1～64 位字母、数字、下划线或连字符，首字符必须为字母或数字。ID 创建后不可修改／复用。
 - users.password_hash 保存带随机盐的 scrypt 哈希；NULL 表示未设置密码，不能密码登录。tenant_status 为 active/deleted，删除更新状态并释放手机号绑定。created_at/updated_at 记录时间。
 - tenants.enabled 控制启停，不提供删除。名称保持唯一。system 和默认普通用户租户 default 不可停用，admin 不可删除或移出租户。
-- 登录凭证是无状态 JWT，规则见 [JWT 登录](jwt-login.md)。`auth_sessions` 不再读写，表仍保留。
+- 登录凭证是无状态 JWT，规则见 [JWT 登录](jwt-login.md)。`auth_sessions` 已退役并从当前结构移除。
 - 当前身份来自令牌的 `sub`。修改密码和停用租户不提前作废已签发令牌。删除用户后，该用户的令牌在下一次请求失效。租户停用后业务接口返回 403，会话查询仍可识别用户。
 - 系统管理仅当前身份为 system/admin 时开放。仅 profile=dev 时所有用户可以调用显式切换接口进入有效用户，包括 admin；切走后无残留管理员权限。
+
+## 会话操作权限
+
+`GET /api/auth/session` 的 `permissions` 由 `services/accounts.py` 按当前用户生成。下表假设租户启用。每个操作仍在服务端校验身份、资源归属、作用域和必要的事务条件。浏览器提交的权限没有授权效力。
+
+| 操作 | 普通 member | 租户 owner 或 admin | system/admin 且为 owner | system/admin 角色为 member |
+|---|---|---|---|---|
+| `manage_system` 用户、租户及举报后台 | 否 | 否 | 是 | 是 |
+| `moderate_knowledge`、`manage_other_tasks` 系统治理 | 否 | 否 | 是 | 是 |
+| `manage_shared_skills`、`manage_shared_mcp` | 否 | 是 | 是 | 否 |
+| `manage_global_models`、`manage_providers`、`manage_global_environment` | 否 | 是 | 是 | 否 |
+| `switch_user` | 仅 dev | 仅 dev | 仅 dev | 仅 dev |
+| `bind_phone` | 短信开启且未绑定 | 短信开启、未绑定且非内置 admin | 否 | 否 |
+
+系统身份由 `core/tenants.py` 按用户 ID 与租户 ID 同时判定。知识库成员权限仍按具体库计算。资源角色不赋予管理其他用户私有资源的权限。停用租户后会话可查，业务权限和切换目录关闭。已删除用户返回 401。切换后用新令牌重新加载会话，忽略旧响应。管理员名录走独立的 `/api/admin/users`。
 
 ## 数据与事件流
 
@@ -48,10 +63,10 @@ Agent 缓存键包含当前租户，换租户后不会命中旧租户实例；Me
 | POST /api/auth/register、/api/auth/login/sms、/api/auth/password/reset、/api/auth/sms/challenges | 自助注册、短信登录与手机验证码找回密码，见[短信注册与登录](sms-registration-login.md) |
 | POST /api/auth/phone/challenges、/api/auth/phone/bind | 已登录普通用户首次绑定手机号 |
 | POST /api/auth/passwordless | 仅 dev，为 admin 签发 access_token |
-| GET /api/auth/session | 获取当前有效身份 |
+| GET /api/auth/session | 获取当前有效身份、手机尾号与操作权限，禁止缓存 |
 | POST /api/auth/switch | 已登录后为 dev 目标用户另签 access_token |
 | POST /api/auth/logout | 无服务端会话可删，不使令牌失效 |
-| GET /api/dev/users | 已登录用户读取可切换用户 |
+| GET /api/dev/users | 仅 dev 的有效业务用户读取可切换用户。其他环境已登录请求返回 403，不查目录 |
 | GET /api/admin/users、POST /api/admin/users | 列表含脱敏注册核验信息。创建用户沿用管理流程 |
 | PATCH /api/admin/users/{user_id}、DELETE /api/admin/users/{user_id} | 编辑／软删除用户 |
 | POST /api/admin/users/{user_id}/password | 管理员修改指定用户密码 |
@@ -80,7 +95,7 @@ scripts/start.sh
 
 首次上线使用 `uv run melonclaw-db-init`。从本功能之前的版本升级时，停止旧服务后运行 `uv run melonclaw-db-update`，已有用户、租户和业务数据会保留；服务启动本身不执行数据库升级。首次初始化 admin 密码固定为 `admin`，数据库仍保存哈希，直接使用 `admin/admin` 登录。需要修改或找回时可选执行 `uv run melonclaw-admin-password`，交互输入两次、不回显、不接收密码命令参数。密码长度统一为 5～128 字符。重复 db-init 不覆盖账户名称、密码、归属和删除状态。
 
-本机需要免密入口时在 `.env` 设置 `profile=dev` 后重启后端；`.env.example` 默认为空。无可用模型时依旧提示先配置模型，不自动创建模型。
+本机需要免密入口时在 `.env` 设置 `profile=dev` 后重启后端；`.env.example` 默认使用 dev，生产模板使用 prod。无可用模型时依旧提示先配置模型，不自动创建模型。
 
 ## 验证
 
@@ -103,3 +118,9 @@ scripts/start.sh
 ### 知识库账户联动（2026-11-06）
 
 知识库不保存 tenant_id，唯一 owner 的当前 users.tenant_id 决定同租户共享范围。账户换租户保留点名授权，不批量取消作业，也不自动改变库暂停状态；访问和发布继续重验当前权限。删除用户前要求转让或逻辑删除其拥有的知识库，删除时移除相关成员授权并取消相关作业；用户/租户停用取消相关作业并保留授权，普通用户失去访问权，system/admin 仍可访问活动库。锁顺序为用户→库→文档→版本→job，各层按 ID 排序，复用 account_guard。见[知识库授权与账户变化](knowledge-base.md#授权与账户变化)。
+
+## 管理页刷新与公开就绪
+
+`AccountManagement` 每次刷新递增序号，只有最新请求能更新用户、租户、错误提示或 loading；卸载使请求失效。写请求成功后再刷新，旧响应不能覆盖新数据。请求不主动取消，不影响服务器已接受的管理操作。
+
+`GET /api/ready` 无需会话，仅返回 ready 布尔值；读取既有 manager.ready，完成初始化返回 200，初始化中或失败返回 503，设置 no-store。脚本只接受成功状态；公开响应不包含内部错误、配置或凭据，详细状态仍经认证。探测不执行额外数据库查询，不代表模型配置或 MCP 连通。

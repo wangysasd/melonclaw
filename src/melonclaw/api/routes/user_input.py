@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import aclosing
 from time import perf_counter
 from uuid import UUID
 
@@ -12,6 +13,7 @@ from melonclaw.api.dependencies import get_chat_service
 from melonclaw.api.errors import error_response
 from melonclaw.api.schemas import UserInputRequest
 from melonclaw.api.sse import stream_response
+from melonclaw.services.execution_finalize import close_prepared
 
 router = APIRouter()
 
@@ -77,7 +79,8 @@ async def submit_user_input(
             "decision_request_id": accepted["decision_request_id"],
             "assistant_message_id": accepted["assistant_message_id"],
         }
-        async for event in manager.stream_execution(execution, agent_input=command):
-            yield event
+        async with aclosing(manager.stream_execution(execution, agent_input=command)) as source:
+            async for event in source:
+                yield event
 
-    return stream_response(events())
+    return stream_response(events(), on_close=lambda: close_prepared(manager.storage, execution))

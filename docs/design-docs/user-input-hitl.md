@@ -8,7 +8,7 @@
 
 ## 方案概览
 
-- `core/user_input.py` 向主 Agent 注册 `tool/user_input.py` 的 `ask_user` 工具。调用可提供单题参数或 `questions` 数组，统一规范化为 `questions`，一次 `interrupt()` 交出一张卡片；只问一个问题时就是长度为一的数组，卡片协议里没有单题专用的字段布局。
+- `core/user_input.py` 定义名称和客户端能力，`agent/chat.py` 的 UserInputMiddleware 仅向支持交互的普通主 Agent 注册 `tool/user_input.py` 的 `ask_user` 工具。调用可提供单题参数或 `questions` 数组，统一规范化为 `questions`，一次 `interrupt()` 交出一张卡片；只问一个问题时就是长度为一的数组，卡片协议里没有单题专用的字段布局。
 - `core/hitl.py` 读取 Checkpoint 的真实 interrupt ID，区分工具审批和用户问题，并只把安全字段序列化给浏览器。
 - `user_interactions` 记录问题 payload、Checkpoint interrupt ID、有效期、答案摘要和恢复状态；表只承载用户问题，因此不重复保存固定为 `user_question` 的类型列。`services/user_input_execution.py` 重新校验归属、当前问题和答案后构造 `Command(resume={interrupt_id: answer})`。
 - 账本的六个状态（waiting / accepted / resolved / expired / recovery_required / discarded）与允许的转换只在一处定义：`repository/user_interaction_lifecycle.py`。repository 写库时的 where 与 CAS 条件由转换表反向生成（`transition_sources`），services 只用常量与语义分组（`OPEN_STATUSES` 等），不再手写字面量；schema 的 CHECK 约束与常量的对齐由测试强制。
@@ -20,7 +20,7 @@
 
 用户问题和工具审批共用 LangGraph Checkpoint 与会话锁，但使用不同的工具、事件和 API，避免把用户偏好误当成副作用授权。一张问题卡片可以包含多个独立问题，每个问题支持单选、多选或自定义文本；多选可在允许时附加自定义文本。用户必须一次回答卡片中的全部问题，服务端逐题重新校验，浏览器不能伪造选项标签。
 
-选项 ID 可直接承载模型目录的 `custom:{model_key}`：允许字母、数字、下划线、短横线和冒号，最长 200 字符，同题内必须唯一。问题 ID 仍使用原来的字符集（不含冒号）与 64 字符上限。选项 ID 在规范化、问题卡、回答及 Checkpoint 恢复中原样传递，不能移除命名空间或替换字符。回答仅接受当前问题中的 ID；允许冒号不扩大模型可见性、任务配置权限或工具审批范围。
+选项 ID 可直接承载模型目录的 `model_key`：通用选项允许字母、数字、下划线、短横线和冒号，模型键另受模型目录校验，最长 200 字符，同题内必须唯一。问题 ID 仍使用原来的字符集（不含冒号）与 64 字符上限。选项 ID 在规范化、问题卡、回答及 Checkpoint 恢复中原样传递，不能移除命名空间或替换字符。回答仅接受当前问题中的 ID；允许冒号不扩大模型可见性、任务配置权限或工具审批范围。
 
 工具审批提交另外携带 `approval_batch_id` 和 `assistant_message_id`。批次 ID 由助手消息 ID 与当前 Checkpoint interrupt ID 集合稳定生成，因此刷新页面不会改变同一批审批；服务端恢复前会同时校验两个绑定，旧卡片或跨消息提交直接返回 409，避免误恢复另一轮审批。
 
@@ -42,6 +42,14 @@
 答案接收使用 `decision_request_id` 和答案摘要实现幂等：同一请求重试返回确认回执，不同答案会被拒绝。接收顺序严格是「取会话锁 → 锁内重读助手消息与 Checkpoint pending → 校验 → 接收」：在锁外先读快照会让并发提交的两个标签页各自通过校验，失败方最后收到的是一句误导性的 409。有效期默认 24 小时，可通过 `MELONCLAW_USER_INPUT_TTL_SECONDS` 调整。
 
 答案已经收下但本轮没能跑完时，账本被标成 `recovery_required`（§5.4）。这是**禁止自动重放**的状态：既不知道 Agent 干到了哪一步，也不知道还会不会产生副作用，因此不会猜一个结果、也不会替用户重放一遍。此时历史不再把助手复活成“等待回答”，而是表现为明确失败；唯一的解锁入口是用户发起新一轮消息——那是一个明确的放弃信号，服务层会先用取消答案把 Checkpoint 叫醒收尾，再执行新消息。
+
+## 待交互投影与对账
+
+`conversation_pending_interactions` 以会话为主键，绑定助手消息与请求。挂起时账本、原始格式的助手快照和已脱敏卡片在同一短事务提交，然后推送事件。审批快照只保留批次与助手标识，完整展示动作在独立投影中。恢复前检查图、助手及批次，接收答案后隐藏卡片。终态清理投影。
+
+历史接口只查询当前用户可见的业务数据。只展示 interrupted 助手的 waiting 投影，问题还要匹配等待中的账本、interrupt 与原过期时间。已接收、已过期和待人工结束的问题都不续期。刷新不写数据库、不加载 Skill、不发现 MCP、不构建 Agent。客户端继续使用 pending_approval 和 pending_interaction。
+
+Checkpoint 与业务库独立提交。首次挂起写入失败时，在原锁内按已读图状态重试一次。升级标记、启动收敛及恢复中断的记录在服务初始化时逐会话取锁，复核归属及末轮助手、原始用户消息、模型和能力，并读取完整图状态。只重建可证明归属的展示记录，不自动执行工具。已收答案的遗留执行转为 recovery_required。失败记录保留并记录告警，修复原模型或依赖后重启再核对。
 
 ## 数据与事件流
 

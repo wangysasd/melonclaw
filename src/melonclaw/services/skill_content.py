@@ -17,7 +17,7 @@ MAX_PACKAGE_FILES = 5000
 PREVIEW_CHARACTERS = 64000
 
 
-def content_manifest(directory: Path) -> tuple[str, list[dict[str, Any]]]:
+def content_manifest(directory: Path, *, main_bytes: bytes | None = None) -> tuple[str, list[dict[str, Any]]]:
     files = []
     total = 0
     digest = hashlib.sha256()
@@ -39,7 +39,10 @@ def content_manifest(directory: Path) -> tuple[str, list[dict[str, Any]]]:
         ):
             raise ValueError("技能包超过文件大小、总大小或文件数量上限。")
         name = path.relative_to(directory).as_posix()
-        file_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+        data = main_bytes if name == "SKILL.md" and main_bytes is not None else path.read_bytes()
+        if len(data) != size:
+            raise ValueError("技能文件读取过程中发生变化。")
+        file_hash = hashlib.sha256(data).hexdigest()
         digest.update(f"{name}\0{size}\0{file_hash}\n".encode())
         files.append({"path": name, "size": size, "sha256": file_hash})
     return digest.hexdigest(), files
@@ -49,9 +52,10 @@ def preview_content(directory: Path, old: Path | None = None) -> dict[str, Any]:
     content, metadata = read_skill(directory)
     digest, files = content_manifest(directory)
     old_files: list[dict[str, Any]] = []
+    old_digest = None
     old_content = ""
     if old is not None and old.is_dir():
-        _, old_files = content_manifest(old)
+        old_digest, old_files = content_manifest(old)
         try:
             old_content, _ = read_skill(old)
         except ValueError:
@@ -76,6 +80,7 @@ def preview_content(directory: Path, old: Path | None = None) -> dict[str, Any]:
     )[:PREVIEW_CHARACTERS]
     return {
         "content_hash": digest,
+        "base_hash": old_digest,
         "files": files,
         "body": content[:PREVIEW_CHARACTERS],
         "body_truncated": len(content) > PREVIEW_CHARACTERS,

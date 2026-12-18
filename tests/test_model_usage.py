@@ -13,12 +13,13 @@ from langchain_core.outputs import ChatGeneration, ChatResult, LLMResult
 from langchain_core.tools import tool
 from langgraph.checkpoint.memory import InMemorySaver
 
-from melonclaw.core.agent_controls import build_agent_controls
+from melonclaw.agent.controls import build_agent_controls
+from melonclaw.agent.profile import CHAT_CHILD
 from melonclaw.core.config import Settings
 from melonclaw.core.model_usage import ModelUsageCallback
 from melonclaw.middleware.tool_selection import ToolPoolMiddleware
 from melonclaw.output.events import iter_research_events
-from melonclaw.services.execution_trace import ExecutionTrace
+from melonclaw.output.execution_projection import ExecutionTrace
 from melonclaw.tool.tool_discovery import build_tool_discovery
 
 
@@ -63,11 +64,10 @@ def test_real_stream_observes_summary_but_does_not_show_summary_text():
         settings = Settings(workspace_root=Path('/tmp'), agent_output_reserve=128,
                             agent_summary_keep_tokens=200)
         agent = create_deep_agent(model=model, middleware=build_agent_controls(model, StateBackend(), settings, context_window=2000), checkpointer=InMemorySaver())
-        agent.melonclaw_usage_enabled = True
         messages = [HumanMessage(content='old data ' * 120, id=f'u{i}') for i in range(20)]
         messages.append(HumanMessage(content='answer now', id='latest'))
         events = [e async for e in iter_research_events(agent, {'messages': messages},
-            {'configurable': {'thread_id': 'usage-summary'}}, context=SimpleNamespace(model_id='model'))]
+            {'configurable': {'thread_id': 'usage-summary'}}, usage_enabled=True, context=SimpleNamespace(model_id='model'))]
         ledger = ExecutionTrace(0)
         for event in events:
             ledger.remember(event)
@@ -102,10 +102,9 @@ def test_real_deep_agent_observes_child_calls_and_isolates_counters():
         agent = create_deep_agent(model=model, backend=backend, tools=tools,
             middleware=[*build_agent_controls(model, backend, settings), pool], checkpointer=InMemorySaver(),
             subagents=[{'name': 'researcher', 'description': 'Read data', 'system_prompt': 'child marker', 'tools': tools,
-                        'middleware': build_agent_controls(model, backend, settings, scope='subagent')}])
-        agent.melonclaw_usage_enabled = True
+                        'middleware': build_agent_controls(model, backend, settings, profile=CHAT_CHILD)}])
         events = [e async for e in iter_research_events(agent, {'messages': [HumanMessage(content='read', id='u')]},
-            {'configurable': {'thread_id': 'usage-child'}})]
+            {'configurable': {'thread_id': 'usage-child'}}, usage_enabled=True)]
         assert {e['kind'] for e in events if e['type'] == 'model_usage'} == {'main', 'subagent'}
         assert {e['scope'] for e in events if e['type'] == 'context_usage'} == {'main', 'subagent'}
         snapshot = await agent.aget_state({'configurable': {'thread_id': 'usage-child'}})

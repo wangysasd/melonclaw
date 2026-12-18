@@ -102,6 +102,8 @@ async def transcribe_speech(request: Request) -> JSONResponse:
         async with account_session(request, check_body=False):
             user_id = str(request.state.user.user_id)
         payload = await _read_audio(request, user_id)
+        async with account_session(request, check_body=False):
+            pass
         result = await transcribe_audio(
             user_id, payload, load_settings().deepseek_api_key, disconnected=request.is_disconnected,
         )
@@ -110,7 +112,7 @@ async def transcribe_speech(request: Request) -> JSONResponse:
     return JSONResponse(result)
 
 
-async def _assistant_text(request: Request, body: SynthesizeInput, voice: str) -> str:
+async def _assistant_text(request: Request, body: SynthesizeInput, voice: str, conn) -> str:
     chat = get_chat_service(request)
     storage = chat.runtime.storage
     if storage is None:
@@ -118,7 +120,7 @@ async def _assistant_text(request: Request, body: SynthesizeInput, voice: str) -
     message = await storage.get_visible_message(
         body.conversation_id,
         str(request.state.user.user_id),
-        body.message_id,
+        body.message_id, connection=conn,
     )
     return prepare_speech_text(message, voice)
 
@@ -188,9 +190,9 @@ class _SynthesisResponse(Response):
 async def synthesize_speech(request: Request, body: SynthesizeInput) -> Response:
     check_origin(request)
     try:
-        async with account_session(request):
+        async with account_session(request) as conn:
             voice = normalize_voice(body.voice_id)
-            text = await _assistant_text(request, body, voice)
+            text = await _assistant_text(request, body, voice, conn)
             user_id = str(request.state.user.user_id)
     except ConversationNotFoundError as exc:
         return error_response(exc)

@@ -34,10 +34,10 @@ class MemoryAccounts:
     async def get_user_context(self, user_id):
         return self.users.get(user_id)
 
-    async def active_user(self, user_id):
+    async def active_user(self, user_id, *, connection=None):
         return self.users.get(user_id)
 
-    async def account_password(self, user_id):
+    async def account_password(self, user_id, *, connection=None):
         return self.encoded if user_id in self.users else None
 
     async def set_account_password(self, user_id, encoded):
@@ -60,6 +60,13 @@ class MemoryAccounts:
         return []
 
 
+def account_app():
+    app = create_app()
+    storage = MemoryAccounts()
+    app.state.chat = SimpleNamespace(storage=storage)
+    return app, storage
+
+
 @pytest.mark.parametrize("profile,enabled", [(None, False), ("", False), ("DEV", False), ("prod", False), ("dev", True)])
 def test_profile_gate_and_no_password_echo(monkeypatch, profile, enabled):
     if profile is None:
@@ -67,8 +74,7 @@ def test_profile_gate_and_no_password_echo(monkeypatch, profile, enabled):
     else:
         monkeypatch.setenv("profile", profile)
     async def run():
-        app = create_app()
-        app.state.chat = SimpleNamespace(storage=MemoryAccounts())
+        app, _ = account_app()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             monkeypatch.setenv("MELONCLAW_NAME", " Melon ")
             monkeypatch.delenv("MELONCLAW_OPERATOR_NAME", raising=False)
@@ -92,15 +98,14 @@ def test_profile_gate_and_no_password_echo(monkeypatch, profile, enabled):
 def test_login_switch_admin_logout_and_all_route_guards(monkeypatch):
     monkeypatch.setenv("profile", "dev")
     async def run():
-        app = create_app()
-        storage = MemoryAccounts()
-        app.state.chat = SimpleNamespace(storage=storage)
+        app, storage = account_app()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             paths = ["/api/status", "/api/dev/users", "/api/projects", "/api/admin/users", "/api/conversations/00000000-0000-0000-0000-000000000001/files/content"]
             first = await client.get(paths[0])
             assert first.status_code == 401
             cookie = first.headers.get("set-cookie", "")
             assert cookie.startswith("melonclaw_device=")
+            assert "HttpOnly" in cookie and "SameSite=Lax" in cookie and "Secure" not in cookie
             assert "access_token" not in cookie
             for path in paths[1:]:
                 assert (await client.get(path)).status_code == 401
@@ -130,9 +135,7 @@ def test_login_switch_admin_logout_and_all_route_guards(monkeypatch):
 def test_self_password_confirmation_scope_and_session_revocation(monkeypatch):
     monkeypatch.setenv("profile", "")
     async def run():
-        app = create_app()
-        storage = MemoryAccounts()
-        app.state.chat = SimpleNamespace(storage=storage)
+        app, storage = account_app()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             body = {"current_password": "password-123", "password": "new-password", "confirm_password": "new-password"}
             assert (await client.post("/api/auth/password", json=body)).status_code == 401
@@ -176,7 +179,7 @@ class CountingAccounts(MemoryAccounts):
         super().__init__()
         self.lookups = 0
 
-    async def active_user(self, user_id):
+    async def active_user(self, user_id, *, connection=None):
         self.lookups += 1
         return await super().active_user(user_id)
 
@@ -211,9 +214,7 @@ def test_deleted_user_is_rejected_on_the_next_request(monkeypatch):
     monkeypatch.setenv("profile", "")
 
     async def run():
-        app = create_app()
-        storage = MemoryAccounts()
-        app.state.chat = SimpleNamespace(storage=storage)
+        app, storage = account_app()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             logged = await client.post("/api/auth/login", json={"user_id": "alice", "password": "password-123"})
             use_access_token(client, logged)
@@ -239,11 +240,17 @@ def test_disabled_tenant_lookup_does_not_reject_the_token(monkeypatch):
             use_access_token(client, logged)
             assert (await client.get("/api/status")).status_code == 200
 
-            storage.users["alice"] = replace(storage.users["alice"], tenant_enabled=False)
+            storage.users["alice"] = replace(storage.users["alice"], tenant_enabled=False, tenant_role="owner")
             session = await client.get("/api/auth/session")
             assert session.status_code == 200
             assert session.json()["user_id"] == "alice"
             assert "tenant_enabled" not in session.json()
+            permissions = session.json()["permissions"]
+            assert not permissions["manage_shared_skills"]
+            assert not permissions["manage_shared_mcp"]
+            assert not permissions["manage_global_models"]
+            assert not permissions["manage_providers"]
+            assert not permissions["manage_global_environment"]
             assert (await client.get("/api/status")).status_code == 403
             chat = await client.post(f"/api/conversations/{uuid4()}/messages", json={
                 "user_id": "alice", "request_id": str(uuid4()), "content": "test",
@@ -262,8 +269,7 @@ def test_disabled_tenant_lookup_does_not_reject_the_token(monkeypatch):
 def test_dev_passwordless_token_subject_is_admin(monkeypatch):
     async def issue(profile):
         monkeypatch.setenv("profile", profile)
-        app = create_app()
-        app.state.chat = SimpleNamespace(storage=MemoryAccounts())
+        app, _ = account_app()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             return await client.post("/api/auth/passwordless")
 
@@ -288,8 +294,7 @@ def test_switch_reissues_expiry_and_failure_keeps_the_previous_token(monkeypatch
     monkeypatch.setattr("melonclaw.core.auth_token.time.time", lambda: clock["now"])
 
     async def run():
-        app = create_app()
-        app.state.chat = SimpleNamespace(storage=MemoryAccounts())
+        app, _ = account_app()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             logged = await client.post("/api/auth/login", json={"user_id": "alice", "password": "password-123"})
             old = logged.json()["access_token"]
@@ -324,9 +329,7 @@ def test_self_profile_nickname_update_scope_and_validation(monkeypatch):
             "tenant_name_zh": "用户alice", "tenant_role": "member", "tenant_status": "active",
         })
         assert mapped["display_name"] == "小明"
-        app = create_app()
-        storage = MemoryAccounts()
-        app.state.chat = SimpleNamespace(storage=storage)
+        app, storage = account_app()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://test") as client:
             assert (await client.patch("/api/auth/profile", json={"user_name_zh": "小明"})).status_code == 401
             logged = await client.post("/api/auth/login", json={"user_id": "alice", "password": "password-123"})
@@ -346,5 +349,80 @@ def test_self_profile_nickname_update_scope_and_validation(monkeypatch):
             assert session.json()["user_id"] == "alice"
             assert session.json()["user_name_zh"] == "小明"
             assert storage.users["admin"].user_name_zh == "admin"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "user_id,tenant,role,system,shared",
+    [
+        pytest.param("alice", "team", "member", False, False, id="member"),
+        pytest.param("alice", "team", "owner", False, True, id="tenant-owner"),
+        pytest.param("alice", "team", "admin", False, True, id="tenant-admin"),
+        pytest.param("admin", "team", "owner", False, True, id="wrong-tenant"),
+        pytest.param("admin", "system", "owner", True, True, id="system-admin"),
+        pytest.param("admin", "system", "member", True, False, id="independent-roles"),
+    ],
+)
+def test_session_operation_permissions(monkeypatch, user_id, tenant, role, system, shared):
+    monkeypatch.setenv("profile", "prod")
+
+    async def run():
+        app, storage = account_app()
+        storage.users[user_id] = replace(storage.users[user_id], tenant_id=tenant, tenant_role=role)
+        storage.list_users = AsyncMock(return_value=[])
+        storage.save_account_user = AsyncMock()
+        app.state.chat.users = AsyncMock(return_value={"items": []})
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://test") as client:
+            logged = await client.post("/api/auth/login", json={"user_id": user_id, "password": "password-123"})
+            use_access_token(client, logged)
+            assert (await client.get("/api/dev/users")).status_code == 403
+            app.state.chat.users.assert_not_awaited()
+            storage.list_users.assert_not_awaited()
+            assert (await client.post("/api/auth/switch", json={"user_id": "admin"})).status_code == 403
+            identity = (await client.get("/api/auth/session")).json()
+            assert identity["permissions"] == {
+                "manage_system": system, "manage_shared_skills": shared, "manage_shared_mcp": shared,
+                "manage_global_models": shared, "manage_providers": shared, "manage_global_environment": shared,
+                "moderate_knowledge": system, "manage_other_tasks": system, "switch_user": False,
+                "bind_phone": False,
+            }
+            assert (await client.get("/api/admin/users")).status_code == (200 if system else 403)
+            if not system:
+                denied = await client.patch("/api/admin/users/alice", json={"tenant_id": "team", "user_name_zh": "test"})
+                assert denied.status_code == 403
+                storage.save_account_user.assert_not_awaited()
+
+    asyncio.run(run())
+
+
+def test_dev_directory_and_switch_recompute_current_permissions(monkeypatch):
+    from melonclaw.services.conversations import ConversationService
+
+    monkeypatch.setenv("profile", "dev")
+
+    async def run():
+        app, storage = account_app()
+        storage.users["admin"] = replace(storage.users["admin"], tenant_role="owner")
+        storage.list_users = AsyncMock(return_value=[{"user_id": "alice"}, {"user_id": "admin"}])
+        app.state.chat.users = ConversationService(app.state.chat).users
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://test") as client:
+            use_access_token(client, await client.post("/api/auth/passwordless"))
+            session = (await client.get("/api/auth/session")).json()
+            assert any(cookie.name == "melonclaw_device" and cookie.secure for cookie in client.cookies.jar)
+            assert session["permissions"]["manage_system"] and session["permissions"]["manage_shared_mcp"]
+            use_access_token(client, await client.post("/api/auth/switch", json={"user_id": "alice"}))
+            current = (await client.get("/api/auth/session")).json()["permissions"]
+            assert current["switch_user"] and not current["manage_system"] and not current["manage_shared_mcp"]
+            assert (await client.get("/api/admin/users")).status_code == 403
+            assert len((await client.get("/api/dev/users")).json()["items"]) == 2
+            storage.list_users.assert_awaited_once()
+            monkeypatch.setenv("profile", "prod")
+            with pytest.raises(PermissionError):
+                await app.state.chat.users()
+            storage.list_users.assert_awaited_once()
+            del storage.users["alice"]
+            assert (await client.get("/api/dev/users")).status_code == 401
+            assert (await client.get("/api/auth/session")).status_code == 401
 
     asyncio.run(run())

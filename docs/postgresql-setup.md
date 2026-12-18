@@ -43,7 +43,7 @@ ROLLBACK;
 
 ## 配置应用
 
-返回 [README](../README.md#配置文件)，填写 `.env` 并初始化应用。
+按[应用配置](configuration.md#数据库连接)设置目标，先完成下方扩展检查，再初始化空库。
 使用刚才验证过的连接信息。密码中的特殊字符需进行 URL 百分号编码。
 不要公开连接串或提交 `.env`。
 
@@ -58,4 +58,4 @@ bash ops/setup-pgvector.sh --check          # 只读体检
 bash ops/setup-pgvector.sh --apply          # 在现有应用库启用扩展
 ```
 
-本机 Homebrew 尚未安装扩展文件时，可用 `bash ops/setup-pgvector.sh --apply --install` 一条完成。目标库名由脚本从应用配置自动解析，不需要另建隔离库，也不需要回填库名。脚本不建库、不删库、不改已有库数据，不输出连接串或凭据，也不执行数据库初始化或升级。
+本机 Homebrew 尚未安装扩展文件时，可用 `bash ops/setup-pgvector.sh --apply --install` 一条完成。检查目标库名和 psql 实际连接的主机、端口及角色。即使 --check 返回 0，也要确认目标可达、扩展版本和 vector(1024) 建表探针成功。部署库与专用测试库分开准备，见[隔离复演](database-cutover.md#本机复演)。脚本不建库、不删库、不改已有库数据，不输出连接串或凭据，也不执行数据库初始化或升级。

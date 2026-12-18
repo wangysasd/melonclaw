@@ -1,4 +1,4 @@
-"""知识库管理 API；Cookie 身份由全局依赖校验，目标成员另用 target_user_id。"""
+"""知识库管理 API；JWT 身份由全局依赖校验，目标成员另用 target_user_id。"""
 
 import logging
 from typing import Literal
@@ -11,7 +11,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from melonclaw.api.dependencies import get_chat_service
 from melonclaw.api.errors import error_response
-from melonclaw.core.knowledge import ChunkConfig, is_system_admin
+from melonclaw.core.knowledge import ChunkConfig
+from melonclaw.core.tenants import is_system_admin
 from melonclaw.services.knowledge import KnowledgeService
 
 router = APIRouter()
@@ -83,11 +84,26 @@ def storage(request):
         raise HTTPException(503, "知识库服务尚未就绪，请检查数据库升级与服务状态。") from None
 
 
+# 递归投影 API 契约，新增内部列和旧配方中的端点默认不可见。
+PUBLIC_FIELDS = frozenset("""
+    ok items total page page_size id kb_id kb_name name description owner_user_id owner_name_zh
+    status version role share_scope knowledge_mode active_pipeline_job_id published_document_count
+    chunk_config chunk_size chunk_overlap created_at updated_at user_id user_name_zh tenant_name_zh
+    actor_user_id actor_label action action_label detail display_name active_revision_id source_job
+    operation stage error_code error_summary document_id revision_id title content offset next_offset
+    total_chars is_current revision_no kind chunk_id score matched_terms rrf_score vector_score
+    keyword_score vector_rank keyword_rank start_offset end_offset snippet_end_offset source_locator
+    method block row sheet slide shape source_url citation mode notice branches vector keyword fused
+    sources requested candidate_limit candidates returned below_threshold duration_ms rrf_k
+    fused_candidate_limit degraded branch reason
+""".split())
+
+
 def public_result(value):
     if isinstance(value, list):
         return [public_result(item) for item in value]
     if isinstance(value, dict):
-        return {k: public_result(v) for k, v in value.items() if k != "embedding_model_id"}
+        return {k: public_result(v) for k, v in value.items() if k in PUBLIC_FIELDS}
     return value
 
 
@@ -273,7 +289,7 @@ async def transfer(request: Request, kb_id: UUID, body: TransferRequest):
     )
 
 
-# 导入和下载仍复用当前 Cookie 身份，不接受操作者 user_id。
+# 导入和下载仍复用当前 JWT 身份，不接受操作者 user_id。
 def document_service(request):
     from melonclaw.services.knowledge_documents import KnowledgeDocuments
     return KnowledgeDocuments(get_chat_service(request).runtime.settings, storage(request))

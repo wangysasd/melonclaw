@@ -27,9 +27,12 @@ class ConcurrencyMixin:
                 await connection.close()
                 return None
             return connection
-        except Exception as exc:
-            await connection.rollback()
+        except BaseException as exc:
+            # 已在服务器获得会话锁但本地未收到结果时必须丢弃物理连接。
+            await connection.invalidate()
             await connection.close()
+            if not isinstance(exc, Exception):
+                raise
             raise DatabaseUnavailableError("无法获取会话执行锁。") from exc
 
     async def release_advisory_lock(
@@ -44,6 +47,9 @@ class ConcurrencyMixin:
                 {"lock_key": lock_key},
             )
             await connection.commit()
+        except BaseException:
+            await connection.invalidate()
+            raise
         finally:
             await connection.close()
 
@@ -83,6 +89,9 @@ class ConcurrencyMixin:
                 {"lock_key": lock_key},
             )
             await connection.commit()
+        except BaseException:
+            await connection.invalidate()
+            raise
         finally:
             await connection.close()
 

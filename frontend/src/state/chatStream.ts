@@ -7,6 +7,7 @@ import type {
   AssistantToolCall,
   AttachmentSummary,
   DisplayEvent,
+  ExecutionSnapshot,
   Message,
   MessageModel,
   MessageStatus,
@@ -61,9 +62,11 @@ export interface ChatMessage {
   /** completed 的助手消息按 Markdown 渲染。 */
   markdown: boolean;
   /** 工具/子代理轨迹事件，与最终回复分层展示。 */
-  events: DisplayEvent[];
+  run_id?: string;
+  through?: number;
+  observations: DisplayEvent[];
   /** 根 Agent 的有序 AIMessage steps；正文 content 只保存最终答复。 */
-  assistantSteps: AssistantStep[];
+  steps: AssistantStep[];
   /** 独立持久化的 GenUI 卡片列表。 */
   uiSpecs?: GenUISpec[];
   artifacts: AssetRef[];
@@ -100,6 +103,7 @@ export interface ChatState {
 }
 
 export type ChatAction =
+  | { type: "snapshot"; messageId: string; snapshot: Partial<ExecutionSnapshot>; uiSpecs?: GenUISpec[]; duration?: number | null }
   | { type: "sync"; state: ChatState }
   | { type: "batch"; actions: ChatAction[] }
   | { type: "reset"; conversationId: string | null }
@@ -144,7 +148,7 @@ export type ChatAction =
       type: "completed";
       messageId: string;
       content: string;
-      assistantSteps: AssistantStep[];
+      steps: AssistantStep[];
       uiSpecs?: GenUISpec[];
       artifacts: AssetRef[];
       executionDurationMs?: number | null;
@@ -202,12 +206,12 @@ function updateAssistantById(
 }
 
 function upsertAssistantStep(message: ChatMessage, step: AssistantStep): ChatMessage {
-  const steps = [...message.assistantSteps];
+  const steps = [...message.steps];
   const existing = steps.findIndex((item) => item.id === step.id);
   if (existing >= 0) steps[existing] = { ...steps[existing], ...step };
   else steps.push(step);
   steps.sort((left, right) => left.ordinal - right.ordinal);
-  return { ...message, assistantSteps: steps };
+  return { ...message, steps: steps };
 }
 
 function updateStep(
@@ -215,10 +219,10 @@ function updateStep(
   stepId: string,
   update: (step: AssistantStep) => AssistantStep,
 ): ChatMessage {
-  const steps = message.assistantSteps.map((step) =>
+  const steps = message.steps.map((step) =>
     step.id === stepId ? update(step) : step,
   );
-  return { ...message, assistantSteps: steps };
+  return { ...message, steps: steps };
 }
 
 function statusFromToolCalls(
@@ -259,17 +263,18 @@ export function historyMessage(item: Message, activeForSnapshot: boolean): ChatM
     id: item.id, seq: item.seq, role: item.role === "user" ? "user" : "assistant", content,
     status: item.status, errorCode: item.error_code, timestamp: item.created_at ?? null,
     taskContext: item.display_metadata ?? undefined,
-    markdown: item.role !== "user", events: item.display_metadata?.events ?? [],
-    assistantSteps: item.assistant_steps, uiSpecs: item.ui_specs ?? [], artifacts: item.artifacts, phases: [],
+    markdown: item.role !== "user", observations: item.execution_snapshot.observations ?? [],
+    run_id: item.execution_snapshot.run_id, through: item.execution_snapshot.through,
+    steps: item.execution_snapshot.steps ?? [], uiSpecs: item.ui_specs ?? [], artifacts: item.artifacts, phases: [],
     model: item.model ?? null, executionDurationMs: item.execution_duration_ms,
-    timings: item.display_metadata?.timings, startedAt: fromIso(item.created_at),
+    timings: item.execution_snapshot.timings, startedAt: fromIso(item.created_at),
     completedAt: null, attachments: item.attachments ?? [],
   };
 }
 
 /** 中断等待交互时把运行中的 step/工具标为 waiting，与终态回显保持一致。 */
 function markInteractionWaiting(message: ChatMessage): ChatMessage {
-  const steps = message.assistantSteps.map((step) => ({
+  const steps = message.steps.map((step) => ({
     ...step,
     status: step.status === "streaming" || step.status === "running"
       ? ("waiting" as const)
@@ -278,7 +283,7 @@ function markInteractionWaiting(message: ChatMessage): ChatMessage {
       tool.status === "running" ? { ...tool, status: "waiting" as const } : tool,
     ),
   }));
-  return { ...message, status: "interrupted", markdown: true, assistantSteps: steps };
+  return { ...message, status: "interrupted", markdown: true, steps: steps };
 }
 
 export function reducer(state: ChatState, action: ChatAction): ChatState {
@@ -310,7 +315,7 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
         if (saved.status === "pending" || saved.status === "streaming") {
           return {
             ...saved,
-            assistantSteps: preview.assistantSteps,
+            steps: preview.steps,
             uiSpecs: preview.uiSpecs,
             errorCode: "network_disconnected",
           };
@@ -339,8 +344,8 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
         const live = byId.get(fresh.id);
         if (live && live.content === fresh.content && live.status === fresh.status && live.seq === fresh.seq
           && live.errorCode === fresh.errorCode && JSON.stringify(live.taskContext) === JSON.stringify(fresh.taskContext)
-          && JSON.stringify(live.assistantSteps) === JSON.stringify(fresh.assistantSteps)
-          && JSON.stringify(live.events) === JSON.stringify(fresh.events)) continue;
+          && JSON.stringify(live.steps) === JSON.stringify(fresh.steps)
+          && JSON.stringify(live.observations) === JSON.stringify(fresh.observations)) continue;
         byId.set(fresh.id, live && !fresh.taskContext?.task_run && (live.status === "streaming" || live.optimistic)
           ? { ...live, seq: fresh.seq } : fresh);
       }
@@ -384,7 +389,7 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
               id: action.assistantMessageId,
               status: "streaming",
               model: action.model ?? message.model,
-              assistantSteps: message.assistantSteps,
+              steps: message.steps,
               startedAt: action.resuming ? Date.now() - (message.executionDurationMs ?? 0) : message.startedAt ?? Date.now(),
               timings: { preparation_ms: (action.resuming ? message.timings?.preparation_ms ?? 0 : 0) +
                 (action.preparationDurationMs ?? 0), activities: action.resuming ? message.timings?.activities ?? [] : [] },
@@ -420,7 +425,7 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
       return {
         ...state,
         messages: updateAssistantById(state, action.messageId, (message) => {
-          const known = message.assistantSteps.some((step) => step.id === action.step.id);
+          const known = message.steps.some((step) => step.id === action.step.id);
           // 已结束的运行只接受已知步骤的更新，避免迟到事件凭空长出新的执行步骤。
           if (isTerminalStatus(message.status) && !known) return message;
           return upsertAssistantStep(message, action.step);
@@ -525,9 +530,19 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
         ...state,
         messages: upsertLastAssistant(state, (message) => ({
           ...(["model_usage", "context_usage"].includes(action.event.type) ? message : appendPhase(message, "processing")),
-          events: mergeDisplayEvent(message.events, action.event),
+          observations: mergeDisplayEvent(message.observations, action.event),
         })),
       };
+    case "snapshot":
+      return { ...state, messages: state.messages.map(message => {
+        if (message.role !== "assistant" || message.id !== action.messageId) return message;
+        const snapshot = action.snapshot;
+        if (message.run_id === snapshot.run_id && (message.through ?? 0) > (snapshot.through ?? 0)) return message;
+        return { ...message, run_id: snapshot.run_id, through: snapshot.through,
+          steps: snapshot.steps ?? message.steps, observations: snapshot.observations ?? message.observations,
+          timings: snapshot.timings ?? message.timings, uiSpecs: action.uiSpecs ?? message.uiSpecs,
+          executionDurationMs: action.duration ?? message.executionDurationMs };
+      }) };
     case "completed":
       return {
         ...state,
@@ -544,7 +559,7 @@ export function reducer(state: ChatState, action: ChatAction): ChatState {
                 markdown: true,
                 completedAt: message.completedAt ?? Date.now(),
                 // completed 携带服务端已落库的完整快照，终态只认这一份权威数据。
-                assistantSteps: action.assistantSteps,
+                steps: action.steps,
                 uiSpecs: action.uiSpecs ?? message.uiSpecs ?? [],
                 artifacts: action.artifacts,
                 optimistic: false,

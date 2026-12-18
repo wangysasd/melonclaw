@@ -1,3 +1,4 @@
+import { createRequestId } from "../lib/requestId";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Empty, Popover, Space, Spin, Table, Tag, Typography } from "antd";
 import { knowledgeApi, type KnowledgeBase, type KnowledgeDocument, type KnowledgeDocumentJob } from "../api/knowledge";
@@ -137,7 +138,7 @@ export function KnowledgeDocuments({ base }: { base: KnowledgeBase }) {
     </div>
     <input ref={input} type="file" hidden accept={documentAccept} aria-label="选择文档文件" onChange={(e) => {
       const file = e.target.files?.[0]; e.target.value = "";
-      if (file) void upload({ file, requestId: crypto.randomUUID(), documentId: replacing.current });
+      if (file) void upload({ file, requestId: createRequestId(), documentId: replacing.current });
     }} />
     {blocked ? <Alert type="info" showIcon title="本库正在处理资料。已发布原文仍可检索和下载，请等待实际结束后再上传。" /> : null}
     {error ? <Alert type="error" title={error} /> : null}
@@ -166,7 +167,7 @@ export function KnowledgeDocuments({ base }: { base: KnowledgeBase }) {
         {doc.active_revision_id ? <Button onClick={() => void run(() => knowledgeApi.download(base.id, doc))}>下载原件</Button> : null}
         {editable ? <>
           <Button disabled={uploading || blocked || sourceLive} onClick={() => choose(doc.id)}>替换</Button>
-          {retry ? <Button disabled={blocked} onClick={() => void run(() => knowledgeApi.documentAction(base.id, doc.id, "retry", crypto.randomUUID()))}>重试原文</Button> : null}
+          {retry ? <Button disabled={blocked} onClick={() => void run(() => knowledgeApi.documentAction(base.id, doc.id, "retry", createRequestId()))}>重试原文</Button> : null}
           {sourceLive ? <Button onClick={() => void run(() => knowledgeApi.documentAction(base.id, doc.id, "cancel"))}>取消处理</Button> : null}
           <Button danger disabled={blocked} onClick={() => modal.confirm({ ...deleteConfirmation({ title: "删除文档？", name: doc.display_name, metadata: "知识库文档", icon: <Icon name="book-open" size={20} />, description: "删除后立即停止访问并取消处理，历史聊天中的内容无法追回。" }), onOk: () => run(() => knowledgeApi.documentAction(base.id, doc.id, "delete")) })}>删除</Button>
         </> : null}

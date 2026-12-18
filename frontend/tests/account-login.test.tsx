@@ -1,3 +1,4 @@
+import { authEvents } from "../src/api/authLifecycle";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import { LoginPage } from "../src/components/LoginPage";
@@ -10,6 +11,12 @@ vi.mock("../src/api/auth", () => ({
   loginWithSms: vi.fn(), registerAccount: vi.fn(), resetPasswordWithSms: vi.fn(), sendSmsChallenge: vi.fn(),
   AUTH_EVENT: "melonclaw-auth-change", AUTH_STORAGE: "melonclaw.auth-change",
 }));
+function enableSmsRegistration() {
+  vi.mocked(auth.getAuthConfig).mockResolvedValue({
+    passwordless: false, assistant_name: "Melon", registration: true, sms_login: true,
+  });
+}
+
 beforeEach(() => {
   vi.resetAllMocks();
   sessionStorage.clear();
@@ -17,17 +24,13 @@ beforeEach(() => {
   Object.defineProperty(window, "matchMedia", { writable: true, value: vi.fn().mockImplementation(() => ({ matches: false, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn() })) });
 });
 
-it("shows a complaint entry on both login brands", async () => {
-  const melon = render(<LoginPage />);
+it("shows a complaint entry on MelonClaw login", async () => {
+  render(<LoginPage />);
   expect(await screen.findByRole("button", { name: "意见反馈" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "意见反馈" }).className).toContain("login-report-entry");
   expect(screen.getByRole("link", { name: "隐私说明" }).getAttribute("href")).toBe("/privacy");
-  melon.unmount();
-  render(<LoginPage rms />);
-  expect(screen.getByAltText("RMS")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "意见反馈" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "隐私说明" }).getAttribute("href")).toBe("/privacy");
-  expect(screen.queryByText("开启智能协作")).toBeNull();
+  expect(screen.getByAltText("MelonClaw")).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "开启智能协作" })).toBeTruthy();
 });
 
 it("shows logo and password form without development text or passwordless by default", async () => {
@@ -69,9 +72,7 @@ it("hides sms and registration until the server enables them", async () => {
 });
 
 it("switches entries, counts down, and clears a code when the phone changes", async () => {
-  vi.mocked(auth.getAuthConfig).mockResolvedValue({
-    passwordless: false, assistant_name: "Melon", registration: true, sms_login: true,
-  });
+  enableSmsRegistration();
   vi.mocked(auth.sendSmsChallenge).mockResolvedValue({ challenge_id: "a".repeat(32), expires_in: 300, resend_after: 60 });
   render(<LoginPage />);
   fireEvent.click(await screen.findByRole("button", { name: "短信验证码登录" }));
@@ -93,9 +94,7 @@ it("switches entries, counts down, and clears a code when the phone changes", as
 });
 
 it("opens privacy without sending a code and restores the sms form", async () => {
-  vi.mocked(auth.getAuthConfig).mockResolvedValue({
-    passwordless: false, assistant_name: "Melon", registration: true, sms_login: true,
-  });
+  enableSmsRegistration();
   const view = render(<LoginPage />);
   fireEvent.click(await screen.findByRole("button", { name: "短信验证码登录" }));
   fireEvent.change(screen.getByRole("textbox", { name: "手机号" }), { target: { value: "13800138000" } });
@@ -114,10 +113,13 @@ it("saves password form draft when opening the footer privacy link", async () =>
   const view = render(<LoginPage />);
   await waitFor(() => expect(auth.getAuthConfig).toHaveBeenCalled());
   fireEvent.change(screen.getByLabelText("用户 ID"), { target: { value: "bob" } });
+  fireEvent.change(screen.getByLabelText("密码"), { target: { value: "private-input" } });
   fireEvent.click(screen.getByRole("link", { name: "隐私说明" }));
   view.unmount();
   render(<LoginPage />);
   expect(await screen.findByDisplayValue("bob")).toBeTruthy();
+  expect((screen.getByLabelText("密码") as HTMLInputElement).value).toBe("");
+  expect(JSON.stringify(sessionStorage)).not.toContain("private-input");
 });
 
 it("keeps the service notice during a retry and opens login after recovery", async () => {
@@ -151,15 +153,13 @@ it("clears protected content on expiry and uses the server identity after a tab 
   await screen.findByText("当前:alice");
   expect(screen.queryByText("当前:admin")).toBeNull();
   vi.mocked(auth.getAuthSession).mockRejectedValue(new ApiError(401, "请先登录"));
-  window.dispatchEvent(new Event("melonclaw-auth-expired"));
+  authEvents.dispatchEvent(new Event("melonclaw-auth-expired"));
   await screen.findByLabelText("用户 ID");
   expect(screen.queryByText("当前:alice")).toBeNull();
 });
 
 it("resets password via sms verification code and returns to password login", async () => {
-  vi.mocked(auth.getAuthConfig).mockResolvedValue({
-    passwordless: false, assistant_name: "Melon", registration: true, sms_login: true,
-  });
+  enableSmsRegistration();
   vi.mocked(auth.sendSmsChallenge).mockResolvedValue({ challenge_id: "b".repeat(32), expires_in: 300, resend_after: 60 });
   vi.mocked(auth.resetPasswordWithSms).mockResolvedValue({ ok: true, user_id: "alice" });
   render(<LoginPage />);

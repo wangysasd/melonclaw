@@ -4,13 +4,12 @@ import asyncio
 import json
 import os
 from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
-from sqlalchemy import insert, select, text
-from sqlalchemy.ext.asyncio import create_async_engine
+from isolated_postgres import isolated_engine
+from resource_turn import resource_turn
+from sqlalchemy import insert, select
 
-from melonclaw.database.connection import normalize_async_database_url
 from melonclaw.database.schema import mcp_install_drafts, mcp_servers, metadata, tenants, users
 from melonclaw.repository.mappers import _now
 from melonclaw.repository.repository import BusinessRepository
@@ -22,12 +21,8 @@ from melonclaw.services.mcp_install import ChatMcpInstallService
 @pytest.mark.skipif(not os.getenv("MELONCLAW_TEST_DATABASE_URL"), reason="需要隔离验证数据库连接")
 def test_chat_mcp_install_transaction_and_race():
     async def run():
-        schema = "test_chat_mcp_" + uuid4().hex
-        engine = create_async_engine(normalize_async_database_url(os.environ["MELONCLAW_TEST_DATABASE_URL"]),
-                                     connect_args={"server_settings": {"search_path": f"{schema},public"}})
-        try:
+        async with isolated_engine() as engine:
             async with engine.begin() as connection:
-                await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
                 await connection.run_sync(metadata.create_all)
                 await connection.execute(insert(tenants).values(tenant_id="test", tenant_name_zh="测试", created_at=_now()))
                 await connection.execute(insert(users).values(user_id="admin", tenant_id="test", user_name_zh="管理员", tenant_role="admin", created_at=_now()))
@@ -38,9 +33,10 @@ def test_chat_mcp_install_transaction_and_race():
             chat = SimpleNamespace(runtime=SimpleNamespace(require_ready=lambda: storage, mcp_discovery=McpDiscoveryCoordinator()),
                                    conversations=SimpleNamespace(resolve_user=storage.get_user_context))
             provider = ChatMcpInstallService(chat)
-            _, items = parse_chat_mcp(json.dumps({"mcpServers": {"demo": {"url": "https://example.test/mcp", "headers": {"Authorization": "Bearer fixture-only"}}}}),
+            clean, items = parse_chat_mcp(json.dumps({"mcpServers": {"demo": {"url": "https://example.test/mcp", "headers": {"Authorization": "Bearer fixture-only"}}}}),
                                       user_id="admin", conversation_id=str(cid), request_id="req")
-            await storage.stage_mcp_drafts("admin", cid, items)
+            context.request_id = "req"
+            await resource_turn(storage, context, clean, mcp=items)
             preview = await provider.prepare(context, items[0]["id"], True, [])
             assert preview["status"] == "prepared"
             preview2 = await provider.prepare(context, items[0]["id"], False, None)
@@ -61,8 +57,39 @@ def test_chat_mcp_install_transaction_and_race():
             assert (await storage.list_visible_mcp_rows("admin"))[0]["user_enabled"] is None
             pending = await storage.get_mcp_install_draft(preview2["installation"]["draft_id"], "admin", cid)
             assert pending["installed_id"] is None
-        finally:
-            async with engine.begin() as connection:
-                await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
-            await engine.dispose()
+    asyncio.run(run())
+
+
+@pytest.mark.skipif(not os.getenv("MELONCLAW_TEST_DATABASE_URL"), reason="需要隔离 PostgreSQL")
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+def test_draft_and_message_rollback_together(monkeypatch, failure):
+    from sqlalchemy import func
+    from test_environment_api import environment_api
+
+    from melonclaw.database.schema import chat_messages, environment_operations
+    from melonclaw.services.environment_chat import ChatEnvironmentService, parse_environment_chat
+
+    async def run():
+        async with environment_api() as (_, storage):
+            cid = (await storage.create_conversation("alice", None))["id"]
+            context = SimpleNamespace(user_id="alice", conversation_id=cid, request_id="rollback")
+            args = vars(context)
+            _, draft = parse_environment_chat("设置环境变量 CHAT_KEY=fixture", **args)
+            _, items = parse_chat_mcp(json.dumps({"mcpServers": {"demo": {"url": "https://example.test"}}}), **args)
+            env = ChatEnvironmentService(SimpleNamespace(runtime=SimpleNamespace(require_ready=lambda: storage)))
+            change = await env.prepare_input(draft, await storage.get_user_context("alice"))
+            original = storage._stage_mcp_drafts
+
+            async def inject(*args):
+                await original(*args)
+                raise failure()
+
+            monkeypatch.setattr(storage, "_stage_mcp_drafts", inject)
+            with pytest.raises(failure):
+                await resource_turn(storage, context, "masked", environment=change, mcp=items)
+            async with storage.engine.connect() as conn:
+                for table in (chat_messages, mcp_install_drafts, environment_operations):
+                    assert not await conn.scalar(select(func.count()).select_from(table))
+            monkeypatch.setattr(storage, "_stage_mcp_drafts", original)
+            await resource_turn(storage, context, "masked", environment=change, mcp=items)
     asyncio.run(run())

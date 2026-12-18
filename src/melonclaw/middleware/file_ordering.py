@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
+from deepagents.backends.utils import validate_path
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ToolCallRequest
 from langchain_core.messages import AIMessage, ToolMessage
@@ -32,7 +33,11 @@ class FileOperationOrderingMiddleware(AgentMiddleware):
             args = tool_call.get("args")
             path = args.get("file_path") if isinstance(args, Mapping) else None
             if tool_call.get("name") in _MUTATING_FILE_TOOLS and isinstance(path, str):
-                mutated_paths.add(path)
+                try:
+                    mutated_paths.add(validate_path(path))
+                except ValueError:
+                    # 无效路径留给文件工具按原有权限规则拒绝。
+                    continue
         return mutated_paths
 
     @classmethod
@@ -42,7 +47,13 @@ class FileOperationOrderingMiddleware(AgentMiddleware):
             return None
         args = tool_call.get("args")
         file_path = args.get("file_path") if isinstance(args, Mapping) else None
-        if not isinstance(file_path, str) or file_path not in cls._mutated_paths(request.state):
+        if not isinstance(file_path, str):
+            return None
+        try:
+            canonical = validate_path(file_path)
+        except ValueError:
+            return None
+        if canonical not in cls._mutated_paths(request.state):
             return None
         return ToolMessage(
             content=(

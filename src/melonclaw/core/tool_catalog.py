@@ -57,6 +57,6 @@ def selection_turn(state: Any, context: Any = None) -> str:
     return str(message.id) if message is not None and message.id else ""
 
 
-def catalog_fingerprint(tools: list[Any]) -> str:
+def catalog_fingerprint(tools: list[Any], *, scope: str, pool_size: int) -> str:
     catalog = sorted((t.name, t.description, t.args) for t in tools)
-    return hashlib.sha256(json.dumps(catalog, sort_keys=True, default=str).encode()).hexdigest()
+    return hashlib.sha256(json.dumps((scope, "discovery", pool_size, catalog), sort_keys=True, default=str).encode()).hexdigest()
