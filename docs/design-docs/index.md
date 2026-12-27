@@ -7,7 +7,7 @@
 - [用户／租户管理与开发登录](user-management-login.md)
 - [JWT 登录](jwt-login.md)
 - [用户唯一租户归属](one-tenant-per-user.md)
-- [短信注册与登录](sms-registration-login.md)
+- [短信注册与登录](sms-registration-login.md)（含可选注册邀请码）
 - [隐私政策与个人信息申请](privacy-notice.md)
 - [安全审计日志](security-audit-log.md)
 - [投诉举报与反馈](reports.md)

@@ -31,8 +31,7 @@ JWT → 当前 active 用户 → users.tenant_id → 租户
 
 首次建库执行 `uv run melonclaw-db-init`，保留数据升级执行已登记的 `uv run melonclaw-db-update`；首次初始化后按 [README](../../README.md#快速启动) 完成管理员登录并及时改密。单纯通过管理页面修改用户租户，不需要清库或清理工作区。
 
-测试见 tests/test_schema.py、tests/test_tenant_contract.py、tests/test_accounts_postgres.py。完整界面、API、运行及并发边界见[用户管理与开发登录](user-management-login.md)。
-
+测试见 tests/test_schema.py、tests/test_tenant_contract.py。完整界面、API、运行及并发边界见[用户管理与开发登录](user-management-login.md)。
 
 ### 知识库账户联动（2026-11-06）
 

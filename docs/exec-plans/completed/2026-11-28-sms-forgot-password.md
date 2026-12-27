@@ -46,7 +46,7 @@
 
 - 通过：`scripts/check.sh` 全部通过（`git diff --check`、`compileall`、`pytest` 含架构依赖与文档链接校验、`ruff`、`uv lock --check`、`eslint`、`tsc --noEmit`、`vitest`）。
 - 覆盖：`tests/test_sms_auth.py` 覆盖模板回退与显式指定、短信关闭 403、跨站 403、多余字段 422、密码不一致/过短前置校验、跨用途拒绝、错误码重试、锁冲突退回重试、重置后旧密码失效与新密码登录、既有 JWT 保留、重放拒绝、未绑定号码消费拒绝、已删除用户拒绝、`registration_verifications` 不变及审计脱敏；`frontend/tests/account-login.test.tsx` 覆盖短信关闭隐藏入口、找回密码完整流程、返回密码登录预填用户 ID、成功提示与隐私说明草稿恢复。
-- 跳过：`tests/test_sms_postgres.py`（未配置 `MELONCLAW_TEST_DATABASE_URL`，隔离 PostgreSQL 升级用例跳过，不计作通过）。
+- 跳过：`tests/test_sms_postgres.py`（未配置专用测试库连接，隔离 PostgreSQL 升级用例跳过，不计作通过）。
 - 未运行：真实阿里云短信发送与浏览器实机端到端验证。
 
 ## 风险与依赖

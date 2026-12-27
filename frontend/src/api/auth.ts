@@ -32,6 +32,7 @@ export interface AuthConfig {
   passwordless: boolean;
   assistant_name: string;
   registration: boolean;
+  invite_code_required: boolean;
   sms_login: boolean;
   operator_name?: string;
   operator_email?: string;
@@ -73,6 +74,7 @@ export async function loginWithSms(phone: string, challenge_id: string, code: st
   notifyAuthChange();
 }
 export async function registerAccount(body: {
+  invite_code?: string;
   user_id: string; password: string; confirm_password: string; phone: string; challenge_id: string; code: string;
 }) {
   const result = await apiRequest<{ access_token: string }>("/api/auth/register", { method: "POST", body });

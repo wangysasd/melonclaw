@@ -47,7 +47,7 @@
 - 通过：`tests/test_sms_auth.py`、`tests/test_sms_provider.py`、`frontend/tests/account-login.test.tsx`。供应商替身覆盖成功、错误码、发送超时、`UNKNOWN`、重发失效、跨用途、频控、并发提交、首次绑号、重复号码、删除用户和停用租户。
 - 通过：临时数据库 `melonclaw_sms_it_fe0686573bb0` 上的 `tests/test_sms_postgres.py`（1 passed）。测完已删除该库，没有使用现有业务库。
 - `scripts/check.sh` 最近一次：编译、ruff、锁文件、eslint、类型检查通过。pytest 在该次运行中有 1 个 `tests/test_operator_contact.py` 失败，单独重跑 3 passed。vitest 中知识库管理和定时任务用例失败或超时，这些文件同时有其他未完成改动。短信登录测试在该次之外单独通过。
-- 跳过：`scripts/check.sh` 的 pytest 未设置 `MELONCLAW_TEST_DATABASE_URL`，因此套件内的 `tests/test_sms_postgres.py` 被跳过。
+- 跳过：`scripts/check.sh` 的 pytest 未设置专用测试库连接，因此套件内的 `tests/test_sms_postgres.py` 被跳过。
 - 未运行：真实阿里云发信和浏览器里的完整登录。没有测试号码授权，也没有改动现有业务库。
 
 ## 风险与依赖

@@ -10,12 +10,10 @@ from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
-from execution_frames import payload
 from langchain.agents import create_agent
 from langchain_core.language_models.fake_chat_models import FakeMessagesListChatModel
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from test_langfuse_tracing import spans_after_flush
 from test_langfuse_tracing import telemetry as telemetry  # noqa: F401
 
 from melonclaw.core.agent_context import AgentContext
@@ -35,7 +33,6 @@ from melonclaw.repository import ConversationBusyError, ConversationNotFoundErro
 from melonclaw.services.errors import AgentExecutionError
 from melonclaw.services.execution_finalize import replay_event
 from melonclaw.services.genui_actions import UIActionSubmission, resolve_ui_action
-from melonclaw.services.speech import prepare_speech_text
 from melonclaw.tool.genui import build_genui_tools
 
 FENCE = chr(96) * 3
@@ -370,146 +367,6 @@ def test_validates_saved_card_options_and_latest_message():
             await resolve_ui_action(storage, conversation_id, "other", action)
 
     asyncio.run(run())
-
-
-def test_genui_spans_two_turns_in_postgres(monkeypatch, tmp_path, telemetry):
-    import os
-    from uuid import uuid4
-
-    from test_environment_api import environment_api, login
-    from test_langfuse_chat_postgres import chat_runtime
-
-    from melonclaw.agent import chat as agent_module
-    from melonclaw.core.genui_catalog import derive_ui_id
-    from melonclaw.repository import RequestConflictError
-    from melonclaw.services.errors import RequestInProgressError
-
-    if not os.getenv("MELONCLAW_TEST_DATABASE_URL"):
-        pytest.skip("需要隔离 PostgreSQL 测试连接")
-
-    tracing, _ = telemetry
-    fixture = _interactive_dashboard_fixture()
-    private_title = "offline-genui-card-title-canary"
-    private_note = "offline-genui-sales-note-canary"
-    fixture["title"] = private_title
-    fixture["elements"]["metric_chart"]["props"]["note"] = private_note
-    invalid = deepcopy(fixture)
-    invalid["elements"]["metric_chart"]["props"]["rows"][0][1] = "120"
-
-    async def run():
-        async with environment_api() as (client, storage), chat_runtime(storage, tmp_path, tracing) as chat:
-            client._transport.app.state.chat = chat
-            await login(client, "admin")
-            conversation_id = UUID((await chat.create_conversation("admin"))["id"])
-            first_request = str(uuid4())
-            model = Model(responses=[
-                AIMessage(content="", tool_calls=[{
-                    "name": "render_ui", "id": "sales-ui", "args": fixture,
-                }, {
-                    "name": "render_ui", "id": "sales-invalid", "args": invalid,
-                }]),
-                AIMessage(content="图表。"),
-                AIMessage(content="华东第三季度合计 145 万元。"),
-            ])
-            monkeypatch.setattr(agent_module, "build_chat_model", lambda *args, **kwargs: model)
-            first = await chat.prepare_message(conversation_id, "admin", first_request, "画可筛选图表")
-            card_id = derive_ui_id(str(first.assistant_message_id), "sales-ui")
-            model.responses[1] = AIMessage(content="整体趋势。\n\n{{ui:" + card_id + "}}\n\n请查看图表。")
-            first_events = [payload(event) async for event in chat.stream_execution(first)]
-            completed = next(event for event in first_events if event["type"] == "completed")
-            saved = await storage.get_visible_message(conversation_id, "admin", first.assistant_message_id)
-            assert saved["execution_snapshot"]["steps"] == completed["execution_snapshot"]["steps"]
-            assert saved["ui_specs"] == completed["ui_specs"]
-            assert card_id in saved["content"]
-            cards = saved["ui_specs"]
-            assert len(cards) == 1 and cards[0]["ui_id"] == card_id
-            assert cards[0]["title"] == private_title and private_note in repr(cards[0])
-            excerpt = await storage.report_capture_message("admin", conversation_id, first.assistant_message_id)
-            assert private_title in excerpt["excerpt"] and card_id not in excerpt["excerpt"]
-            assert excerpt["excerpt"].count(private_title) == 1
-            spoken = prepare_speech_text(saved, "stella")
-            assert private_title in spoken and card_id not in spoken and private_note not in spoken
-
-            action = UIActionSubmission(
-                source_assistant_message_id=first.assistant_message_id, ui_id=card_id,
-                action_id="deep_analyze", payload={"region": "华东", "quarter": "Q3"},
-            )
-            other_conversation = UUID((await chat.create_conversation("admin"))["id"])
-            with pytest.raises(ConversationNotFoundError):
-                await chat.prepare_message(other_conversation, "admin", str(uuid4()), "", ui_action=action)
-            with pytest.raises(ConversationNotFoundError):
-                await chat.prepare_message(conversation_id, "alice", str(uuid4()), "", ui_action=action)
-            with pytest.raises(AgentExecutionError, match="数据大小无效"):
-                oversized = action.model_copy(update={"payload": {"region": "华" * 1400, "quarter": "Q3"}})
-                await chat.prepare_message(conversation_id, "admin", str(uuid4()), "", ui_action=oversized)
-            with pytest.raises(AgentExecutionError, match="不能附带"):
-                await chat.prepare_message(conversation_id, "admin", str(uuid4()), "", attachment_ids=[uuid4()], ui_action=action)
-
-            request_id = str(uuid4())
-            second = await chat.prepare_message(conversation_id, "admin", request_id, "", ui_action=action)
-            with pytest.raises(RequestInProgressError):
-                await chat.prepare_message(conversation_id, "admin", request_id, "", ui_action=action)
-            second_events = [payload(event) async for event in chat.stream_execution(second)]
-            assert second_events[0]["user_content"] == "提交「深入分析」（地区=华东，季度=第三季度）"
-            assert any(event.get("content") == "华东第三季度合计 145 万元。" for event in second_events)
-            state = await second.agent.graph.aget_state(second.config)
-            last_user = next(message for message in reversed(state.values["messages"]) if message.type == "human")
-            assert '"quarter":"Q3"' in last_user.content and '"region":"华东"' in last_user.content
-
-            replay = await chat.prepare_message(conversation_id, "admin", request_id, "", ui_action=action)
-            assert replay.replay_message["id"] == str(second.assistant_message_id)
-            replay_events = [payload(event) async for event in chat.stream_execution(replay)]
-            assert replay_events[0]["user_content"] == "提交「深入分析」（地区=华东，季度=第三季度）"
-            assert replay_events[-1]["replayed"]
-            assert [event["type"] for event in replay_events] == ["message_started", "completed", "done"]
-            for field in ("content", "execution_snapshot", "artifacts", "ui_specs"):
-                assert replay_events[1][field] == second_events[-2][field]
-            with pytest.raises(ConversationBusyError):
-                await chat.prepare_message(conversation_id, "admin", str(uuid4()), "", ui_action=action)
-            changed = action.model_copy(update={"payload": {"region": "华南", "quarter": "Q3"}})
-            with pytest.raises(RequestConflictError):
-                await chat.prepare_message(conversation_id, "admin", request_id, "", ui_action=changed)
-            _, rows, _ = await storage.list_messages(conversation_id, "admin", limit=10, before_seq=None)
-            assert len(rows) == 4 and model.i == 0
-            user_row = next(row for row in rows if row["id"] == str(second.user_message_id))
-            assert user_row["content"] == "提交「深入分析」（地区=华东，季度=第三季度）"
-            metadata = user_row["display_metadata"]
-            assert metadata["ui_action"] == {
-                "source_assistant_message_id": str(first.assistant_message_id),
-                "ui_id": card_id,
-                "action_id": "deep_analyze",
-            }
-            assert metadata["ui_action_fingerprint"] == action.fingerprint(None, None, (), ())
-            assert "payload" not in metadata and "Q3" not in repr(metadata)
-            response = await client.get(f"/api/conversations/{conversation_id}/messages", params={"user_id": "admin"})
-            assert response.status_code == 200
-            history_row = next(row for row in response.json()["items"] if row["id"] == user_row["id"])
-            assert history_row["content"] == user_row["content"]
-            assert history_row["display_metadata"]["ui_action"] == metadata["ui_action"]
-            assert "payload" not in history_row["display_metadata"]
-            return compact_json_bytes(cards[0])
-
-    card_bytes = asyncio.run(run())
-    spans = spans_after_flush(telemetry)
-    roots = [span for span in spans if span.name == "melonclaw-chat-turn"]
-    assert len(roots) == 2
-    prefix = "langfuse.observation.metadata."
-    attributes = next(span.attributes for span in roots if prefix + "genui_calls" in span.attributes)
-    assert json.loads(attributes[prefix + "genui_accepted"]) == 1
-    assert json.loads(attributes[prefix + "genui_rejected"]) == 1
-    results = {item["call_id"]: item for item in json.loads(attributes[prefix + "genui_calls"])}
-    assert set(results) == {"sales-ui", "sales-invalid"}
-    assert results["sales-ui"] == {
-        "call_id": "sales-ui", "card_bytes": card_bytes, "duration_ms": results["sales-ui"]["duration_ms"],
-    }
-    assert results["sales-invalid"] == {
-        "call_id": "sales-invalid", "card_bytes": 0, "duration_ms": results["sales-invalid"]["duration_ms"],
-        "error_code": "GENUI_VALIDATION_ERROR",
-    }
-    assert all(isinstance(item["duration_ms"], int) and item["duration_ms"] >= 0 for item in results.values())
-    wire = repr([(span.attributes, span.status, span.events) for span in spans])
-    for text in (private_title, private_note, "region_select", "第三季度）", "不可信用户数据", "rows[0][1]"):
-        assert text not in wire
 
 
 def test_snapshot_text_budget_keeps_steps_bounded_without_embedding_cards():

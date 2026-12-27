@@ -29,7 +29,7 @@
 
 ## 验证记录
 
-定向真实离线图/资源/工具/架构检查 80 项通过；scripts/check.sh 全部通过（后端编译、全量 pytest、ruff、锁文件；前端 lint、类型检查、测试；文档链接和空白检查）。未配置 MELONCLAW_TEST_DATABASE_URL，隔离 PostgreSQL 用例按约定跳过；未调用真实外部 MCP 或付费模型，未重启运行中的 Web。
+定向真实离线图/资源/工具/架构检查 80 项通过；scripts/check.sh 全部通过（后端编译、全量 pytest、ruff、锁文件；前端 lint、类型检查、测试；文档链接和空白检查）。未配置专用测试库连接，隔离 PostgreSQL 用例按约定跳过；未调用真实外部 MCP 或付费模型，未重启运行中的 Web。
 
 实现集中在 services/task_resources.py、backend/task_skills.py、core/task_agent.py 与 task_policy.py，共用 tool/tools.py 的 MCP 装配和 middleware/tool_selection.py 的可选后台控制。无新增依赖、配置、表或 API；更新后重启 Web，无需初始化或数据库升级。
 

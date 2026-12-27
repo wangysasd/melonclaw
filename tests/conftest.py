@@ -18,6 +18,7 @@ def isolate_security_audit(tmp_path, monkeypatch):
     for name in list(os.environ):
         if name.startswith("MELONCLAW_SMS_") or name in {
             "MELONCLAW_REGISTRATION_ENABLED",
+            "MELONCLAW_REGISTRATION_INVITE_CODE",
             "MELONCLAW_PHONE_HMAC_KEY",
         }:
             monkeypatch.delenv(name, raising=False)

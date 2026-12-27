@@ -20,7 +20,7 @@ Web 在每次应用启动时解析 Settings、准备持久目录并复用该实�
 
 两份示例共享登录、可信来源、审计通知、短信与找回、运营信息、任务和固定识别配置。生产模板省略的聊天预算、工具池、附件限制、知识作业、缓存与追踪参数可按根示例显式设置。可选监控默认关闭，不能覆盖禁用媒体上传的保护。固定嵌入四项须一起配置，当前维度为 1024。旧嵌入迁移还需要与原端点及模型一致。
 
-MELONCLAW_TEST_DATABASE_URL 仅用于专用测试库，独立于开发库。运行测试前在内存核验不同目标并限制子进程默认连接，见[隔离复演](database-cutover.md#本机复演)。不要写入生产模板。
+常规检查不需要专用测试库。数据库切换前请按[本机复演](database-cutover.md#本机复演)单独核验。
 
 ## 可选环境变量
 
@@ -46,6 +46,7 @@ MELONCLAW_TEST_DATABASE_URL 仅用于专用测试库，独立于开发库。运�
 | `MELONCLAW_OPERATOR_NAME` | 隐私说明页显示的运营主体，最长 80 个字符。留空可以启动；含控制字符或超长则拒绝启动。申请邮箱复用上面的 `MELONCLAW_REPORT_CONTACT_EMAIL`，见[隐私说明](design-docs/privacy-notice.md) |
 | `MELONCLAW_SMS_ENABLED` | 短信验证总开关，默认 false。关闭时不要求阿里云凭据，密码登录不受影响 |
 | `MELONCLAW_REGISTRATION_ENABLED` | 自助注册开关，默认 false，且必须同时开启短信。关闭时已绑定用户仍可短信登录 |
+| `MELONCLAW_REGISTRATION_INVITE_CODE` | 自助注册共享邀请码。未设置、空串或全空白时不要求输入。配置和输入均去掉首尾空白后区分大小写匹配。修改后重启 Web |
 | `MELONCLAW_AGENT_INTERPRETER_ENABLED` | 普通聊天主 Agent 是否启用 QuickJS 解释器（`eval` 与只读联网 PTC），默认 false。关闭时省去解释器系统提示与 `eval` 工具，修改后重启后端生效 |
 | `MELONCLAW_AGENT_SEARCH_TOOL_CALL_LIMIT` / `MELONCLAW_AGENT_FETCH_TOOL_CALL_LIMIT` / `MELONCLAW_AGENT_EVAL_TOOL_CALL_LIMIT` / `MELONCLAW_AGENT_TASK_TOOL_CALL_LIMIT` | 单条消息各高频工具软上限，默认 20/20/20/10（`0` 禁用；`task` 仅主 Agent）；超限温和拒止而不中断整轮，`eval` 内部 PTC 仍走独立预算，无人值守保留单工具软限额并由 `TaskRunControl` 控制总预算，详见[运行控制](design-docs/agent-runtime-controls.md) |
 | `MELONCLAW_AGENT_TOOL_RESULT_PII_REDACTION_ENABLED` | 工具结果落入 Checkpoint、发往外部 LLM 与 v3 工具事件前是否脱敏常见凭据与已知应用密钥，默认 true |

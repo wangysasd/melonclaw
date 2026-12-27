@@ -65,16 +65,15 @@ JWT 先验签和过期，再读取当前 active 用户。API 传服务端领域 
 
 ## 验证边界
 
-单元测试覆盖输入脱敏、保留名、显式空值、作用域、热命中零资源加载、失效范围、构建竞态、取消与发布故障。真实 Deep Agents 图覆盖 approve/reject、确认前不执行和 Checkpoint 无值；隔离 PostgreSQL 覆盖升级重入、共享回退、CAS、幂等回执、拒绝／过期清理、身份联查及原登录身份撤销。前端验证和性能数字见[完成计划](../exec-plans/completed/2026-10-17-environment-and-preparation-design.md)。未宣称完成真实供应商、外部 MCP 或生产部署验证。
+单元测试覆盖输入脱敏、保留名、显式空值、作用域、热命中零资源加载、失效范围、构建竞态、取消与发布故障。真实 Deep Agents 图覆盖 approve/reject、确认前不执行和 Checkpoint 无值；历史隔离 PostgreSQL 验证曾覆盖升级重入、共享回退、CAS、幂等回执、拒绝／过期清理、身份联查及原登录身份撤销。前端验证和性能数字见[完成计划](../exec-plans/completed/2026-10-17-environment-and-preparation-design.md)。未宣称完成真实供应商、外部 MCP 或生产部署验证。
 
 历史配额和故障证据见[验证矩阵](../exec-plans/completed/2026-10-18-environment-validation.md)。
-
 
 ### 批量提交边界
 
 `environment_operations.payload` 可保存同范围的多项 change，清单只包含名称、动作、版本、是否换值和影响，不含真实值。服务层逐项重新校验权限与版本，仓储在同一事务依次变更并写入统一回执；数量、总大小或 CAS 检查失败会回滚全部变量。继续使用原审批拒绝/取消擦除与 24 小时过期机制，不增加表。`resource_change(payload="change")` 根据外层 scope/owner 发布共享或个人资源版本；提交幂等、回执过期拒重规则不变。技能文件与环境变量不组成跨资源事务。
 
-新增回归见 `tests/test_environment_batch_postgres.py` 与 `tests/test_environment_execution_postgres.py` 的批量模式：覆盖替换、并发重复确认、事务内大小失败回滚、版本冲突，以及真实聊天消息/Checkpoint/SSE 脱敏、审批拒绝和重放。
+批量替换、并发重复确认、事务回滚与版本冲突需在隔离环境另行验证。
 
 ## 会话锁与历史读取
 

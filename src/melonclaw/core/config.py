@@ -216,6 +216,7 @@ class Settings:
     task_history_summary_max_calls: int = 4
     sms_enabled: bool = False
     registration_enabled: bool = False
+    registration_invite_code: str = field(default="", repr=False)
     sms_access_key_id: str = field(default="", repr=False)
     sms_access_key_secret: str = field(default="", repr=False)
     sms_sign_name: str = ""
@@ -397,6 +398,7 @@ def _sms_config() -> dict[str, object]:
     return {
         "sms_enabled": True,
         "registration_enabled": registration,
+        "registration_invite_code": os.getenv("MELONCLAW_REGISTRATION_INVITE_CODE", "").strip(),
         "sms_access_key_id": required["MELONCLAW_SMS_ACCESS_KEY_ID"],
         "sms_access_key_secret": required["MELONCLAW_SMS_ACCESS_KEY_SECRET"],
         "sms_sign_name": required["MELONCLAW_SMS_SIGN_NAME"],

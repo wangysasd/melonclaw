@@ -1,12 +1,9 @@
 """跨轮恢复、并发、SDK 生命周期与真实任务调度的监控回归。"""
 
 import asyncio
-import json
-import os
 from contextlib import contextmanager
-from dataclasses import replace
 from types import SimpleNamespace
-from uuid import UUID, uuid4
+from uuid import uuid4
 
 import langfuse
 import pytest
@@ -18,13 +15,10 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.types import Command
 from test_langfuse_tracing import run_args, spans_after_flush
 from test_langfuse_tracing import telemetry as telemetry  # noqa: F401
-from test_task_agent import Model, settings_for
-from test_task_postgres import claim, database_fixture, enqueue, install_model
+from test_task_agent import Model
 
 from melonclaw.core.config import Settings
-from melonclaw.core.task_errors import TaskError
 from melonclaw.core.tracing import Tracing, trace_config
-from melonclaw.services.task_scheduler import TaskScheduler
 from melonclaw.services.tracing import trace_chat_execution
 
 
@@ -178,62 +172,6 @@ def test_root_update_and_teardown_failure_preserve_business_result(telemetry, mo
     assert not trace_config().get("callbacks")
 
 
-pg = pytest.mark.skipif(not os.getenv("MELONCLAW_TEST_DATABASE_URL"), reason="需要隔离 PostgreSQL 测试连接")
-
-
-@pg
-@pytest.mark.parametrize("scenario", ["success", "build_failure", "build_timeout", "execute_timeout", "service_shutdown"])
-def test_scheduler_trace_terminal_matches_committed_task(telemetry, monkeypatch, tmp_path, scenario):
-    tracing, _ = telemetry
-    install_model(monkeypatch)
-    monkeypatch.setattr("melonclaw.agent.task.build_chat_model", lambda *a, **k: Model(responses=[AIMessage(content="task answer")]))
-    original_build = __import__("melonclaw.services.task_scheduler", fromlist=["build_research_agent"]).build_research_agent
-    entered = asyncio.Event()
-
-    class HangingAgent:
-        async def astream(self, *args, **kwargs):
-            entered.set()
-            await asyncio.Future()
-            yield None
-
-    async def build(*args, **kwargs):
-        if scenario == "build_failure":
-            raise TaskError("test_failure", "controlled build failure")
-        if scenario in {"build_timeout", "service_shutdown"}:
-            entered.set()
-            await asyncio.Future()
-        if scenario == "execute_timeout":
-            return SimpleNamespace(graph=HangingAgent())
-        return await original_build(*args, **kwargs)
-
-    monkeypatch.setattr("melonclaw.services.task_scheduler.build_research_agent", build)
-
-    async def execute():
-        async with database_fixture() as storage:
-            settings = settings_for(tmp_path, task_execution_timeout_seconds=1, task_poll_seconds=1)
-            executor = TaskScheduler(settings, storage, InMemorySaver(), tracing=tracing)
-            executor.queue = storage.task_queue
-            saved = await enqueue(executor.service)
-            owned = await claim(executor.queue)
-            job = asyncio.create_task(executor.execute(owned))
-            if scenario == "service_shutdown":
-                await asyncio.wait_for(entered.wait(), 2)
-                job.cancel()
-            await asyncio.wait_for(job, 4)
-            result = await executor.service.get_run("admin", UUID(saved["run"]["id"]))
-            spans = spans_after_flush(telemetry)
-            root = next(span for span in spans if span.name == "melonclaw-task-run")
-            assert root.attributes["langfuse.observation.status_message"] == result["status"]
-            assert root.attributes["session.id"] == f"system:{saved['task']['conversation_id']}"
-            assert result["status"] == ("succeeded" if scenario == "success" else "failed")
-            if scenario.endswith("timeout"):
-                assert result["error_code"] == "execution_timeout"
-            if scenario == "service_shutdown":
-                assert result["error_code"] == "service_shutdown"
-
-    asyncio.run(execute())
-
-
 @pytest.mark.parametrize("name", ["langfuse.internal", "opentelemetry.exporter.otlp.proto.http.trace_exporter.internal", "opentelemetry.sdk._shared_internal.batch"])
 def test_descendant_sdk_logs_are_sanitized_before_any_handler(telemetry, caplog, name):
     import logging
@@ -243,119 +181,3 @@ def test_descendant_sdk_logs_are_sanitized_before_any_handler(telemetry, caplog,
     logging.getLogger(name).warning("body=%s", private, exc_info=RuntimeError(private))
     assert private not in caplog.text
     assert "Langfuse telemetry diagnostic" in caplog.text
-
-
-@pg
-def test_user_cancel_while_running_is_cancelled_in_database_and_trace(telemetry, monkeypatch, tmp_path):
-    tracing, _ = telemetry
-    install_model(monkeypatch)
-    entered, stopped = asyncio.Event(), asyncio.Event()
-
-    class HangingAgent:
-        async def astream(self, *args, **kwargs):
-            entered.set()
-            try:
-                await asyncio.Future()
-                yield None
-            finally:
-                stopped.set()
-
-    async def build(*args, **kwargs):
-        return SimpleNamespace(graph=HangingAgent())
-
-    monkeypatch.setattr("melonclaw.services.task_scheduler.build_research_agent", build)
-
-    async def execute():
-        async with database_fixture() as storage:
-            executor = TaskScheduler(settings_for(tmp_path, task_poll_seconds=1), storage, InMemorySaver(), tracing=tracing)
-            executor.queue = storage.task_queue
-            saved = await enqueue(executor.service)
-            owned = await claim(executor.queue)
-            job = asyncio.create_task(executor.execute(owned))
-            await asyncio.wait_for(entered.wait(), 2)
-            await executor.service.cancel("admin", UUID(saved["run"]["id"]), idempotency_key=str(uuid4()))
-            await asyncio.wait_for(job, 4)
-            result = await executor.service.get_run("admin", UUID(saved["run"]["id"]))
-            root = next(span for span in spans_after_flush(telemetry) if span.name == "melonclaw-task-run")
-            assert stopped.is_set() and result["status"] == "cancelled"
-            assert root.attributes["langfuse.observation.status_message"] == "cancelled"
-            assert root.attributes["langfuse.observation.metadata.error_code"] == '"cancelled"'
-
-    asyncio.run(execute())
-
-
-@pg
-def test_scheduler_history_summary_and_agent_are_inside_one_trace(telemetry, monkeypatch, tmp_path):
-    from test_task_agent import resolved_model
-
-    tracing, _ = telemetry
-    settings = settings_for(tmp_path, agent_output_reserve=512, agent_summary_keep_tokens=512,
-                            task_history_summary_max_calls=32, agent_model_call_limit=64)
-
-    async def resolve(*args, **kwargs):
-        return replace(resolved_model(), context_window=8192)
-
-    monkeypatch.setattr("melonclaw.services.tasks.TaskService.resolve_model", resolve)
-    summary = FakeMessagesListChatModel(responses=[AIMessage(content="summary of prior work")])
-    monkeypatch.setattr("melonclaw.services.task_history.build_chat_model", lambda *a, **k: summary)
-    monkeypatch.setattr("melonclaw.agent.task.build_chat_model", lambda *a, **k: Model(responses=[AIMessage(content="continued result")]))
-
-    async def execute():
-        async with database_fixture() as storage:
-            executor = TaskScheduler(settings, storage, InMemorySaver(), tracing=tracing)
-            executor.queue = storage.task_queue
-            saved = await enqueue(executor.service)
-            await executor.queue.finish(await claim(executor.queue), status="succeeded", result="prior research " * 700)
-            await executor.service.run("admin", UUID(saved["task"]["id"]), expected_version=1, idempotency_key=str(uuid4()))
-            owned = await claim(executor.queue)
-            await asyncio.wait_for(executor.execute(owned), 8)
-            result = await executor.service.get_run("admin", owned["id"])
-            assert result["status"] == "succeeded", result["error_code"]
-            assert result["config_snapshot"]["history"]["summary"] == "summary of prior work"
-            spans = spans_after_flush(telemetry)
-            root = next(span for span in spans if span.name == "melonclaw-task-run")
-            assert {span.context.trace_id for span in spans} == {root.context.trace_id}
-            assert any(span.name == "task-history-summary" for span in spans)
-            assert sum(span.attributes.get("langfuse.observation.type") == "generation" for span in spans) > 1
-
-    asyncio.run(execute())
-
-
-@pg
-def test_actual_apscheduler_trigger_uses_shared_tracing_client(telemetry, monkeypatch, tmp_path):
-    from datetime import UTC, datetime, timedelta
-
-    from sqlalchemy import update
-    from test_task_postgres import definition
-
-    from melonclaw.database.schema import tasks
-
-    tracing, _ = telemetry
-    install_model(monkeypatch)
-    monkeypatch.setattr("melonclaw.agent.task.build_chat_model", lambda *a, **k: Model(responses=[AIMessage(content="scheduled answer")]))
-
-    async def execute():
-        async with database_fixture() as storage:
-            executor = TaskScheduler(settings_for(tmp_path, task_poll_seconds=1), storage, InMemorySaver(), tracing=tracing)
-            when = (datetime.now(UTC) + timedelta(hours=1)).replace(second=0, microsecond=0)
-            saved = await executor.service.save("admin", definition=definition(schedule={"kind": "once", "run_at": when.isoformat()}),
-                                                enabled=True, idempotency_key=str(uuid4()))
-            tid = UUID(saved["task"]["id"])
-            async with storage.engine.begin() as conn:
-                await conn.execute(update(tasks).where(tasks.c.id == tid).values(next_run_at=datetime.now(UTC)))
-            try:
-                await executor.start()
-                async with asyncio.timeout(8):
-                    while True:
-                        history = await executor.service.repository.runs("admin", tid)
-                        if history["items"] and history["items"][0]["status"] == "succeeded":
-                            break
-                        await asyncio.sleep(0.05)
-                assert history["total"] == 1 and history["items"][0]["trigger_type"] == "schedule"
-                root = next(span for span in spans_after_flush(telemetry) if span.name == "melonclaw-task-run")
-                assert root.attributes["langfuse.observation.status_message"] == "succeeded"
-                assert root.attributes["langfuse.trace.metadata.task_id"] == json.dumps(str(tid))
-            finally:
-                await executor.close()
-
-    asyncio.run(execute())

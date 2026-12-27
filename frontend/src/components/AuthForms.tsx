@@ -19,6 +19,7 @@ export function AuthPanel({
   const [mode, setMode] = useState<LoginMode>("password");
   const [passwordless, setPasswordless] = useState(false);
   const [registration, setRegistration] = useState(false);
+  const [inviteRequired, setInviteRequired] = useState(false);
   const [smsLogin, setSmsLogin] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -35,6 +36,7 @@ export function AuthPanel({
       if (!active) return;
       setPasswordless(config.passwordless);
       setRegistration(Boolean(config.registration));
+      setInviteRequired(config.invite_code_required);
       setSmsLogin(Boolean(config.sms_login));
       if (restored.current) return;
       restored.current = true;
@@ -165,6 +167,7 @@ export function AuthPanel({
         form.resetFields();
       } else {
         await registerAccount({
+          ...(inviteRequired ? { invite_code: values.invite_code.trim() } : {}),
           user_id: values.login_identifier.trim(),
           password: values.login_secret,
           confirm_password: values.confirm_secret,
@@ -272,6 +275,11 @@ export function AuthPanel({
             ]}
           >
             <Input.Password autoComplete="new-password" maxLength={128} placeholder={mode === "reset" ? "请再次输入新密码" : "请再次输入密码"} />
+          </Form.Item>
+        ) : null}
+        {mode === "register" && inviteRequired ? (
+          <Form.Item name="invite_code" label="邀请码" preserve={false} rules={[{ required: true, whitespace: true, message: "请输入邀请码" }]}>
+            <Input.Password autoComplete="off" placeholder="请输入邀请码" />
           </Form.Item>
         ) : null}
         {mode === "sms" || mode === "register" ? phoneFields : null}

@@ -222,8 +222,11 @@ async def _commit(storage, challenge_id: str, claim, now: datetime, action) -> N
 
 async def register_with_phone(
     storage, provider, settings, *, user_id: str, password: str, confirm_password: str,
-    phone: str, challenge_id: str, code: str, clock: Callable[[], datetime],
+    phone: str, challenge_id: str, code: str, clock: Callable[[], datetime], invite_code: str,
 ) -> str:
+    expected = settings.registration_invite_code
+    if expected and not secrets.compare_digest(invite_code.strip().encode(), expected.encode()):
+        raise SmsRequestError("邀请码不正确，请检查后重试。")
     if password != confirm_password:
         raise SmsRequestError("两次输入的密码不一致。")
     if user_id == "admin":

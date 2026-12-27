@@ -50,7 +50,7 @@ MELONCLAW_TEST_LANGFUSE_LIVE=true uv run pytest -q -s tests/test_langfuse_live.p
 scripts/check.sh
 ```
 
-数据库测试依赖环境中的 `MELONCLAW_TEST_DATABASE_URL`，只创建/删除随机 schema；缺失时显式跳过。真实测试另外依赖 Langfuse 项目凭据和管理员可用模型，首次开启模式产生一次真实模型调用。正常全量检查不访问云端；3 项外部测试默认跳过。既有 2 项后台 SSE 生命周期 xfail 属于原有已知缺口，不计为通过。
+当时的数据库测试依赖专用测试库连接，只创建/删除随机 schema；缺失时显式跳过。真实测试另外依赖 Langfuse 项目凭据和管理员可用模型，首次开启模式产生一次真实模型调用。正常全量检查不访问云端；3 项外部测试默认跳过。既有 2 项后台 SSE 生命周期 xfail 属于原有已知缺口，不计为通过。
 
 ## 最终验证结果
 

@@ -85,4 +85,4 @@ Agent 调用 ask_user(questions=[...])
 uv run melonclaw-db-init
 ```
 
-验证记录：`tests/test_user_input.py`、`tests/test_architecture.py`、`frontend/tests/user-question.test.tsx`、`frontend/tests/chat-stream.test.tsx`、`frontend/tests/approval.test.tsx` 和 `frontend/tests/stream-capabilities.test.ts` 已覆盖规范化、答案防伪、取消与过期解锁、interrupt/resume 负载、批次护栏、能力协商与缓存键、待恢复账本封账、锁外不写库、422 错误码、回执流对账和组件交互。2026-10-15 补充模型命名空间选项的单选/多选往返、最长模型键、非法/重复 ID 和伪造答案拒绝；`tests/test_task_configuration.py` 覆盖无系统默认模型时真实 Agent 等待选择，再在隔离 PostgreSQL 保存每天 19:25 任务。测试模型使用离线响应；真实 PostgreSQL Checkpointer、模型 API 和生产部署仍需在目标环境做 smoke test。本次修复无需数据库升级或重新初始化。
+验证记录：`tests/test_user_input.py`、`tests/test_architecture.py`、`frontend/tests/user-question.test.tsx`、`frontend/tests/chat-stream.test.tsx`、`frontend/tests/approval.test.tsx` 和 `frontend/tests/stream-capabilities.test.ts` 已覆盖规范化、答案防伪、取消与过期解锁、interrupt/resume 负载、批次护栏、能力协商与缓存键、待恢复账本封账、锁外不写库、422 错误码、回执流对账和组件交互。2026-10-15 补充模型命名空间选项的单选/多选往返、最长模型键、非法/重复 ID 和伪造答案拒绝。测试模型使用离线响应；真实 PostgreSQL Checkpointer、模型 API 和生产部署仍需在目标环境做 smoke test。本次修复无需数据库升级或重新初始化。

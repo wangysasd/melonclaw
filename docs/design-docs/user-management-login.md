@@ -101,19 +101,16 @@ scripts/start.sh
 
 - tests/test_account_api.py：profile 矩阵、认证、全员切换、管理员权限、请求身份断言、跨站拒绝、JWT 生命周期和停用租户后的业务授权。
 - tests/test_user_admin.py：密码哈希、输入校验和内置账号保护。
-- tests/test_accounts_postgres.py：临时独立 schema 中真实验证 CRUD、锁冲突、挂起任务阻止修改、软删除保留数据、换租户保留项目、密码重置、租户停用与会话、业务授权的联动。
-- tests/test_database_updates.py：旧 users/tenants schema 的升级、原有行保留、字段扩长、admin 初始化哈希和重复运行。
 - tests/test_background_stream.py：断开订阅不取消执行，服务关闭释放执行。
 - frontend/tests/account-login.test.tsx：登录元素、免密能力开关、失败保留输入和身份失效。
 
-真实数据库集成测试需设置 MELONCLAW_TEST_DATABASE_URL（只从环境读取凭据），执行 `uv run pytest -q tests/test_accounts_postgres.py`。测试只创建、清理自己生成的临时 schema，不改 public 数据。无测试连接时默认跳过。检查汇总见[执行计划](../exec-plans/completed/user-management-login.md)。
+真实数据库升级、锁竞争与跨表事务需另行验证。历史结果见[执行计划](../exec-plans/completed/user-management-login.md)。
 
 ### 密码确认与开发入口补充
 
 创建用户、本人修改密码和管理员修改密码均提交 password 与 confirm_password，前后端校验一致；无需旧密码。本人入口位于头像菜单的「账号设置」下，服务端仅使用令牌当前用户，不接受目标用户 ID。修改成功后当前令牌仍然有效，页面保持登录。开发切换与免密登录共用 profile=dev 条件，非 dev 接口返回 403。数据库升级脚本为 `20261006_account_management`，由 db-update 事务应用并记入 `melonclaw_schema_updates`。旧库执行 `uv run melonclaw-db-update` 后可保留现有用户、租户和业务数据；新库执行 db-init。JWT 改造不新增升级步骤。
 
 验证结果：`scripts/check.sh` 全部通过（后端测试与 lint、前端 lint／类型检查／测试、文档链接与空白检查）；真实 PostgreSQL 独立临时 schema 生命周期测试通过（1 passed），未修改现有业务数据。
-
 
 ### 知识库账户联动（2026-11-06）
 

@@ -76,7 +76,7 @@ pg_restore --single-transaction --exit-on-error --dbname="$RESTORE_DATABASE_NAME
 
 ```bash
 set -eu
-unset DATABASE_URL MELONCLAW_TEST_DATABASE_URL
+unset DATABASE_URL
 export MELONCLAW_ENV_FILE="$PWD/.env"
 uv sync --locked
 npm --prefix frontend ci
@@ -92,39 +92,4 @@ curl --fail --silent --show-error "http://127.0.0.1:${MELONCLAW_PORT:-8000}/api/
 
 ## 本机复演
 
-仅在独立核实的专用测试库运行。需要 pgvector、pg_dump、psql 和可建随机 schema 的权限。先在仓库根的独立子 shell 加载环境，禁止开启命令追踪。下面以库名含 test 的 asyncpg 连接为例，解析失败即停止，不能只比较两个 URL 的字符串。每轮还要核实实际库名、public 无业务表、向量类型可用和随机 schema 搜索路径。合成数据测试只销毁自己创建的命名空间。
-
-```bash
-(
-  set -eu
-  set -a && source .env && set +a || exit 1
-  uv run --no-sync python - <<'PY'
-import os, subprocess, sys, tempfile
-from pathlib import Path
-from sqlalchemy.engine import make_url
-try:
-    test = make_url(os.environ["MELONCLAW_TEST_DATABASE_URL"])
-    source = make_url(os.environ["DATABASE_URL"])
-    safe = (test.drivername == "postgresql+asyncpg" and not test.query
-            and "test" in test.database.lower() and source.database
-            and test.database != source.database)
-except Exception:
-    safe = False
-if not safe:
-    sys.exit("专库隔离检查失败")
-env = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "LANG") if k in os.environ}
-env["DATABASE_URL"] = env["MELONCLAW_TEST_DATABASE_URL"] = os.environ["MELONCLAW_TEST_DATABASE_URL"]
-with tempfile.TemporaryDirectory() as root:
-    empty = Path(root) / "empty"
-    empty.touch()
-    env.update(MELONCLAW_ENV_FILE=str(empty), MELONCLAW_DATA_DIR=root + "/data",
-               MELONCLAW_WORKSPACE_DIR=root + "/work", UV_NO_ENV_FILE="1",
-               MELONCLAW_TEST_LANGFUSE_LIVE="false")
-    sys.exit(subprocess.call([sys.executable, "-m", "pytest", "-q", "-ra",
-        "tests/test_historical_schema.py", "tests/test_database_updates.py",
-        "tests/test_offline_rebuild.py"], env=env))
-PY
-)
-```
-
-预期包含真实升级与重复执行、错误结构和配置回滚、导入中断、写锁拒绝、四表对账、备份恢复、合成密码和模拟短信、两个环境就绪。单库隔离 schema 不证明实际跨库网络、目标卷容量、生产恢复时长或外部服务可用。
+常规测试不再执行真实数据库升级和恢复演练。需要复演时，使用已核实与业务库及其存储卷独立的临时实例，按上文核对连接目标、备份和恢复结果。使用合成数据或获准使用的备份，在隔离环境检查升级重入、回滚、写锁、四表对账与服务就绪。不得将常规测试通过视为切换验收完成。

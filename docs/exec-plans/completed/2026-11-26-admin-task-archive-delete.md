@@ -34,10 +34,10 @@
 
 ## 风险与依赖
 
-无数据库结构变更。隔离 PostgreSQL 测试依赖 `MELONCLAW_TEST_DATABASE_URL`。
+无数据库结构变更。隔离 PostgreSQL 测试依赖专用测试库连接。
 
 ## 验证
 
 - 通过：`frontend` 的 `tests/taskCenter.test.tsx` 7 项；`npm run typecheck`；`eslint` 覆盖 `TaskCenter.tsx` 与 `api/tasks.ts`；`uv run ruff check` 覆盖改动的任务后端文件和 `tests/test_task_postgres.py`。
-- 未运行：`tests/test_task_postgres.py` 的管理员归档/删除与原权限用例。当前环境没有 `MELONCLAW_TEST_DATABASE_URL`，未改用业务库。
+- 未运行：`tests/test_task_postgres.py` 的管理员归档/删除与原权限用例。当前环境没有专用测试库连接，未改用业务库。
 - 未运行：浏览器里的真实登录、归档和删除。避免改动现有任务数据。

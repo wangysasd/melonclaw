@@ -128,14 +128,16 @@ class AccountService:
             phone=phone, purpose=purpose, source_ip=source_ip, user_id=user_id, now=self._now(),
         )
 
-    async def register_with_sms(self, user_id, password, confirm_password, phone, challenge_id, code):
+    async def register_with_sms(
+        self, user_id, password, confirm_password, phone, challenge_id, code, *, invite_code: str = "",
+    ):
         from melonclaw.services.phone_auth import register_with_phone
 
         settings = self._runtime_settings()
         account = await register_with_phone(
             self.storage, lambda: self._sms_provider(settings), settings,
             user_id=user_id, password=password, confirm_password=confirm_password, phone=phone,
-            challenge_id=challenge_id, code=code, clock=self._now,
+            challenge_id=challenge_id, code=code, invite_code=invite_code, clock=self._now,
         )
         return self._issue(account)
 

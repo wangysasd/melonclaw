@@ -85,6 +85,7 @@ class ResetPassword(Password):
 
 
 class Register(Password):
+    invite_code: SecretStr = SecretStr("")
     user_id: Identifier
     phone: str = Field(min_length=8, max_length=20)
     challenge_id: str = Field(min_length=32, max_length=32)
@@ -133,6 +134,7 @@ async def config(response: Response):
         "passwordless": settings.profile == "dev",
         "assistant_name": settings.assistant_name,
         "registration": settings.registration_enabled,
+        "invite_code_required": settings.registration_enabled and bool(settings.registration_invite_code),
         "sms_login": settings.sms_enabled,
         "operator_name": settings.operator_name,
         "operator_email": settings.report_contact_email,
@@ -167,6 +169,7 @@ async def register(request: Request, response: Response, body: Register):
         token = await accounts(request).register_with_sms(
             body.user_id, body.password.get_secret_value(), body.confirm_password.get_secret_value(),
             body.phone, body.challenge_id, body.code,
+            invite_code=body.invite_code.get_secret_value(),
         )
     except SmsRequestError as exc:
         _sms_error(exc)

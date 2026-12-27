@@ -50,4 +50,4 @@ Web 的新反馈使用通用工单。带对象的提交接口仍按权限校验�
 
 ## 验证
 
-服务级场景和 HTTP 边界见 `tests/test_reports.py`、`tests/test_reports_api.py`。真实 PostgreSQL 见 `tests/test_reports_postgres.py`，没有 `MELONCLAW_TEST_DATABASE_URL` 时跳过。浏览器、升级和测试记录见[投诉举报计划](../exec-plans/completed/2026-11-26-reports.md)。
+服务级场景和 HTTP 边界见 `tests/test_reports.py`、`tests/test_reports_api.py`。浏览器、升级和测试记录见[投诉举报计划](../exec-plans/completed/2026-11-26-reports.md)。

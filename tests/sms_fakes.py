@@ -23,6 +23,7 @@ def sms_settings(**overrides):
     values = {
         "sms_enabled": True,
         "registration_enabled": True,
+        "registration_invite_code": "",
         "phone_hmac_key": "k" * 32,
         "profile": "prod",
         "sms_code_ttl_seconds": 300,

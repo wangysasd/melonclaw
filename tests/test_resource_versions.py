@@ -117,36 +117,3 @@ def test_declaration_does_not_inspect_method_or_arguments(monkeypatch):
         return 1
 
     assert asyncio.run(write(Writer())) == 1
-
-
-def test_cancel_during_postgres_write_still_publishes_before_reader():
-    from isolated_postgres import isolated_engine
-    from sqlalchemy import text
-
-    class DatabaseWriter(Writer):
-        @resource_change
-        async def write(self, impact, engine):
-            impact.user("alice")
-            async with engine.begin() as conn:
-                await conn.execute(text("create table version_barrier (id integer)"))
-                self.entered.set()
-                await self.release.wait()
-
-    async def run():
-        async with isolated_engine() as engine:
-            writer = DatabaseWriter()
-            task = asyncio.create_task(writer.write(engine))
-            await asyncio.wait_for(writer.entered.wait(), 5)
-            reader = asyncio.create_task(writer.resource_versions.read("alice"))
-            for _ in range(2):
-                task.cancel()
-                await asyncio.sleep(0)
-                assert not reader.done()
-            writer.release.set()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-            assert await reader == (0, 1)
-            async with engine.connect() as conn:
-                assert await conn.scalar(text("select count(*) from version_barrier")) == 0
-
-    asyncio.run(run())

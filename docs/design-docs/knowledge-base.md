@@ -246,7 +246,7 @@ API 字段与校验见 [routes/knowledge.py](../../src/melonclaw/api/routes/know
 
 日常运行沿用 `uv sync`、`uv run melonclaw-web` 与前端既有启动/构建命令；部署步骤见 [README](../../README.md) 和[部署说明](../deployment.md)。预期行为是文本导入不依赖 OCR Key，其他支持文件完成 OCR、分块、嵌入后原子发布；当前授权用户能在管理页检索，并在普通聊天中打开同版本引用。
 
-全量检查执行 `scripts/check.sh`。无外部模型时可运行 `uv run pytest -q tests/test_knowledge_search.py tests/test_knowledge_query.py tests/test_knowledge_citations.py` 验证工程边界；真实 SQL 验证需独立 `MELONCLAW_TEST_DATABASE_URL`，缺少环境的跳过不能计为通过。
+全量检查执行 `scripts/check.sh`。无外部模型时可运行 `uv run pytest -q tests/test_knowledge_search.py tests/test_knowledge_query.py tests/test_knowledge_citations.py` 验证工程边界。真实 SQL、权限与向量检索需另行验证。
 
 检索回执与管理页展示 vector/keyword/fused/sources 状态、候选/返回数、降级原因和耗时；日志只记录有界诊断数值，不记录查询、正文、身份或凭据。导入通过 job 的阶段、固定 error_code、安全摘要及有效版本指针观察，不记录供应商原文。
 

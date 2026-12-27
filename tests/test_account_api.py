@@ -80,7 +80,8 @@ def test_profile_gate_and_no_password_echo(monkeypatch, profile, enabled):
             monkeypatch.delenv("MELONCLAW_OPERATOR_NAME", raising=False)
             monkeypatch.delenv("MELONCLAW_REPORT_CONTACT_EMAIL", raising=False)
             assert (await client.get("/api/auth/config")).json() == {
-                "passwordless": enabled, "assistant_name": "Melon", "registration": False, "sms_login": False,
+                "passwordless": enabled, "assistant_name": "Melon", "invite_code_required": False,
+                "registration": False, "sms_login": False,
                 "operator_name": "", "operator_email": "",
             }
             response = await client.post("/api/auth/passwordless")

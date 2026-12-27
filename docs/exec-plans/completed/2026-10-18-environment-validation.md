@@ -56,7 +56,7 @@
 
 - 本轮新增后端测试项 29 项（HTTP 13、Shell 2、UTF-8 3、缓存／准备 7、完整聊天 4）、前端 8 项，共 37 项；同时扩展原有 PostgreSQL 配额与审批矩阵。
 - 后端八组专项 `67 passed`；真实 PostgreSQL 聊天全链路四项 `4 passed`，合计 71 项通过。前端环境表格 11 项通过，聊天流新增脱敏回归也已通过。
-- 显式 `MELONCLAW_TEST_DATABASE_URL` 指向本轮独立临时 PostgreSQL，`MELONCLAW_TEST_LANGFUSE_LIVE=false` 禁止云端验证；`scripts/check.sh` 全部通过，含后端编译、pytest、Ruff、锁文件，前端 lint、类型检查、Vitest 和文档链接。
+- 测试连接指向本轮独立临时 PostgreSQL，`MELONCLAW_TEST_LANGFUSE_LIVE=false` 禁止云端验证；`scripts/check.sh` 全部通过，含后端编译、pytest、Ruff、锁文件，前端 lint、类型检查、Vitest 和文档链接。
 - 全量后端 JUnit 记录 911 个通过结果（包括子用例）、3 个显式云端用例跳过、2 个既有后台 SSE strict xfail；无新增失败或跳过数据库验证。
 - 使用实际 HTTP／Cookie、PostgreSQL、Deep Agents 图、Checkpoint 和 Shell；模型回复为受控合成序列。没有访问外部模型／MCP，不验证自然语言理解质量、云端追踪、Linux 部署或 Shell 安全沙箱。
 - 临时 PostgreSQL 完成检查后停止并清理；真实业务数据库、已迁移业务变量和既有服务未被本轮修改。

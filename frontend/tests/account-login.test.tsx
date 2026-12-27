@@ -11,9 +11,9 @@ vi.mock("../src/api/auth", () => ({
   loginWithSms: vi.fn(), registerAccount: vi.fn(), resetPasswordWithSms: vi.fn(), sendSmsChallenge: vi.fn(),
   AUTH_EVENT: "melonclaw-auth-change", AUTH_STORAGE: "melonclaw.auth-change",
 }));
-function enableSmsRegistration() {
+function enableSmsRegistration(inviteRequired = false) {
   vi.mocked(auth.getAuthConfig).mockResolvedValue({
-    passwordless: false, assistant_name: "Melon", registration: true, sms_login: true,
+    passwordless: false, assistant_name: "Melon", registration: true, sms_login: true, invite_code_required: inviteRequired,
   });
 }
 
@@ -86,11 +86,36 @@ it("switches entries, counts down, and clears a code when the phone changes", as
   fireEvent.change(screen.getByRole("textbox", { name: "手机号" }), { target: { value: "13900139000" } });
   expect((screen.getByLabelText("验证码") as HTMLInputElement).value).toBe("");
   fireEvent.click(screen.getByRole("button", { name: "注册账号" }));
+  expect(screen.queryByLabelText("邀请码")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "手机号用途说明" }));
   expect(await screen.findByText("手机号用于注册和登录，阿里云发码并核验。")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "账号密码登录" }));
   expect(screen.getByLabelText("用户 ID")).toBeTruthy();
   expect(screen.queryByLabelText("验证码")).toBeNull();
+});
+
+it("requires the configured invite only for registration", async () => {
+  enableSmsRegistration(true);
+  vi.mocked(auth.sendSmsChallenge).mockResolvedValue({ challenge_id: "a".repeat(32), expires_in: 300, resend_after: 60 });
+  render(<LoginPage />);
+  const register = await screen.findByRole("button", { name: "注册账号" });
+  expect(screen.queryByLabelText("邀请码")).toBeNull();
+  fireEvent.click(register);
+  const fill = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  fill("用户 ID", "alice");
+  fill("密码", "password-123");
+  fill("再次输入密码", "password-123");
+  fireEvent.change(screen.getByRole("textbox", { name: "手机号" }), { target: { value: "13800138000" } });
+  fireEvent.click(screen.getByRole("button", { name: "获取验证码" }));
+  await screen.findByRole("button", { name: "60 秒后重发" });
+  fill("验证码", "123456");
+  const submit = screen.getByRole("button", { name: "注册并登录" });
+  fireEvent.click(submit);
+  expect(await screen.findByText("请输入邀请码")).toBeTruthy();
+  expect(auth.registerAccount).not.toHaveBeenCalled();
+  fill("邀请码", " 春天Ab ");
+  fireEvent.click(submit);
+  await waitFor(() => expect(auth.registerAccount).toHaveBeenCalledWith(expect.objectContaining({ invite_code: "春天Ab" })));
 });
 
 it("opens privacy without sending a code and restores the sms form", async () => {

@@ -1083,7 +1083,7 @@ before_chars 默认 300、最大 1600，after_chars 默认 700、最大 4000；�
 
 真实质量对照应复用既有资料，整理约 30～50 个有明确证据位置的问题，覆盖精确名称/代码、语义问法、多轮追问、跨段落、跨文档和无答案问题。对同一 query、top_k、document_ids 分别运行 vector、keyword、hybrid，记录两路候选召回、最终证据覆盖、引用 offset/revision 正确性、耗时和嵌入调用次数；多轮追问还需保存人工确认的补全问法。不能用 RRF 分数代替人工证据核对，也不能把工程测试通过写成检索质量提升。
 
-本轮没有调用真实嵌入服务，也未使用业务资料执行上述 30～50 题评估；真实召回改善、供应商延迟和成本仍需部署环境验证。无可用外部服务时，可运行 `uv run pytest -q tests/test_knowledge_search.py tests/test_knowledge_query.py tests/test_knowledge_citations.py` 重放工程对照；配置独立 `MELONCLAW_TEST_DATABASE_URL` 后再运行 `tests/test_knowledge_search_postgres.py` 验证真实 SQL、权限、版本与上下文。
+本轮没有调用真实嵌入服务，也未使用业务资料执行上述 30～50 题评估；真实召回改善、供应商延迟和成本仍需部署环境验证。无可用外部服务时，可运行 `uv run pytest -q tests/test_knowledge_search.py tests/test_knowledge_query.py tests/test_knowledge_citations.py` 重放工程对照。真实 SQL 验证属于历史测试范围。
 
 ### 24.5 实现与当前验证
 

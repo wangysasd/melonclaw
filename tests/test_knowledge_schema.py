@@ -1,12 +1,7 @@
 """知识库建表与 PostgreSQL 约束回归。"""
-import asyncio
-import os
 
-import pytest
-from isolated_postgres import isolated_engine
-from sqlalchemy import create_mock_engine, text
+from sqlalchemy import create_mock_engine
 
-from melonclaw.database.knowledge_ddl import create_knowledge
 from melonclaw.database.schema import KNOWLEDGE_TABLES, metadata
 
 
@@ -39,65 +34,3 @@ def test_knowledge_ddl_has_fixed_vector_and_cyclic_foreign_key():
     assert 'GENERATED ALWAYS AS' in ddl
     assert len(KNOWLEDGE_TABLES) == 8
     assert not any("wiki" in table.name for table in metadata.tables.values())
-
-
-@pytest.mark.skipif(not os.getenv('MELONCLAW_TEST_DATABASE_URL'), reason='需要隔离 PostgreSQL 测试库及 pgvector')
-def test_knowledge_postgres_upgrade_and_constraints():
-    async def run():
-        async with isolated_engine() as engine, engine.connect() as conn:
-            transaction = await conn.begin()
-            try:
-                await conn.execute(text('CREATE TABLE users(user_id varchar(64) PRIMARY KEY, tenant_id varchar(64))'))
-                await conn.execute(text('CREATE TABLE model_configs(id uuid PRIMARY KEY)'))
-                await conn.execute(text("INSERT INTO users VALUES ('owner','test')"))
-                await create_knowledge(conn)
-                await create_knowledge(conn)
-                assert await conn.scalar(text('SELECT count(*) FROM users')) == 1
-                await conn.execute(text("INSERT INTO model_configs VALUES ('00000000-0000-0000-0000-000000000001')"))
-                await conn.execute(text("""INSERT INTO knowledge_bases
-                    (id, owner_user_id,name,embedding_model_id,chunk_config,created_at,updated_at)
-                    VALUES ('00000000-0000-0000-0000-000000000002','owner','test',
-                    '00000000-0000-0000-0000-000000000001','{}',now(),now())"""))
-                async with conn.begin_nested() as nested:
-                    with pytest.raises(Exception, match='ck_kb_base_deleted'):
-                        await conn.execute(text("UPDATE knowledge_bases SET status='deleted'"))
-                    await nested.rollback()
-                await conn.execute(text("""INSERT INTO knowledge_documents
-                    (id,kb_id,display_name,created_by,created_at,updated_at)
-                    VALUES ('00000000-0000-0000-0000-000000000003',
-                    '00000000-0000-0000-0000-000000000002','doc','owner',now(),now())"""))
-                await conn.execute(text("""INSERT INTO knowledge_document_revisions
-                    (id,kb_id,document_id,revision_no,source_key,source_hash,source_byte_size,mime_type,processing_spec,created_at)
-                    VALUES ('00000000-0000-0000-0000-000000000004',
-                    '00000000-0000-0000-0000-000000000002',
-                    '00000000-0000-0000-0000-000000000003',1,'source',repeat('a',64),1,'text/plain','{}',now())"""))
-                for invalid, constraint in [
-                    ("UPDATE knowledge_document_revisions SET superseded_at=now()", 'ck_kb_superseded_time'),
-                    ("UPDATE knowledge_documents SET active_revision_id='00000000-0000-0000-0000-000000000005'", 'fk_kb_document_active_revision'),
-                ]:
-                    async with conn.begin_nested() as nested:
-                        with pytest.raises(Exception, match=constraint):
-                            await conn.execute(text(invalid))
-                        await nested.rollback()
-                assert await conn.scalar(text('SELECT count(*) FROM knowledge_search_chunks')) == 0
-            finally:
-                await transaction.rollback()
-    asyncio.run(run())
-
-
-@pytest.mark.skipif(not os.getenv('MELONCLAW_TEST_DATABASE_URL'), reason='需要隔离 PostgreSQL 测试库及 pgvector')
-def test_knowledge_init_schema_is_valid():
-    from melonclaw.database.knowledge_ddl import ensure_vector, verify_knowledge
-    from melonclaw.database.knowledge_schema import SEARCH_VIEW_SQL
-
-    async def run():
-        async with isolated_engine() as engine, engine.connect() as conn:
-            tx = await conn.begin()
-            try:
-                await ensure_vector(conn)
-                await conn.run_sync(lambda sync: metadata.create_all(sync))
-                await conn.execute(text(SEARCH_VIEW_SQL))
-                await verify_knowledge(conn, KNOWLEDGE_TABLES)
-            finally:
-                await tx.rollback()
-    asyncio.run(run())

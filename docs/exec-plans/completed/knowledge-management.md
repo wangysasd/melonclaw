@@ -51,7 +51,7 @@
 - 知识库页面定向交互：9 passed；模型配置用途交互：2 passed。使用真实组件与测试 API 替身，不能替代真实后端/浏览器端到端验收。
 - 前端生产构建通过，保留既有较大 chunk 提示。全量 scripts/check.sh 最终结果继续登记在下方。
 - 当前沙箱禁止新 PostgreSQL 实例创建共享内存，也拒绝本地 PostgreSQL TCP/Unix Socket 连接；浏览器环境探测超时。没有操作业务数据库，没有读取/输出业务凭据，也没有调用真实外部模型。
-- PostgreSQL 用例需显式提供名称含 test 的 MELONCLAW_TEST_DATABASE_URL；仅在该隔离库创建唯一临时 schema 并清理，覆盖权限/跨租户、转让、永久撤权、job 取消范围、模型引用/缓存、初始化与升级幂等、并发绑定和迁移授权竞态、审计回滚。运行前先确保测试库安装 pgvector，不能传业务连接。
+- PostgreSQL 用例当时要求使用库名含 test 的独立测试库；仅在该隔离库创建唯一临时 schema 并清理，覆盖权限/跨租户、转让、永久撤权、job 取消范围、模型引用/缓存、初始化与升级幂等、并发绑定和迁移授权竞态、审计回滚。运行前先确保测试库安装 pgvector，不能传业务连接。
 
 当时隔离 PostgreSQL 与真实浏览器验收待环境可用后运行，计划暂留 active，不能声称完整验收完成。已有数据库仅需停止 Web/结束活动定时运行、备份后执行 `uv run melonclaw-db-update`，随后 `uv run melonclaw-web`；无需 db-init 或重建八表。
 

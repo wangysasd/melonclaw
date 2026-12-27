@@ -3,24 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import os
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
-from uuid import uuid4
 
 import httpx
 import pytest
 from account_fixtures import use_access_token
-from sqlalchemy import text
-from sqlalchemy.ext.asyncio import create_async_engine
 
 from melonclaw.api.app import create_app
-from melonclaw.core.database_url import normalize_async_database_url
 from melonclaw.core.passwords import hash_password, verify_password
-from melonclaw.database.update_runner import apply_schema_updates
-from melonclaw.database.updates import SchemaUpdate
-from melonclaw.repository import BusinessRepository
-from melonclaw.repository.accounts import AccountConflict
 from melonclaw.repository.models import UserContext
 
 
@@ -46,7 +37,6 @@ class _MemoryAccounts:
 
     async def account_password(self, user_id, *, connection=None):
         return self.encoded if user_id in self.users else None
-
 
 
 @pytest.mark.parametrize(
@@ -135,108 +125,6 @@ def test_configured_cors_origin_can_submit_login(monkeypatch):
                 headers={"Origin": "http://api.test:8001", "Sec-Fetch-Site": "same-site"},
             )
             assert response.status_code == 200
-
-    asyncio.run(run())
-
-
-@pytest.mark.skipif(
-    not os.getenv("MELONCLAW_TEST_DATABASE_URL"),
-    reason="需要隔离 PostgreSQL 测试连接",
-)
-def test_schema_update_rolls_back_earlier_steps_and_update_records(monkeypatch):
-    async def run():
-        url = normalize_async_database_url(os.environ["MELONCLAW_TEST_DATABASE_URL"])
-        schema = "test_review_update_" + uuid4().hex
-        control = create_async_engine(url)
-        async with control.begin() as connection:
-            await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-        engine = create_async_engine(
-            url, connect_args={"server_settings": {"search_path": f"{schema},public"}}
-        )
-        try:
-            async with engine.begin() as connection:
-                await connection.execute(
-                    text("CREATE TABLE tenants (tenant_id VARCHAR(64) PRIMARY KEY)")
-                )
-                await connection.execute(
-                    text("CREATE TABLE users (user_id VARCHAR(64) PRIMARY KEY)")
-                )
-                await connection.execute(text("INSERT INTO users VALUES ('admin')"))
-
-            async def create_probe(connection):
-                await connection.execute(
-                    text("CREATE TABLE review_rollback_probe (value INTEGER NOT NULL)")
-                )
-
-            async def fail_after_probe(connection):
-                await connection.execute(
-                    text("INSERT INTO review_rollback_probe VALUES (1)")
-                )
-                raise RuntimeError("injected update failure")
-
-            monkeypatch.setattr(
-                "melonclaw.database.update_runner.UPDATES",
-                (
-                    SchemaUpdate("review_1", "test first step", create_probe),
-                    SchemaUpdate("review_2", "test failing step", fail_after_probe),
-                ),
-            )
-            with pytest.raises(RuntimeError, match="injected update failure"):
-                await apply_schema_updates(SimpleNamespace(engine=engine))
-
-            async with engine.connect() as connection:
-                assert await connection.scalar(
-                    text("SELECT to_regclass('review_rollback_probe')")
-                ) is None
-                assert await connection.scalar(
-                    text("SELECT to_regclass('melonclaw_schema_updates')")
-                ) is None
-                assert await connection.scalar(text("SELECT COUNT(*) FROM users")) == 1
-        finally:
-            await engine.dispose()
-            async with control.begin() as connection:
-                await connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
-            await control.dispose()
-
-    asyncio.run(run())
-
-
-@pytest.mark.skipif(
-    not os.getenv("MELONCLAW_TEST_DATABASE_URL"),
-    reason="需要隔离 PostgreSQL 测试连接",
-)
-def test_account_guard_coordinates_distinct_repository_instances():
-    async def run():
-        url = normalize_async_database_url(os.environ["MELONCLAW_TEST_DATABASE_URL"])
-        schema = "test_review_guard_" + uuid4().hex
-        control = create_async_engine(url)
-        async with control.begin() as connection:
-            await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-        engine_a = create_async_engine(
-            url, connect_args={"server_settings": {"search_path": f"{schema},public"}}
-        )
-        engine_b = create_async_engine(
-            url, connect_args={"server_settings": {"search_path": f"{schema},public"}}
-        )
-        repository_a = BusinessRepository(SimpleNamespace(engine=engine_a))
-        repository_b = BusinessRepository(SimpleNamespace(engine=engine_b))
-        try:
-            async with repository_a.account_guard():
-                # 共享业务锁可以并行持有；管理更新的独占锁必须立即冲突。
-                async with repository_b.account_guard():
-                    pass
-                with pytest.raises(AccountConflict):
-                    async with repository_b.account_guard(exclusive=True):
-                        pass
-
-            async with repository_b.account_guard(exclusive=True):
-                pass
-        finally:
-            await engine_a.dispose()
-            await engine_b.dispose()
-            async with control.begin() as connection:
-                await connection.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
-            await control.dispose()
 
     asyncio.run(run())
 

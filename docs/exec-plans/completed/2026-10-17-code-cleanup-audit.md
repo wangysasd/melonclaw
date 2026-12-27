@@ -147,7 +147,7 @@ Python AST 与标识符出现次数仅用来找线索。初次前端文件路径
 | 检查 | 本轮结果 | 边界/观察点 |
 |---|---|---|
 | `scripts/check.sh` | 退出码 0 | compileall、pytest、ruff、uv lock --check、git diff --check、前端 eslint/tsc/vitest 均通过。前端 node_modules 存在，没有跳过前端。脚本成功时隐藏详细测试输出，因此另读 pytest 的跳过汇总。 |
-| `uv run pytest -q -rs tests` | 664 passed、59 skipped、2 xfailed、27 subtests passed、3 warnings | 所有 59 项跳过均要求 `MELONCLAW_TEST_DATABASE_URL`；当前未提供。没有借用业务连接，也未尝试从业务配置提取连接。 |
+| `uv run pytest -q -rs tests` | 664 passed、59 skipped、2 xfailed、27 subtests passed、3 warnings | 所有 59 项跳过均要求专用测试库连接；当前未提供。没有借用业务连接，也未尝试从业务配置提取连接。 |
 | 2 项 xfail | 原有、strict=True | `tests/test_review_background_stream.py:83` 的 producer 异常未取回；`:146` 的首次迭代前关闭无法执行清理。是已知缺口，不能删除测试来消除报告数字。 |
 | 后端警告 | 原有 beta 警告 | LangGraph v3 streaming 和 CodeInterpreterMiddleware 的实验/beta 提示；不是本轮引入的失败。 |
 | `npm --prefix frontend run build` | 退出码 0 | Vite 5.4.21，6904 模块转换，构建输出显示 8.01 秒；这只是一次本机记录，不是 CI 或性能收益。 |

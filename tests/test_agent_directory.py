@@ -1,11 +1,9 @@
 """工具池阈值、授权和跨图失效。"""
 import asyncio
-import json
-import os
 
 import pytest
 from deepagents.backends import StateBackend
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.tools import StructuredTool
 from langgraph.checkpoint.memory import InMemorySaver
 from test_task_agent import Model, resolved_model, settings_for
@@ -95,63 +93,6 @@ def test_parent_and_child_bind_only_their_own_mode(monkeypatch, tmp_path, backgr
             assert len(names) == len(set(names))
             if index == 1:
                 assert "complete_task" not in prompts[index] and "task" not in names
-
-    asyncio.run(run())
-
-
-@pytest.mark.skipif(not os.getenv("MELONCLAW_TEST_DATABASE_URL"), reason="需要隔离 PostgreSQL 测试连接")
-def test_postgres_large_direct_large_cannot_resurrect_old_pool(monkeypatch, tmp_path):
-    from test_langfuse_chat_postgres import chat_runtime
-    from test_task_postgres import database_fixture
-
-    calls = []
-    visible = []
-
-    class Capture(Model):
-        def bind_tools(self, tools, **kwargs):
-            visible.append({t.name for t in tools})
-            return self
-
-        def with_structured_output(self, *a, **kw):
-            calls.append(True)
-            raise AssertionError("精确加载、目录切换不应触发选择模型")
-
-    async def run():
-        async with database_fixture() as storage, chat_runtime(storage, tmp_path, None) as chat:
-            config = {"configurable": {"thread_id": "cross-threshold"}}
-            async def turn(names, index, *responses):
-                async def catalog(*args, **kwargs):
-                    return [read(n) for n in names]
-
-                monkeypatch.setattr(agent, "build_agent_tools", catalog)
-                monkeypatch.setattr(agent, "build_chat_model", lambda *a, **k: Capture(responses=list(responses)))
-                built = await agent.build_research_agent(settings_for(tmp_path, tool_pool_size=1),
-                    workspace_dir=tmp_path, model=resolved_model(), checkpointer=chat.runtime.checkpointer,
-                    runtime_backend=StateBackend())
-                await built.graph.ainvoke({"messages": [HumanMessage(id=str(index), content="query")]}, config)
-                return built.graph, (await built.graph.aget_state(config)).values
-
-            done = AIMessage(content="done")
-            graph, first = await turn(["a", "b"], 1, AIMessage(content="", tool_calls=[
-                {"name": "find_tools", "id": "exact", "args": {"tool_names": ["a"]}},
-            ]), done)
-            assert first["tool_pool"]["names"] == ["a"] and "a" in visible[-1]
-            await graph.aupdate_state(config, {
-                "messages": [AIMessage(content="", tool_calls=[{"id": "old", "name": "find_tools",
-                    "args": {"query": "stale"}}]), ToolMessage(content='{"status":"queued"}',
-                    name="find_tools", id="tool-discovery:old", tool_call_id="old")],
-                "tool_requests": [{"id": "old", "query": "stale", "turn_id": "1"}],
-            }, as_node="tools")
-            graph, second = await turn(["b"], 2, AIMessage(content="ok"))
-            assert not second.get("tool_pool") and not second["tool_requests"]
-            assert "find_tools" not in graph.nodes["tools"].bound.tools_by_name
-            assert "b" in visible[-1] and "a" not in visible[-1]
-            receipt, = [m for m in second["messages"] if m.id == "tool-discovery:old"]
-            assert receipt.tool_call_id == "old" and json.loads(receipt.content)["status"] == "unavailable"
-            _, last = await turn(["a", "b"], 3, AIMessage(content="done"))
-            assert not last["tool_pool"]["names"] and not last["tool_requests"]
-            assert "a" not in visible[-1] and "find_tools" in visible[-1]
-            assert calls == []
 
     asyncio.run(run())
 

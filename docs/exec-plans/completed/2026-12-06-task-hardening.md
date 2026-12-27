@@ -43,6 +43,6 @@
 
 ## 风险与依赖
 
-- **不同运行环境的验证口径**：默认 `scripts/check.sh` 在未设置 `MELONCLAW_TEST_DATABASE_URL` 时会跳过 54 项依赖隔离 PostgreSQL 的任务用例；本次已额外在同实例临时空库（启用 `vector` 扩展，跑完自动 `DROP DATABASE`）中完整执行全部隔离 PostgreSQL 用例并全部通过。
+- **不同运行环境的验证口径**：默认 `scripts/check.sh` 在未设置专用测试库连接时会跳过 54 项依赖隔离 PostgreSQL 的任务用例；本次已额外在同实例临时空库（启用 `vector` 扩展，跑完自动 `DROP DATABASE`）中完整执行全部隔离 PostgreSQL 用例并全部通过。
 - **上线窗口**：因 `source_digest` 剥离了 `display_metadata.task_history`，升级部署前应按运维规范先排空活动/排队中的定时任务再重启 Web，避免旧进程遗留的含历史追问快照的排队记录触发一次 `history_changed`。
 - **外部联调**：真实外部 MCP 服务与真实模型供应商未联调（需相应凭据与外部环境）。

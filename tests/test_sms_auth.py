@@ -68,6 +68,12 @@ def test_sms_config_defaults_and_rejects_incomplete_enablement(monkeypatch):
     settings = load_settings()
     assert settings.sms_enabled is True
     assert settings.registration_enabled is False
+    assert settings.registration_invite_code == ""
+    monkeypatch.setenv("MELONCLAW_REGISTRATION_INVITE_CODE", "   ")
+    assert load_settings().registration_invite_code == ""
+    monkeypatch.setenv("MELONCLAW_REGISTRATION_INVITE_CODE", "  春天Ab  ")
+    assert load_settings().registration_invite_code == "春天Ab"
+    assert "春天Ab" not in repr(load_settings())
     assert settings.sms_template_reset == "100001"
     monkeypatch.setenv("MELONCLAW_SMS_TEMPLATE_RESET", "100003")
     assert load_settings().sms_template_reset == "100003"
@@ -343,9 +349,16 @@ def test_disabled_sms_keeps_password_login_and_enabled_routes_are_public(monkeyp
         sms = FakeSms()
         enabled.state.chat = SimpleNamespace(storage=store, ready=True, status=AsyncMockStatus())
         enabled.state.sms_provider = sms
-        enabled.state.sms_settings = sms_settings()
+        enabled.state.sms_settings = sms_settings(registration_invite_code="春天Ab")
+        public_settings = replace(
+            load_settings(), sms_enabled=True, registration_enabled=True, registration_invite_code="春天Ab",
+        )
+        monkeypatch.setattr("melonclaw.api.routes.accounts.load_settings", lambda: public_settings)
         enabled.state.sms_clock = Clock()
         async with httpx.AsyncClient(transport=httpx.ASGITransport(enabled), base_url="http://test") as client:
+            config = await client.get("/api/auth/config")
+            assert config.json()["invite_code_required"] is True
+            assert "春天Ab" not in config.text
             extra = await client.post("/api/auth/sms/challenges", json={
                 "phone": "13800138000", "purpose": "login", "code": "123456",
             })
@@ -356,10 +369,18 @@ def test_disabled_sms_keeps_password_login_and_enabled_routes_are_public(monkeyp
             assert sent.status_code == 200, sent.text
             body = sent.json()
             assert set(body) == {"challenge_id", "expires_in", "resend_after"}
-            registered = await client.post("/api/auth/register", json={
+            payload = {
                 "user_id": "alice", "password": "password-123", "confirm_password": "password-123",
                 "phone": "13800138000", "challenge_id": body["challenge_id"], "code": "123456",
-            })
+            }
+            for fields in ({}, {"invite_code": ""}, {"invite_code": "春天ab"}):
+                denied = await client.post("/api/auth/register", json=payload | fields)
+                assert denied.status_code == 422
+                assert "邀请码" in denied.json()["detail"]
+                assert "春天" not in denied.text
+            assert not sms.checks
+            assert "alice" not in store.users
+            registered = await client.post("/api/auth/register", json=payload | {"invite_code": " 春天Ab "})
             assert registered.status_code == 200
             assert _claims(registered.json()["access_token"])["sub"] == "alice"
             use_access_token(client, registered)
@@ -373,6 +394,7 @@ def test_disabled_sms_keeps_password_login_and_enabled_routes_are_public(monkeyp
     assert "13800138000" not in text
     assert "password-123" not in text
     assert "123456" not in text
+    assert "春天" not in text
     assert "尾号8000" in text
     rows = [json.loads(line) for line in text.splitlines()]
     assert {row["operation"] for row in rows} >= {"发送短信验证码", "注册账号"}

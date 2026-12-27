@@ -53,11 +53,11 @@
 可重复执行：
 
 ```bash
-uv run pytest -q tests/test_langfuse_tracing.py tests/test_langfuse_privacy.py tests/test_langfuse_lifecycle.py tests/test_langfuse_chat_postgres.py
+uv run pytest -q tests/test_langfuse_tracing.py tests/test_langfuse_privacy.py tests/test_langfuse_lifecycle.py
 MELONCLAW_TEST_LANGFUSE_LIVE=true uv run pytest -q -s tests/test_langfuse_live.py
 ```
 
-数据库专项需在本地环境设置 `MELONCLAW_TEST_DATABASE_URL`；只创建并清理随机测试 schema。真实测试需已有 Langfuse 项目凭据和管理员可用数据库模型，并会产生一次模型调用及监控记录；每种策略在独立进程运行，不改用户 `.env` 或现有业务会话。
+真实测试需已有 Langfuse 项目凭据和管理员可用数据库模型，并会产生一次模型调用及监控记录；每种策略在独立进程运行，不改用户 `.env` 或现有业务会话。
 
 ## 官方参考
 
